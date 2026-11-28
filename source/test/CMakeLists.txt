@@ -108,6 +108,7 @@ set ( TEST_SOURCE
 	../engine/test/OmegaCUDACommonTest.cxx
 	../engine/test/OmegaDCT64Test.cxx
 	../engine/test/PCMToDSDTest.cxx
+	../engine/test/PCMToDSDTrellisTest.cxx
 	../engine/test/PCMToDSDProcessorTest.cxx
 	../engine/test/PCMUpscaleTest.cxx
 	../engine/test/RDataMock.cxx

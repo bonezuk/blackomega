@@ -2206,6 +2206,7 @@ bool testSDMTrellisSpliceEnergyCUDA(const SDMTrellisSpliceFilterCUDA *filterCPU,
 
 bool runSDMTrellis(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks, bool is32Lane)
 {
+    bool res;
     if(is32Lane)
     {
         kSDMTrellisRun_32Lane<<<noBlocks, 32>>>(pBlock, in, pOutput);
@@ -2214,7 +2215,12 @@ bool runSDMTrellis(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellis
     {
         kSDMTrellisRun_64Lane<<<noBlocks, 64>>>(pBlock, in, pOutput);
     }
-    return (cudaDeviceSynchronize() == cudaSuccess) ? true : false;
+    res = (cudaDeviceSynchronize() == cudaSuccess) ? true : false;
+    if(res)
+    {
+        cudaMemcpy(&pBlock->trellis, &pBlock->lastTrellis, sizeof(SDMTrellisDataCUDA), cudaMemcpyDeviceToDevice);
+    }
+    return res;
 }
 
 //-------------------------------------------------------------------------------------------

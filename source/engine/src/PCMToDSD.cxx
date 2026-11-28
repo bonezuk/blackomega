@@ -124,7 +124,7 @@ PCMToDSD::PCMToDSD(ComputeMethod computeMethod) : m_computeMethod(computeMethod)
 
 PCMToDSD::~PCMToDSD()
 {
-    done();
+    PCMToDSD::done();
 }
 
 //-------------------------------------------------------------------------------------------
@@ -645,11 +645,17 @@ void *PCMToDSD::deltaSigmaThread(void *arg)
 
 int PCMToDSD::available() const
 {
+    m_mutex.lock();
     int avail = m_available;
+    if(avail < 0)
+    {
+        avail = 0;
+    }
     if(m_outputBuffer != NULL)
     {
         avail += m_outputQueue->arraySize() - m_outputBufferAmount;
     }
+    m_mutex.unlock();
     return avail;
 }
 
@@ -709,7 +715,9 @@ int PCMToDSD::push(const sample_t *in, int noSamples)
             m_inputQueue->push(m_inputBuffer);
             m_inputBuffer = m_inputQueue->get();
             m_inputBufferAmount = 0;
+            m_mutex.lock();
             m_available += m_outputQueue->arraySize();
+            m_mutex.unlock();
         }
     }
     return (pos / m_noChannels);
@@ -729,7 +737,9 @@ int PCMToDSD::pull(uint8_t *out, int noBytes)
         {
             m_outputBuffer = m_outputQueue->pull();
             m_outputBufferAmount = 0;
+            m_mutex.lock();
             m_available -= m_outputQueue->arraySize();
+            m_mutex.unlock();
         }
 
         int amountI = m_outputQueue->arraySize() - m_outputBufferAmount;
@@ -865,7 +875,7 @@ void PCMToDSD::stopThreads()
 
 //-------------------------------------------------------------------------------------------
 
-bool PCMToDSD::initInterleaved(int inputFrequency, int dsdTimes, CodecDataType dataType, int channelIndex, int noChannels)
+bool PCMToDSD::initInterleavedBase(int inputFrequency, int dsdTimes, CodecDataType dataType, int channelIndex, int noChannels)
 {
     if(dataType == e_SampleFloat || dataType == e_SampleInt16)
         return false;
@@ -891,6 +901,16 @@ bool PCMToDSD::initInterleaved(int inputFrequency, int dsdTimes, CodecDataType d
     QSharedPointer<FixedDataQueue<uint8_t> > outputQueue(new FixedDataQueue<uint8_t>(noOutputBytes()));
     m_outputQueue = outputQueue;
 
+    return true;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSD::initInterleaved(int inputFrequency, int dsdTimes, CodecDataType dataType, int channelIndex, int noChannels)
+{
+    if(!PCMToDSD::initInterleavedBase(inputFrequency, dsdTimes, dataType, channelIndex, noChannels))
+        return false;
+
     if(!startThreads())
         return false;
 
@@ -911,7 +931,9 @@ int PCMToDSD::pullInterleaved(sample_t *out, int noPCMSamples)
         {
             m_outputBuffer = m_outputQueue->pull();
             m_outputBufferAmount = 0;
+            m_mutex.lock();
             m_available -= m_outputQueue->arraySize();
+            m_mutex.unlock();
         }
 
         if(m_dataType == e_SampleDSD8LSB || m_dataType == e_SampleDSD8MSB)
