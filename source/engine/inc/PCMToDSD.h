@@ -131,7 +131,7 @@ class ENGINE_EXPORT PCMToDSD
 #else
         pthread_t m_threadIDs[2];
 #endif
-        muteable QMutex m_mutex;
+        mutable QMutex m_mutex;
 
         virtual bool initInterleavedBase(int inputFrequency, int dsdTimes, CodecDataType dataType, int channelIndex, int noChannels);
         virtual void done();

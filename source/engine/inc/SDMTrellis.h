@@ -467,7 +467,7 @@ template <typename T> bool SDMTrellis<T>::init(int dsdRate, int trellisOrder, in
 	m_trellisMask = (1 << m_order) - 1;
 	m_latencyMask = 1 << (m_latency - 1);
 	
-	m_stateHashTable = new int [1 << m_order];
+	m_stateHashTable = new int [static_cast<size_t>(1) << m_order];
 	if(m_stateHashTable == nullptr)
 	{
 		return false;

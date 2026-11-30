@@ -100,8 +100,8 @@ RunTime=19.02900000, NumSamples=134217728, NumPCM=131072
 class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
 {
     public:
-        constexpr int c_defaultOutSamplesPerBlock = 64 * 2048;
-        constexpr int c_defaultTrellisOrder = 9;
+        static const int c_defaultOutSamplesPerBlock = 64 * 2048;
+        static const int c_defaultTrellisOrder = 9;
 
     public:
         PCMToDSDTrellis();
@@ -110,13 +110,14 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
 
         virtual bool initInterleaved(int inputFrequency, int dsdTimes, CodecDataType dataType, int channelIndex, int noChannels);
 
-        // Finalise is called when all the input has been passed into the instance
+        // Finalize is called when all the input has been passed into the instance
         virtual void finalise();
 
         // The number of input samples required to start multi-block processing across the input
         virtual int inputRequired() const;
         virtual int blocksPerInput() const;
         virtual int numberOfBlocks() const;
+        virtual int outputSamplersPerBlock() const;
 
     protected:
         // The number of trellis blocks that are to be processed together
@@ -144,8 +145,10 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         SDMTrellisBlock<float> m_sdmTrellisBlock;
         uint8_t *m_outputCPU;
 
+        virtual void done();
+
         virtual bool initSDMCPU();
-        virtual bool freeSDMCPU();
+        virtual void freeSDMCPU();
         virtual bool processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector);
 
 #if defined(OMEGA_CUDA)
@@ -153,12 +156,13 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         virtual void freeSDMCUDA();
         virtual bool processSDMTrellisCUDA(std::vector<uint8_t *>& oPtrVector);
 #endif
-
+        virtual void sdmTrellisMain();
 #if defined(OMEGA_WIN32)
         static DWORD WINAPI sdmTrellisThread(LPVOID arg);
 #else
         static void *sdmTrellisThread(void *arg);
 #endif
+        virtual bool startThreads();
 
         virtual void setDefaultForTrellis(int noChannels);
 };

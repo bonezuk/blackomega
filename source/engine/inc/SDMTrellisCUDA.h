@@ -127,8 +127,8 @@ ENGINE_EXPORT bool sdmTrellisCUDAPack(const SDMTrellisBlockDataCUDA *pBlock, con
     uint8_t *out, int noOutSamples, bool isLSB);
 
 ENGINE_EXPORT bool sdmTrellisCUDAPackByBlock(const SDMTrellisBlockDataCUDA *pBlock, const SDMTrellisBlockOutputCUDA *pOutput,
-    uint8_t *outGPU, int noOutSamples, bool isLSB,
-    std::vector<uint8_t *>& outBlocks, int blkSize);
+    uint8_t *outGPU, const int noDSDBytes, bool isLSB,
+    std::vector<uint8_t *>& outBlocks, const int blkSize, uint8_t *cpuOutput);
 
 ENGINE_EXPORT bool runSDMTrellis(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks, bool is32Lane);
 

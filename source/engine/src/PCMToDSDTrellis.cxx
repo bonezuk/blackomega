@@ -76,25 +76,26 @@ bool PCMToDSDTrellis::initSDMCUDA()
 {
     SDMTrellisBlockDataCUDA trellisCPU;
     bool res = false;
+
+    freeSDMCUDA();
+
     if(cudaMalloc(&m_sSArrayDevice, m_noBlocks * m_outSamplesPerBlock * sizeof(float)) == cudaSuccess)
     {
         if(initSDMTrellisBlockCUDA(m_dsdTimes, m_order, false, &trellisCPU, baseFrequency(m_inputFrequency)))
         {
             trellisCPU.prefBlockSamples = m_outSamplesPerBlock;
-            sdmTrellisCUDACalcBlockSize(trellisCPU, m_outSamplesPerBlock * m_noBlocks);
+            sdmTrellisCUDACalcBlockSize(&trellisCPU, m_outSamplesPerBlock * m_noBlocks);
             m_sdmTrellisGPU = engine::allocateSDMTrellisCUDABlockData();
             if(m_sdmTrellisGPU != nullptr)
             {
-                if(copySDMTrellisCUDABlockOutput(&sdmTrellis, m_sdmTrellisGPU))
-                {
-                    res = true;
-                }
+                copySDMTrellisCUDABlockData(&trellisCPU, m_sdmTrellisGPU);
+                res = true;
             }
         }
         if(res)
         {
             res = false;
-            m_sdmTOutputGPU = allocateSDMTrellisCUDABlockOuput(&sdmTrellis, true);
+            m_sdmTOutputGPU = allocateSDMTrellisCUDABlockOuput(&trellisCPU, true);
             if(m_sdmTOutputGPU != nullptr)
             {
                 if(cudaMalloc(&m_outputGPU, (m_noBlocks * m_outSamplesPerBlock) / 8) == cudaSuccess)
@@ -143,7 +144,7 @@ bool PCMToDSDTrellis::processSDMTrellisCUDA(std::vector<uint8_t *>& oPtrVector)
     int nBlocks = 0;
     while(m_inputQueue->lengthOfQueue() > 0 && pos < req && nBlocks < m_noBlocks)
     {
-        const double *in = m_inputQueue->pull();
+        double *in = m_inputQueue->pull();
         const double *X = in;
         for(int idx = 0; idx < m_filtersCUDA.size(); idx++)
         {
@@ -160,7 +161,7 @@ bool PCMToDSDTrellis::processSDMTrellisCUDA(std::vector<uint8_t *>& oPtrVector)
         outCount++;
     }
 
-    int outNoSamples = pos * m_outSamplesPerBlock * blocksPerInput();
+    int outNoSamples = nBlocks * m_outSamplesPerBlock;
     nBlocks = sdmTrellisCUDACalcBlockSize(m_sdmTrellisGPU, outNoSamples);
     if(nBlocks < 0)
         return false;
@@ -172,19 +173,24 @@ bool PCMToDSDTrellis::processSDMTrellisCUDA(std::vector<uint8_t *>& oPtrVector)
     if(!sdmTrellisCUDAFindSplices(m_sdmTrellisGPU, m_sdmTOutputGPU, nBlocks))
         return false;
 
-    ;
     for(int idx = 0; idx < outCount; idx++)
     {
         uint8_t *oBuffer = m_outputQueue->get();
-        if(oBuffer != nullptr)
+        if(oBuffer == nullptr)
             return false;
         oPtrVector.push_back(oBuffer);
     }
 
-    if(!sdmTrellisCUDAPackByBlock(m_sdmTrellisGPU, m_sdmTOutputGPU, m_outputGPU, outNoSamples, 
-        isLSB(), oPtrVector, m_outputQueue->arraySize()))
+    uint8_t *outputCPUA = new uint8_t [ (m_noBlocks * m_outSamplesPerBlock) / 8 ];
+    uint8_t *outputCPUB = new uint8_t [ (m_noBlocks * m_outSamplesPerBlock) / 8 ];
+    sdmTrellisCUDAPack(m_sdmTrellisGPU, m_sdmTOutputGPU, outputCPUA, outNoSamples / 8, isLSB());
+
+    if(!sdmTrellisCUDAPackByBlock(m_sdmTrellisGPU, m_sdmTOutputGPU, m_outputGPU, outNoSamples / 8, 
+        isLSB(), oPtrVector, m_outputQueue->arraySize(), outputCPUB))
         return false;
 
+    delete [] outputCPUA;
+    delete [] outputCPUB;
     return true;
 }
 
@@ -210,7 +216,7 @@ bool PCMToDSDTrellis::initSDMCPU()
 
 //-------------------------------------------------------------------------------------------
 
-bool PCMToDSDTrellis::freeSDMCPU()
+void PCMToDSDTrellis::freeSDMCPU()
 {
     if(m_sSArrayHost != nullptr)
     {
@@ -229,7 +235,7 @@ bool PCMToDSDTrellis::processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector)
     int nBlocks = 0;
     while(m_inputQueue->lengthOfQueue() > 0 && pos < req && nBlocks < m_noBlocks)
     {
-        const double *in = m_inputQueue->pull();
+        double *in = m_inputQueue->pull();
         const double *X = in;
         int noSamples = m_outSamplesPerBlock * blocksPerInput();
         double *oBlk = &m_sSArrayHost[m_outSamplesPerBlock * nBlocks];
@@ -266,7 +272,7 @@ void PCMToDSDTrellis::sdmTrellisMain()
             QThread::msleep(10);
         }
         
-        if(m_isRunning)
+        if(m_isRunning && m_inputQueue->size() > 0)
         {
             std::vector<uint8_t *> oPtrVector;
 #if defined(OMEGA_CUDA)
@@ -365,6 +371,14 @@ void PCMToDSDTrellis::setDefaultForTrellis(int noChannels)
     }
     m_order = c_defaultTrellisOrder;
     m_outSamplesPerBlock = c_defaultOutSamplesPerBlock;
+    if(m_dsdTimes == 256 || m_dsdTimes == 512)
+    {
+		m_outSamplesPerBlock = 2 * c_defaultOutSamplesPerBlock;
+    }
+    else if(m_dsdTimes == 1024)
+    {
+		m_outSamplesPerBlock = 4 * c_defaultOutSamplesPerBlock;
+    }
 }
 
 //-------------------------------------------------------------------------------------------
@@ -388,7 +402,7 @@ bool PCMToDSDTrellis::initInterleaved(int inputFrequency, int dsdTimes, CodecDat
     {
         res = initSDMCPU();
     }
-    m_available -= 2 * m_outSamplesPerBlock * m_noBlocks;
+    m_available -= (2 * inputRequired() * m_dsdTimes) / 8;
 
     if(res)
         res = startThreads();
@@ -422,7 +436,7 @@ void PCMToDSDTrellis::finalise()
             m_available += m_outputQueue->arraySize();
         }
     }
-    m_available += 2 * m_outSamplesPerBlock * m_noBlocks;
+    m_available += (2 * inputRequired() * m_dsdTimes) / 8;
     m_isFinalise = true;
     m_mutex.unlock();
 }
@@ -432,6 +446,13 @@ void PCMToDSDTrellis::finalise()
 int PCMToDSDTrellis::numberOfBlocks() const
 {
     return m_noBlocks;
+}
+
+//-------------------------------------------------------------------------------------------
+
+int PCMToDSDTrellis::outputSamplersPerBlock() const
+{
+    return m_outSamplesPerBlock;
 }
 
 //-------------------------------------------------------------------------------------------

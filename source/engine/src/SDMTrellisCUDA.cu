@@ -2527,15 +2527,10 @@ int sdmTrellisCUDACalcBlockSize(SDMTrellisBlockDataCUDA *pBTrellis, int noSample
     if(isPointerForCUDADevice(pBTrellis) > 0)
     {
         SDMTrellisBlockDataCUDA trellisCPU;
-        if(copySDMTrellisCUDABlockOutput(pBTrellis, &trellisCPU))
-        {
-            int nBlk = sdmTrellisCUDACalcBlockSize(&trellisCPU, noSamples);
-            if(copySDMTrellisCUDABlockOutput(&trellisCPU, pBTrellis))
-            {
-                return nBlk;
-            }
-        }
-        return -1;
+        copySDMTrellisCUDABlockData(pBTrellis, &trellisCPU);
+        int nBlk = sdmTrellisCUDACalcBlockSize(&trellisCPU, noSamples);
+        copySDMTrellisCUDABlockData(&trellisCPU, pBTrellis);
+        return nBlk;
     }
 
     noBlocks = noSamples / pBTrellis->prefBlockSamples;
@@ -2900,23 +2895,26 @@ bool sdmTrellisCUDAPack(const SDMTrellisBlockDataCUDA *pBlock, const SDMTrellisB
 //-------------------------------------------------------------------------------------------
 
 bool sdmTrellisCUDAPackByBlock(const SDMTrellisBlockDataCUDA *pBlock, const SDMTrellisBlockOutputCUDA *pOutput,
-    uint8_t *outGPU, int noOutSamples, bool isLSB,
-    std::vector<uint8_t *>& outBlocks, int blkSize)
+    uint8_t *outGPU, const int noDSDBytes, bool isLSB,
+    std::vector<uint8_t *>& outBlocks, const int blkSize, uint8_t *cpuOutput)
 {
-    int nB = noOutSamples / 32;
-    if((noOutSamples % 32) != 0)
+    int nB = noDSDBytes / 32;
+    if((noDSDBytes % 32) != 0)
     {
         nB++;
     }
 
-    if(isPointerForCUDADevice(out) <= 0)
+    if(isPointerForCUDADevice(outGPU) <= 0)
         return false;
     
     bool res = false;
-    kSDMTrellisPack<<<nB, 32>>>(pBlock, pOutput, outGPU, noOutSamples, isLSB);
+    kSDMTrellisPack<<<nB, 32>>>(pBlock, pOutput, outGPU, noDSDBytes, isLSB);
     if(cudaDeviceSynchronize() == cudaSuccess)
     {
-        int noDSDBytes = noOutSamples / 8;
+        if(cpuOutput != nullptr)
+        {
+            cudaMemcpy(cpuOutput, outGPU, noDSDBytes, cudaMemcpyDeviceToHost);
+        }
         res = true;
         for(int pos = 0, idx = 0; idx < outBlocks.size() && pos < noDSDBytes && res; idx++, pos += blkSize)
         {

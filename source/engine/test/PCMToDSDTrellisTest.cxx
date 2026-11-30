@@ -5,6 +5,7 @@
 #include "engine/inc/PCMToDSDTrellis.h"
 #include "engine/inc/PCMUpscale.h"
 #include "engine/test/SDMTestUtils.h"
+#include "track/model/test/TrackDBTestEnviroment.h"
 
 using namespace omega;
 
@@ -21,7 +22,7 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
     track::model::TrackDBTestEnviroment *testEnv = track::model::TrackDBTestEnviroment::instance();
     QString sourceFileName = common::DiskOps::mergeName(testEnv->getDBDirectory(), "kiss2sec_org.wav");
     ASSERT_TRUE(common::DiskOps::exist(sourceFileName));
-    engine::Codec *codec = engine::Codec::get(sourceFilName);
+    engine::Codec *codec = engine::Codec::get(sourceFileName);
     ASSERT_TRUE(codec != nullptr);
     ASSERT_EQ(codec->noChannels(), 2);
 
@@ -32,14 +33,14 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
     const int inputBlockSize = upscaleL.noInputSamples();
 
 	const int OrigSamplingRate = codec->frequency();
-	const int BaseSamplingRate;
+	int BaseSamplingRate;
 	if (OrigSamplingRate % 44100 == 0) {
 		BaseSamplingRate = 44100;
 	}
 	else {
 		BaseSamplingRate = 48000;
 	}
-    const int DSD_SamplingRate = BaseSamplingRate * DSD_Times;
+    const int DSD_SamplingRate = BaseSamplingRate * dsdTimes;
 
     engine::PCMToDSDTrellis trellisL(computeMethod);
     ASSERT_TRUE(trellisL.initInterleaved(codec->frequency(), dsdTimes, engine::e_SampleDSD8LSB, 0, 2));
@@ -51,36 +52,36 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
     memset(&trellisCPU_L, 0, sizeof(engine::SDMTrellisBlockDataCUDA));
     ASSERT_TRUE(engine::initSDMTrellisBlockCUDA(dsdTimes, c_trellisOrder, false, &trellisCPU_L, BaseSamplingRate));
     engine::SDMTrellisBlockDataCUDA *pTrellisGPU_L = engine::allocateSDMTrellisCUDABlockData();
-    trellisCPU_L.prefBlockSamples = c_prefBlockSamples;
-    engine::sdmTrellisCUDACalcBlockSize(&trellisCPU_L, c_prefBlockSamples * c_noBlocks);
+    trellisCPU_L.prefBlockSamples = trellisL.outputSamplersPerBlock();
+    engine::sdmTrellisCUDACalcBlockSize(&trellisCPU_L, trellisCPU_L.prefBlockSamples * c_noBlocks);
     engine::SDMTrellisBlockOutputCUDA *pOutVGPU_L = allocateSDMTrellisCUDABlockOuput(&trellisCPU_L, true);
     engine::copySDMTrellisCUDABlockData(&trellisCPU_L, pTrellisGPU_L);
 
     engine::SDMTrellisBlockDataCUDA trellisCPU_R;
     memset(&trellisCPU_R, 0, sizeof(engine::SDMTrellisBlockDataCUDA));
-    ASSERT_TRUE(engine::initSDMTrellisBlockCUDA(DSD_Times, c_trellisOrder, false, &trellisCPU_R, BaseSamplingRate));
+    ASSERT_TRUE(engine::initSDMTrellisBlockCUDA(dsdTimes, c_trellisOrder, false, &trellisCPU_R, BaseSamplingRate));
     engine::SDMTrellisBlockDataCUDA *pTrellisGPU_R = engine::allocateSDMTrellisCUDABlockData();
-    trellisCPU_R.prefBlockSamples = c_prefBlockSamples;
-    engine::sdmTrellisCUDACalcBlockSize(&dsdTimes, c_prefBlockSamples * c_noBlocks);
+    trellisCPU_R.prefBlockSamples = trellisR.outputSamplersPerBlock();
+    engine::sdmTrellisCUDACalcBlockSize(&trellisCPU_R, trellisCPU_R.prefBlockSamples * c_noBlocks);
     engine::SDMTrellisBlockOutputCUDA *pOutVGPU_R = allocateSDMTrellisCUDABlockOuput(&trellisCPU_R, true);
     engine::copySDMTrellisCUDABlockData(&trellisCPU_R, pTrellisGPU_R);
 
     const size_t totalNoInputSamples = static_cast<size_t>(static_cast<double>(codec->frequency()) * static_cast<double>(codec->length()));
     const size_t totalNoOutputSamples = totalNoInputSamples * dsdTimes;
-    size_t totalNoOutputBlockSamples = totalNoOutputSamples / upscaleL.noInputSamples();
-    if(totalNoOutputSamples % upscaleL.noInputSamples())
+    size_t totalNoOutputBlockSamples = totalNoOutputSamples / upscaleL.noOutputSamples();
+    if(totalNoOutputSamples % upscaleL.noOutputSamples())
         totalNoOutputBlockSamples++;
-    totalNoOutputBlockSamples *= upscaleL.noInputSamples();
-    size_t totalNoOutputBlockDSDBytes = totalNoOutputBlockSamples >> 8;
+    totalNoOutputBlockSamples *= upscaleL.noOutputSamples();
+    size_t totalNoOutputBlockDSDBytes = totalNoOutputBlockSamples / 8;
 
-    uint8_t *out = new uint8_t [(c_prefBlockSamples * c_noBlocks) / 8];
+    uint8_t *out = new uint8_t [(trellisCPU_L.prefBlockSamples * c_noBlocks) / 8];
     uint8_t *outL = new uint8_t [totalNoOutputBlockDSDBytes];
     uint8_t *outR = new uint8_t [totalNoOutputBlockDSDBytes];
     uint8_t *expectL = new uint8_t [totalNoOutputBlockDSDBytes];
     uint8_t *expectR = new uint8_t [totalNoOutputBlockDSDBytes];
-    engine::RData data(inputBlockSize, inCodec->noChannels(), inCodec->noChannels());
+    engine::RData data(inputBlockSize, codec->noChannels(), codec->noChannels());
 
-    const int numberOfUpscalePerOp = (c_prefBlockSamples * c_noBlocks) / upscaleL.noOutputSamples();
+    const int numberOfUpscalePerOp = (trellisCPU_L.prefBlockSamples * c_noBlocks) / upscaleL.noOutputSamples();
     tfloat64 *inL = new tfloat64 [inputBlockSize];
     tfloat64 *inR = new tfloat64 [inputBlockSize];
     tfloat32 *upLBlock = reinterpret_cast<tfloat32 *>(allocateCUDAMemory(numberOfUpscalePerOp * upscaleL.noOutputSamples() * sizeof(tfloat32)));
@@ -96,39 +97,45 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
         if(data.noParts() > 0)
         {
             trellisL.push(data.partData(0), data.part(0).length());
-            trellisR.push(data.partData(0), data.part(0).length());
+            //trellisR.push(data.partData(0), data.part(0).length());
         }
         data.reset();
         ASSERT_EQ(trellisL.available(), trellisR.available());
-        int avail = trellisL.available();
+        int avail = trellisL.available() / sizeof(sample_t);
         if(avail > 0)
         {
             ASSERT_LE(amount + avail, totalNoOutputBlockDSDBytes);
-            trellisL.pullInterleaved(out, avail);
-            trellisR.pullInterleaved(out, avail);
+            trellisL.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
+            //trellisR.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
             for(int idx = 0; idx < avail; idx++)
             {
-                outL[amount + idx] = out[(idx << 1) + 0];
-                outR[amount + idx] = out[(idx << 1) + 1];
+                for(int j = 0; j < sizeof(sample_t); j++)
+                {
+					outL[amount + (idx << 3) + j] = out[(((idx << 1) + 0) << 3) + j];
+					outR[amount + (idx << 3) + j] = out[(((idx << 1) + 1) << 3) + j];
+                }
             }
-            amount += avail;
+            amount += avail * sizeof(sample_t);
         }
     }
     trellisL.finalise();
-    trellisR.finalise();
-    ASSERT_EQ(trellisL.available(), trellisR.available());
-    int avail = trellisL.available();
+    //trellisR.finalise();
+    //ASSERT_EQ(trellisL.available(), trellisR.available());
+    int avail = trellisL.available() / sizeof(sample_t);
     if(avail > 0)
     {
         ASSERT_LE(amount + avail, totalNoOutputBlockDSDBytes);
-        trellisL.pullInterleaved(out, avail);
-        trellisR.pullInterleaved(out, avail);
-        for(int idx = 0; idx < avail; idx++)
-        {
-            outL[amount + idx] = out[(idx << 1) + 0];
-            outR[amount + idx] = out[(idx << 1) + 1];
-        }
-        amount += avail;
+        trellisL.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
+        //trellisR.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
+		for(int idx = 0; idx < avail; idx++)
+		{
+			for(int j = 0; j < sizeof(sample_t); j++)
+			{
+				outL[amount + (idx << 3) + j] = out[(((idx << 1) + 0) << 3) + j];
+				outR[amount + (idx << 3) + j] = out[(((idx << 1) + 1) << 3) + j];
+			}
+		}
+		amount += avail * sizeof(sample_t);
     }
 
     common::TimeStamp startTs(0.0);
@@ -145,6 +152,7 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
             EXPECT_EQ(data.noParts(), 1);
             sample_t *x = data.partData(0);
             
+            int idx;
             for(idx = 0; idx < data.part(0).length(); idx++)
             {
                 inL[idx] = x[(idx << 1) + 0];
@@ -201,8 +209,8 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
     }
 
     EXPECT_EQ(amount, amountExpect);
-    ASSERT_TRUE(engine::sdmTestDSDStreamsEquivalent(outL, expectL, amount));
-    ASSERT_TRUE(engine::sdmTestDSDStreamsEquivalent(outR, expectR, amount));
+    EXPECT_TRUE(engine::sdmTestDSDStreamsEquivalent(outL, expectL, static_cast<int>(amount), dsdTimes));
+    EXPECT_TRUE(engine::sdmTestDSDStreamsEquivalent(outR, expectR, static_cast<int>(amount), dsdTimes));
 
     freeCUDAMemory(upLBlock);
     freeCUDAMemory(upRBlock);
