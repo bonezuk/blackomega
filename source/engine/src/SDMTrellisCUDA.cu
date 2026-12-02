@@ -1257,7 +1257,7 @@ __global__ void kSDMTrellisRun_32Lane(SDMTrellisBlockDataCUDA *pBlock,  const fl
     kSDMTrellisRunOnBlock_32Lane(&pBlock->trellis, in, out, start, to,
         cPath, cState, cCost, noCandidates);
     
-    if(blockIdx.x == pBlock->noBlocks)
+    if(blockIdx.x == (pBlock->noBlocks - 1))
     {
         pTrellis = &pBlock->lastTrellis;
         kSDMTrellisSavePaths(pTrellis, cPath);
@@ -1309,7 +1309,7 @@ __global__ void kSDMTrellisRun_64Lane(SDMTrellisBlockDataCUDA *pBlock,  const fl
     kSDMTrellisRunOnBlock_64Lane(&pBlock->trellis, in, out, start, to,
         cPath, cState, cCost, noCandidates);
     
-    if(blockIdx.x == pBlock->noBlocks)
+    if(blockIdx.x == (pBlock->noBlocks - 1))
     {
         pTrellis = &pBlock->lastTrellis;
         kSDMTrellisSavePaths(pTrellis, cPath);

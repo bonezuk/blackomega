@@ -36,7 +36,7 @@ bool PCMToDSDProcessor::init(CodecDataType dataType, int inputFreq, int dsdTimes
     res = true;
     for(int chIdx = 0; chIdx < noChannels && res; chIdx++)
     {
-        QSharedPointer<PCMToDSD> pConv(new PCMToDSD());
+        QSharedPointer<PCMToDSDTrellis> pConv(new PCMToDSDTrellis());
         if(pConv->initInterleaved(inputFreq, dsdTimes, dataType, chIdx, noChannels))
         {
             m_convertors.append(pConv);

@@ -233,6 +233,7 @@ void PCMToDSD::done()
     {
         FIRConvAddOverlapCUDA_Free(filter.second);
     }
+	m_filtersCUDA.clear();
     m_fbOutput.clear();
 #endif
 }

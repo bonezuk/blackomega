@@ -264,7 +264,7 @@ bool PCMToDSDTrellis::processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector)
 
 void PCMToDSDTrellis::sdmTrellisMain()
 {
-    while(m_isRunning)
+    while(m_isRunning && !m_isFinalise)
     {
         int req = inputRequired();
         while(m_inputQueue->size() < req && !m_isFinalise && m_isRunning)
@@ -286,12 +286,16 @@ void PCMToDSDTrellis::sdmTrellisMain()
                 processSDMTrellisCPU(oPtrVector);
             }
 
-            for(int idx = 0; oPtrVector.size(); idx++)
+            for(int idx = 0; idx < oPtrVector.size(); idx++)
             {
                 m_outputQueue->push(oPtrVector[idx]);
             }
             oPtrVector.clear();
         }
+    }
+    while(m_isRunning)
+    {
+        QThread::msleep(10);
     }
 }
 
@@ -357,6 +361,7 @@ void PCMToDSDTrellis::setDefaultForTrellis(int noChannels)
             case 1024:
                 m_noBlocks = 1024;
                 m_is32Lane = true;
+                break;
             case 64:
             default:
                 m_noBlocks = 32;
@@ -429,7 +434,7 @@ void PCMToDSDTrellis::finalise()
     {
         if(m_inputBufferAmount < m_noInputSamples)
         {
-            memset(&m_inputBuffer[m_inputBufferAmount], 0, (m_noInputSamples - m_inputBufferAmount));
+            memset(&m_inputBuffer[m_inputBufferAmount], 0, (m_noInputSamples - m_inputBufferAmount) * sizeof(sample_t));
             m_inputQueue->push(m_inputBuffer);
             m_inputBuffer = nullptr;
             m_inputBufferAmount = 0;

@@ -24,6 +24,7 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
     ASSERT_TRUE(common::DiskOps::exist(sourceFileName));
     engine::Codec *codec = engine::Codec::get(sourceFileName);
     ASSERT_TRUE(codec != nullptr);
+    ASSERT_TRUE(codec->init());
     ASSERT_EQ(codec->noChannels(), 2);
 
     engine::PCMUpscale upscaleL;
@@ -74,7 +75,7 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
     totalNoOutputBlockSamples *= upscaleL.noOutputSamples();
     size_t totalNoOutputBlockDSDBytes = totalNoOutputBlockSamples / 8;
 
-    uint8_t *out = new uint8_t [(trellisCPU_L.prefBlockSamples * c_noBlocks) / 8];
+    uint8_t *out = new uint8_t [(2 * trellisCPU_L.prefBlockSamples * c_noBlocks) / 8];
     uint8_t *outL = new uint8_t [totalNoOutputBlockDSDBytes];
     uint8_t *outR = new uint8_t [totalNoOutputBlockDSDBytes];
     uint8_t *expectL = new uint8_t [totalNoOutputBlockDSDBytes];
@@ -97,7 +98,7 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
         if(data.noParts() > 0)
         {
             trellisL.push(data.partData(0), data.part(0).length());
-            //trellisR.push(data.partData(0), data.part(0).length());
+            trellisR.push(data.partData(0), data.part(0).length());
         }
         data.reset();
         ASSERT_EQ(trellisL.available(), trellisR.available());
@@ -106,7 +107,7 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
         {
             ASSERT_LE(amount + avail, totalNoOutputBlockDSDBytes);
             trellisL.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
-            //trellisR.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
+            trellisR.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
             for(int idx = 0; idx < avail; idx++)
             {
                 for(int j = 0; j < sizeof(sample_t); j++)
@@ -119,14 +120,14 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
         }
     }
     trellisL.finalise();
-    //trellisR.finalise();
-    //ASSERT_EQ(trellisL.available(), trellisR.available());
+    trellisR.finalise();
+    ASSERT_EQ(trellisL.available(), trellisR.available());
     int avail = trellisL.available() / sizeof(sample_t);
     if(avail > 0)
     {
         ASSERT_LE(amount + avail, totalNoOutputBlockDSDBytes);
         trellisL.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
-        //trellisR.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
+        trellisR.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
 		for(int idx = 0; idx < avail; idx++)
 		{
 			for(int j = 0; j < sizeof(sample_t); j++)
