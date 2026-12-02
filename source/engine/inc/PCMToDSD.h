@@ -136,7 +136,7 @@ class ENGINE_EXPORT PCMToDSD
         virtual bool initInterleavedBase(int inputFrequency, int dsdTimes, CodecDataType dataType, int channelIndex, int noChannels);
         virtual void done();
 
-        virtual int noSteps(int N) const;
+        virtual int noSteps(int freq, int N) const;
         virtual int baseFrequency(int freq) const;
         virtual FIRFilterType filterForFrequency(int freq) const;
         virtual int filterIndexOfType(FIRFilterType type) const;

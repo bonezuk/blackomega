@@ -165,6 +165,7 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         virtual bool startThreads();
 
         virtual void setDefaultForTrellis(int noChannels);
+        virtual int requiredMultipler() const;
 };
 
 //-------------------------------------------------------------------------------------------

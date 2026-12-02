@@ -355,7 +355,7 @@ void PCMToDSDTrellis::setDefaultForTrellis(int noChannels)
                 m_is32Lane = (max32 < 512) ? true : false;
                 break;
             case 512:
-                m_noBlocks = 256;
+                m_noBlocks = 512;
                 m_is32Lane = (max32 < 1024) ? true : false;
                 break;
             case 1024:
@@ -384,6 +384,8 @@ void PCMToDSDTrellis::setDefaultForTrellis(int noChannels)
     {
 		m_outSamplesPerBlock = 4 * c_defaultOutSamplesPerBlock;
     }
+    fprintf(stdout, "Trellis: rate=%d order=%d outSamplesPerBlock=%d noBlocks=%d is32Lane=%d\n", m_dsdTimes, m_order,
+        m_outSamplesPerBlock, m_noBlocks, (m_is32Lane) ? 1 : 0);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -407,7 +409,7 @@ bool PCMToDSDTrellis::initInterleaved(int inputFrequency, int dsdTimes, CodecDat
     {
         res = initSDMCPU();
     }
-    m_available -= (2 * inputRequired() * m_dsdTimes) / 8;
+    m_available -= (requiredMultipler() * inputRequired() * m_dsdTimes) / 8;
 
     if(res)
         res = startThreads();
@@ -441,7 +443,7 @@ void PCMToDSDTrellis::finalise()
             m_available += m_outputQueue->arraySize();
         }
     }
-    m_available += (2 * inputRequired() * m_dsdTimes) / 8;
+    m_available += (requiredMultipler() * inputRequired() * m_dsdTimes) / 8;
     m_isFinalise = true;
     m_mutex.unlock();
 }
@@ -458,6 +460,20 @@ int PCMToDSDTrellis::numberOfBlocks() const
 int PCMToDSDTrellis::outputSamplersPerBlock() const
 {
     return m_outSamplesPerBlock;
+}
+
+//-------------------------------------------------------------------------------------------
+
+int PCMToDSDTrellis::requiredMultipler() const
+{
+    if(m_dsdTimes < 512)
+    {
+        return 2;
+    }
+    else
+    {
+        return 4;
+	}
 }
 
 //-------------------------------------------------------------------------------------------

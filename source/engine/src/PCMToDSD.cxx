@@ -244,11 +244,10 @@ bool PCMToDSD::init(int inputFrequency, int dsdTimes, bool isLSB)
 {
     bool res;
 
-    int steps = noSteps(dsdTimes);
+    int steps = noSteps(inputFrequency, dsdTimes);
+    if(steps < 0)
+		return false;
 
-    if(dsdTimes != (1 << steps))
-        return false;
-    
     int idx;
     FIRFilterType startType = filterForFrequency(inputFrequency);
     idx = filterIndexOfType(startType);
@@ -346,15 +345,19 @@ bool PCMToDSD::init(int inputFrequency, int dsdTimes, bool isLSB)
 
 //-------------------------------------------------------------------------------------------
 
-int PCMToDSD::noSteps(int N) const
+int PCMToDSD::noSteps(int freq, int dsdTimes) const
 {
+	int base = baseFrequency(freq);
+    if(base <= 0)
+		return -1;
+	int outputFrequency = base * dsdTimes;
 	int count = 0;
 
-	while(N > 1)
-	{
-		N >>= 1;
-		count++;
-	}
+    while(freq < outputFrequency)
+    {
+		freq <<= 1;
+        count++;
+    }
 	return count;
 }
 
