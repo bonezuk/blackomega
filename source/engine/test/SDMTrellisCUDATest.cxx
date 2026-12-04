@@ -616,6 +616,136 @@ TEST_F(SDMTrellisCUDATest, pruneDuplicateStatesWithHigherCost_64Lane)
 
 //-------------------------------------------------------------------------------------------
 
+TEST_F(SDMTrellisCUDATest, rankSortV2_32Lane)
+{
+    constexpr int noIters = 25;
+
+    common::Random *rand = common::Random::instance();
+    rand->seed(1);
+
+    SDMTrellisDataCUDA trellisCPU;
+    memset(&trellisCPU, 0, sizeof(SDMTrellisDataCUDA));
+    SDMTrellisDataCUDA *pTrellisGPU = sdmTrellisAllocateCUDA();
+    ASSERT_TRUE(pTrellisGPU != nullptr);
+
+
+    for(int iter = 0; iter < noIters; iter++)
+    {
+        for(int order = 4; order < 31; order++)
+        {
+            for(int i = 0; i < 32; i++)
+            {
+                trellisCPU.cost[i] = static_cast<float>(rand->randomReal2());
+            }
+
+            int maxNoOrder = 1 << order;
+
+            for(int N = 1; N < 16 && N < maxNoOrder; N++)
+            {
+                QSet<uint32_t> existing;
+                QMap<uint32_t, int> nSet;
+                uint32_t trellisMask = (1 << order) - 1;
+
+                uint32_t cPath[16];
+                uint32_t nState[32];
+
+                int noCandidates = N << 1;
+                
+                uint32_t indices[32];
+                for(int i = 0; i < 32; i++)
+                {
+                    indices[i] = (i < noCandidates) ? i : 0xffffffff;
+                }
+
+                for(int i = 0; i < N;)
+                {
+                    uint32_t nS = (rand->randomUInt32()) & mask;
+                    if(!existing.contains(nS))
+                    {
+                        cPath[i] = nS;
+                        if(rand->randomUInt32() & 0x1)
+                        {
+                            cPath[i] |= 0x80000000;
+                        }
+
+                        for(int j = 0; j < 2; j++)
+                        {
+                            int nA = (nS << 1) & trellisMask;
+                            if(j > 0)
+                                nA |= 1;
+                            nState[(i << 1) + j] = nA;
+                            if(nSet.contains(nS))
+                            {
+                                int dupIdx = nSet.value(nS);
+                                indices[(trellisCPU.cost[i] < trellisCPU.cost[dupIdx]) ? dupIdx : i] = 0xffffffff;
+                            }
+                            else
+                            {
+                                nSet.insert(nS, i);
+                            }
+                        }
+                        existing.insert(nS);
+                        i++;
+                    }
+                }
+
+                int minIdx = -1;
+                float minCost = FLT_MAX;
+                for(int i = 0; i < noCandidates; i++)
+                {
+                    if(indices[i] != 0xffffffff && minCost > trellisCPU.cost[i])
+                    {
+                        minCost = trellisCPU.cost[i];
+                        minIdx = i;
+                    }
+                }
+                ASSERT_GE(minIdx, 0);
+                int outputBit = cPath[minIdx >> 1] >> 31;
+
+                uint32_t expIndices[32];
+                for(int i = 0; i < noCandidates; i++)
+                {
+                    int bit = cPath[i >> 1] >> 31;
+                    expIndices[i] = (bit == outputBit) ? indices[i] : 0xffffffff;
+                }
+                for(int i = noCandidates; i < 32; i++)
+                    expIndices[i] = 0xffffffff;
+                std::sort(expIndices, expIndices + 32);
+                int expectSize = noCandidates;
+                for(int i = 0; i < noCandidates; i++)
+                {
+                    if(expIndices[i] == 0xffffffff)
+                    {
+                        expectSize = i;
+                        break;
+                    }
+                }
+                if(expectSize > 16)
+                    expectSize = 16;
+
+                for(int i = 0; i < 16; i++)
+                {
+                    trellisCPU.path[i] = (i < N) ? cPath[i] : 0;
+                }
+                trellisCPU.noCandidates = noCandidates;
+
+                ASSERT_TRUE(sdmTrellisCopyDataCUDA(&trellisCPU, pTrellisGPU));
+                ASSERT_TRUE(testSMDTrellisRankSortCosts_V2_32Lane(pTrellisGPU, indices));
+                ASSERT_TRUE(sdmTrellisCopyDataCUDA(pTrellisGPU, &trellisCPU));
+                
+                ASSERT_EQ(trellisCPU.noCandidates, expectSize);
+                for(int i = 0; i < expectSize; i++)
+                    EXPECT_EQ(indices[i], expIndices[i]);
+            }
+        }
+    }
+    
+    sdmTrellisFreeStatesCUDA(pTrellisGPU);
+}
+
+//-------------------------------------------------------------------------------------------
+
+
 void testSDMTrellisFindNoCandidates(bool is32Lane)
 {
     SDMTrellisDataCUDA trellisCPU;

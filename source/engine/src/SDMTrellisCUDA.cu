@@ -458,6 +458,71 @@ __device__ __forceinline__ void kSDMTrellisRankSortCosts_32Lane(const float c, i
 
 //-------------------------------------------------------------------------------------------
 
+__device__ __forceinline__ int kSDMTrellisRankSortCosts_V2_32Lane(const float c, int N, 
+    const uint32_t* __restrict__ cPath,
+    uint32_t* __restrict__ indices)
+{
+    const int i = threadIdx.x;
+
+    __shared__ __align__(16) uint32_t keys[32];
+    const uint32_t ki = (i < N && indices[i] != 0xffffffff) ? kOrderedIntegerFloat(c) : 0xffffffff;
+    keys[i] = ki;
+
+    const bool valid = (ki != 0xffffffff);
+    const uint32_t bit = cPath[i >> 1] >> 31;
+
+    const uint32_t maskA = __ballot_sync(0xffffffff, valid && !bit);
+    const uint32_t maskB = __ballot_sync(0xffffffff, valid && bit);
+     __syncwarp();
+
+    const uint32_t grp = bit ? maskB : maskA;
+
+    uint32_t rank = 0;
+    uint32_t minA = 0xffffffff;
+    uint32_t minB = 0xffffffff;
+
+    auto acc = [&](const uint32_t k, const int j)
+    {
+        const uint32_t bj = (maskB >> j) & 1u;
+        minA = min(minA, k | (0u - bj));
+        minB = min(minB, k | (bj - 1u));
+        rank += ((grp >> j) & 1u) & ((k < ki) | ((k == ki) & (j < i)));
+    };
+
+    const uint4 *k4 = reinterpret_cast<const uint4 *>(keys);
+    #pragma unroll
+    for(int q = 0; q < 8; q++)
+    {
+        const uint4 k = k4[q];
+        const int j = q << 2;
+        acc(k.x, j + 0);
+        acc(k.y, j + 1);
+        acc(k.z, j + 2);
+        acc(k.w, j + 3);
+    }
+
+    const uint32_t win = (minA < minB) ? maskA : maskB;
+    const int n = __popc(win);
+
+    if((win >> i) & 1u)
+    {
+        indices[rank] = i;
+    }
+    if(i >= n)
+    {
+        indices[i] = 0xffffffff;
+    }
+    __syncwarp();
+
+    if(n > 16)
+    {
+        n = 16;
+    }
+    return n;
+}
+
+//-------------------------------------------------------------------------------------------
+
 __device__ __forceinline__ void kSDMTrellisRankSortCosts_64Lane(const float c, int N, uint32_t* __restrict__ order)
 {
     const int i = threadIdx.x;
@@ -575,7 +640,6 @@ __device__ __forceinline__ int kSDMTrellisFindNoCandidates(const uint32_t *indic
 
 //-------------------------------------------------------------------------------------------
 
-
 __device__ __forceinline__ void kSDMTrellisPruneStatePairs_32Lane(uint32_t* __restrict__ nStates, uint32_t* __restrict__ indices,
 										const float* __restrict__ nCost, int N)
 {
@@ -664,6 +728,47 @@ __device__ __forceinline__ int kSDMTrellisVibertiStep_32Lane(uint32_t* __restric
 
     // return number of new candidates after Viberti step
     return kSDMTrellisFindNoCandidates(indices, N);
+}
+
+//-------------------------------------------------------------------------------------------
+
+__device__ __forceinline__ int kSDMTrellisVibertiStep_V2_32Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath, 
+                                       const float* __restrict__ nCost, uint32_t* __restrict__ indices, 
+                                       uint32_t trellisMask, uint16_t *statesBin)
+{
+    const int i = threadIdx.x;
+
+    // step path to next from current
+    nPath[i] = (cPath[i >> 1] << 1) | ((i & 0x1) ? 1 : 0);
+        
+    // populate nStates array with next trellis state
+    __shared__ __align__(16) uint32_t nStates[32];
+    nStates[i] = nPath[i] & trellisMask;
+    
+    statesBin[nStates[i]] = 0;
+    __syncwarp();
+    atomicAdd(&statesBin[nStates[i]], i);
+    __syncwarp():
+    if(i < N)
+    {
+        uint32_t v = statesBin[nStates[i]];
+        if(v != i)
+        {
+            uint32_t dupIndex = v - i;
+            indices[i] = (nCost[i] >= nCost[dupIndex]) ? 0xffffffff : i;
+        }
+        else
+        {
+            indices[i] = i;
+        }
+    }
+    else
+    {
+        indices[i] = 0xffffffff;
+    }
+    __syncwarp();
+
+    return kSDMTrellisRankSortCosts_V2_32Lane(nCost[i], N, cPath, indices);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -989,6 +1094,93 @@ __device__ void kSDMTrellisRunOnBlock_32Lane(SDMTrellisDataCUDA *pTrellis, const
 
         // Perform Viberti and get new candidates.
         noCandidates = kSDMTrellisVibertiStep_32Lane(nPath, noCandidates, cPath, nCost, indices, trellisMask, outputBit);
+
+        // Copy state and cost of next into current for next step
+        if(i < noCandidates)
+        {
+            int sIdx = indices[i];
+            int dIdx = i << 3;
+            cCost[i] = nCost[sIdx] - minCost;
+            cPath[i] = nPath[sIdx];
+            cState[dIdx] = nStateA[sIdx];
+            sIdx = (sIdx & 0xfffffffe) << 2;
+#pragma unroll
+            for(int j = 1; j < 8; j++)
+            {
+                cState[dIdx + j] = dMatrix[sIdx + j];
+            }
+        }
+
+        if(i == 0)
+        {
+            out[noOutSamples] = (outputBit) ? 0x01 : 0x00;
+            noOutSamples++;
+        }
+        __syncwarp();
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+
+__device__ void kSDMTrellisRunOnBlock_V2_32Lane(SDMTrellisDataCUDA *pTrellis, const float *in, uint8_t *out, int start, int to,
+                                    uint32_t* __restrict__ cPath, float* __restrict__ cState, float* __restrict__ cCost,
+                                    int& noCandidates)
+{
+    extern __shared__ uint16_t statesBin[];
+
+    // 64 * 2
+    __shared__ __align__(16) uint32_t matLoAFilter[64], matHiAFilter[64]; 
+    // 64 * 2
+    __shared__ __align__(16) uint32_t matLoGFilter[64], matHiGFilter[64];
+    // 32
+    __shared__ __align__(16) uint32_t nPath[32];
+    // 16 * 8
+    __shared__ __align__(16) float dMatrix[16 * 8];
+    // 16 * 8
+    __shared__ __align__(16) float vMatrix[16 * 8];
+    // 32
+    __shared__ __align__(16) float nStateA[32];
+    // 32
+    __shared__ __align__(16) float nCost[32];
+    // 32
+    __shared__ __align__(16) uint32_t indices[32];
+
+    float *pAFilter = &(pTrellis->filterA[0][0]);
+    float *pGFilter = &(pTrellis->filterG[0][0]);
+    kSDMTrellisSplitTF32Matrix8x8(pAFilter, matHiAFilter, matLoAFilter, 8);
+    kSDMTrellisSplitTF32Matrix8x8(pGFilter, matHiGFilter, matLoGFilter, 8);
+    
+    float a0 = pTrellis->filterA[0][0];
+
+    int idxA[4], idxB[2], idxC[4];
+    kSDMTrellisMMALayout_16x8x8(idxA, idxB, idxC);
+
+    uint32_t trellisMask = (1 << pTrellis->order) - 1;
+    __syncwarp();
+
+    int noOutSamples = 0;
+    int minCostIndex = 0;
+    const float gain = pTrellis->gain;
+
+    const int i = threadIdx.x;
+
+    for(int sampleIdx = start; sampleIdx < to; sampleIdx++)
+    {
+        float sample = in[sampleIdx] * gain;
+
+        kSDMTrellisCalcStateAndCostFP32_32Lane(cState,
+            matLoAFilter, matHiAFilter,
+            matLoGFilter, matHiGFilter,
+            idxA, idxB, idxC,
+            dMatrix, vMatrix, nStateA,
+            cCost, nCost,
+            a0, sample);
+        
+        // Each candidate from the current step produces 2 potential candidates
+        noCandidates <<= 1;
+
+        // Perform Viberti and get new candidates.
+        noCandidates = kSDMTrellisVibertiStep_V2_32Lane(nPath, noCandidates, cPath, nCost, indices, trellisMask, statesBin);
 
         // Copy state and cost of next into current for next step
         if(i < noCandidates)
@@ -1961,6 +2153,54 @@ __global__ void kSDMTrellisTestSpliceEnergy(const SDMTrellisSpliceFilterCUDA *fi
             eOutput[(sIdx << 2) + zIdx] = e;
         }
     }   
+}
+
+//-------------------------------------------------------------------------------------------
+
+__global__ void kSDMTrellisTestRankSortCosts_V2_32Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *ind)
+{
+    const int i = threadIdx.x;
+
+    int N = pTrellis->noCandidates;
+    __shared__ __align__(16) float nCost[32];
+    nCost[i] = pTrellis->cost[i];
+    __shared__ __align__(16) uint32_t cPath[16];
+    if(i < 16)
+        cPath[i] = pTrellis->path[i];
+    __shared__ __align__(16) uint32_t indices[32];
+    indices[i] = ind[i];
+    __syncwarp();
+    
+    N = kSDMTrellisRankSortCosts_V2_32Lane(nCost[i], N, cPath, indices);
+
+    ind[i] = indices[i];
+    if(!i)
+    {
+        pTrellis->noCandidates = N;
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool testSMDTrellisRankSortCosts_V2_32Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *indices)
+{
+    uint32_t *indGPU;
+    if(cudaMalloc(&indGPU, 32 * sizeof(uint32_t) != cudaSuccess)
+        return false;
+    bool res = false;
+    if(cudaMemcpy(indGPU, indices, 32 * sizeof(uint32_t), cudaMemcpyHostToDevice) == cudaSuccess)
+    {
+        kSDMTrellisTestRankSortCosts_V2_32Lane<<<1, 32>>>(pTrellis, indGPU);
+        if(cudaDeviceSynchronize() == cudaSuccess)
+        {
+            if(cudaMemcpy(indices, indGPU, 32 * sizeof(uint32_t), cudaMemcpyDeviceToHost) == cudaSuccess)
+            {
+                res = true;
+            }
+        }
+    }
+    cudaFree(indGPU);
+    return res;
 }
 
 //-------------------------------------------------------------------------------------------
