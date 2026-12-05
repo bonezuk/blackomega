@@ -9,6 +9,8 @@ qt_add_resources(ENGINE_UI_RESOURCES engine.qrc)
 if (OMEGA_USE_CUDA)
     find_package(CUDAToolkit REQUIRED)
 
+    option(OMEGA_CUDA_LINEINFO "Compile CUDA kernels with -lineinfo for Nsight Compute source correlation" OFF)
+
     include(FetchContent)
  
     FetchContent_Declare(
@@ -58,6 +60,12 @@ if (OMEGA_USE_CUDA)
     if (TIGER_DEBUG_BUILD)
         target_compile_options(engine PRIVATE
             $<$<COMPILE_LANGUAGE:CUDA>:-G -O0>
+        )
+    elseif (OMEGA_CUDA_LINEINFO)
+        # Source line correlation for Nsight Compute. -G already carries full
+        # debug line info (nvcc ignores -lineinfo with it), so only add it here.
+        target_compile_options(engine PRIVATE
+            $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>
         )
     endif()
 else()
