@@ -627,8 +627,8 @@ TEST_F(SDMTrellisCUDATest, pruneDuplicateStatesWithHigherCost_V2_32Lane)
     memset(&trellisCPU, 0, sizeof(SDMTrellisDataCUDA));
     SDMTrellisDataCUDA *pTrellisGPU = sdmTrellisAllocateCUDA();
 
-    const int cMax = (is32Lane) ? 16 : 32;
-    const int nMax = (is32Lane) ? 32 : 64;
+    const int cMax = 16;
+    const int nMax = 32;
 
     for(int iter = 0; iter < noIters; iter++)
     {
@@ -725,7 +725,7 @@ TEST_F(SDMTrellisCUDATest, rankSortV2_32Lane)
 
     for(int iter = 0; iter < noIters; iter++)
     {
-        for(int order = 4; order < 31; order++)
+        for(int order = 4; order < c_maxSDMTrellisCUDAOrder; order++)
         {
             for(int i = 0; i < 32; i++)
             {
@@ -733,6 +733,7 @@ TEST_F(SDMTrellisCUDATest, rankSortV2_32Lane)
             }
 
             int maxNoOrder = 1 << order;
+            uint32_t mask = (1 << order) - 1;
 
             for(int N = 1; N < 16 && N < maxNoOrder; N++)
             {
@@ -768,14 +769,14 @@ TEST_F(SDMTrellisCUDATest, rankSortV2_32Lane)
                             if(j > 0)
                                 nA |= 1;
                             nState[(i << 1) + j] = nA;
-                            if(nSet.contains(nS))
+                            if(nSet.contains(nA))
                             {
-                                int dupIdx = nSet.value(nS);
+                                int dupIdx = nSet.value(nA);
                                 indices[(trellisCPU.cost[i] < trellisCPU.cost[dupIdx]) ? dupIdx : i] = 0xffffffff;
                             }
                             else
                             {
-                                nSet.insert(nS, i);
+                                nSet.insert(nA, i);
                             }
                         }
                         existing.insert(nS);
@@ -804,7 +805,12 @@ TEST_F(SDMTrellisCUDATest, rankSortV2_32Lane)
                 }
                 for(int i = noCandidates; i < 32; i++)
                     expIndices[i] = 0xffffffff;
-                std::sort(expIndices, expIndices + 32);
+                auto costOf = [&trellisCPU](uint32_t idx) -> float {
+                    return (idx == 0xffffffff) ? FLT_MAX : trellisCPU.cost[idx];
+                };
+                std::stable_sort(expIndices, expIndices + 32, [&costOf](uint32_t a, uint32_t b) {
+                    return costOf(a) < costOf(b);
+                });
                 int expectSize = noCandidates;
                 for(int i = 0; i < noCandidates; i++)
                 {
@@ -1075,7 +1081,7 @@ TEST_F(SDMTrellisCUDATest, vibertiStepExample_V2_32Lane)
     trellisCPU.noCandidates = cNum;
     sdmTrellisCopyDataCUDA(&trellisCPU, pTrellisGPU);
 
-    ASSERT_TRUE(testSDMTrellisVibertiStep_V2(pTrellisGPU, true, trellisCPU.order));
+    ASSERT_TRUE(testSDMTrellisVibertiStep_V2(pTrellisGPU, trellisCPU.order));
 
     sdmTrellisCopyDataCUDA(pTrellisGPU, &trellisCPU);
     for(int i = 0; i < cNum; i++)
@@ -1544,7 +1550,7 @@ class SDMTrellisCUDATesterRunBlockTrellis : public SDMTrellisCUDATesterCalcFirst
 
 void sdmTrellisCUDATestRunBlockTrellis(const int c_dsdRate, int algoType)
 {
-    const bool is32Lane = (algoType == 0 || algoType == 2) ? true : false
+    const bool is32Lane = (algoType == 0 || algoType == 2) ? true : false;
     const double c_toneFrequency = 200.0;
     const int c_Rate = 44100;
     const int c_noSamples = c_dsdRate * c_Rate;

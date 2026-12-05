@@ -99,7 +99,7 @@ typedef struct s_SDMTrellisBlockOutputCUDA
 // V2 uses dynamically allocated shared memory based on the trellis order. 1 << order
 // This doubles with each increase in order versus limited shared memory so the maximum must 
 // be capped
-const int c_maxSDMTrellisCUDAOrder = 16;
+const int c_maxSDMTrellisCUDAOrder = 14;
 
 //-------------------------------------------------------------------------------------------
 
