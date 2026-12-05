@@ -96,6 +96,12 @@ typedef struct s_SDMTrellisBlockOutputCUDA
 } SDMTrellisBlockOutputCUDA;
 
 //-------------------------------------------------------------------------------------------
+// V2 uses dynamically allocated shared memory based on the trellis order. 1 << order
+// This doubles with each increase in order versus limited shared memory so the maximum must 
+// be capped
+const int c_maxSDMTrellisCUDAOrder = 16;
+
+//-------------------------------------------------------------------------------------------
 
 ENGINE_EXPORT void sdmTrellisFreeStatesCUDA(SDMTrellisDataCUDA *states);
 ENGINE_EXPORT SDMTrellisDataCUDA *sdmTrellisAllocateCUDA();
@@ -131,6 +137,7 @@ ENGINE_EXPORT bool sdmTrellisCUDAPackByBlock(const SDMTrellisBlockDataCUDA *pBlo
     std::vector<uint8_t *>& outBlocks, const int blkSize, uint8_t *cpuOutput);
 
 ENGINE_EXPORT bool runSDMTrellis(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks, bool is32Lane);
+ENGINE_EXPORT bool runSDMTrellis_V2(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks, int order);
 
 //-------------------------------------------------------------------------------------------
 // Unit test API
@@ -152,6 +159,8 @@ ENGINE_EXPORT bool testSDMTrellisSpliceFilterCUDA(const SDMTrellisSpliceFilterCU
 ENGINE_EXPORT bool testSDMTrellisSpliceEnergyCUDA(const SDMTrellisSpliceFilterCUDA *filterCPU, const float **pcmCPU,
 	int noSamples, float *eCPU);
 ENGINE_EXPORT bool testSMDTrellisRankSortCosts_V2_32Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *indices);
+ENGINE_EXPORT bool testSDMTrellisPruneStatePairs_V2(SDMTrellisDataCUDA *pTrellis, int order);
+ENGINE_EXPORT bool testSDMTrellisVibertiStep_V2(SDMTrellisDataCUDA *pTrellis, int order);
 
 //-------------------------------------------------------------------------------------------
 } // namespace engine

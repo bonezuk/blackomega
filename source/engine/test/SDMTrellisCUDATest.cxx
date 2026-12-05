@@ -616,6 +616,100 @@ TEST_F(SDMTrellisCUDATest, pruneDuplicateStatesWithHigherCost_64Lane)
 
 //-------------------------------------------------------------------------------------------
 
+TEST_F(SDMTrellisCUDATest, pruneDuplicateStatesWithHigherCost_V2_32Lane)
+{
+    constexpr int noIters = 25;
+
+    common::Random *rand = common::Random::instance();
+    rand->seed(1);
+
+    SDMTrellisDataCUDA trellisCPU;
+    memset(&trellisCPU, 0, sizeof(SDMTrellisDataCUDA));
+    SDMTrellisDataCUDA *pTrellisGPU = sdmTrellisAllocateCUDA();
+
+    const int cMax = (is32Lane) ? 16 : 32;
+    const int nMax = (is32Lane) ? 32 : 64;
+
+    for(int iter = 0; iter < noIters; iter++)
+    {
+    	float cost[64];
+    	
+    	for(int i = 0; i < nMax; i++)
+    	{
+	    	cost[i] = static_cast<float>(rand->randomReal2());
+    	}
+    	
+    	for(int order = 4; order < c_maxSDMTrellisCUDAOrder; order++)
+    	{
+            int maxNoOrder = 1 << order;
+            uint32_t mask = (1 << order) - 1;
+
+            for(int N = 1; N < cMax && N < maxNoOrder; N++)
+            {
+                QSet<uint32_t> existing;
+                
+                uint32_t state[32];
+                for(int i = 0; i < N;)
+                {
+                    uint32_t nS = (rand->randomUInt32()) & mask;
+                    if(!existing.contains(nS))
+                    {
+                        state[i++] = nS;
+                        existing.insert(nS);
+                    }
+                }
+
+                uint32_t nextS[64];
+                for(int i = 0; i < N; i++)
+                {
+                    nextS[i << 1] = (state[i] << 1) & mask;
+                    nextS[(i << 1) + 1] = nextS[i << 1] | 0x1;
+                }
+                int noCandidates = N << 1;
+                
+                // (state, indices)
+                QMap<uint32_t, uint32_t> nMap;
+                uint32_t eIndices[64];
+                for(int i = 0; i < noCandidates; i++)
+                {
+                	eIndices[i] = i;
+                	auto ppI = nMap.find(nextS[i]);
+                	if(ppI != nMap.end())
+                	{
+                		int iA = ppI.value();
+                		int iB = i;
+                		int pos = (cost[iA] > cost[iB]) ? iA : iB;
+                		eIndices[pos] = 0xffffffff;
+                        nMap.insert(nextS[i], (cost[iA] > cost[iB]) ? iB : iA);
+                	}
+                    else
+                    {
+                	    nMap.insert(nextS[i], i);
+                    }
+                }
+                
+                for(int i = 0; i < noCandidates; i++)
+                {
+	                trellisCPU.cost[i] = cost[i];
+	                trellisCPU.path[i] = nextS[i];
+                }
+                
+				trellisCPU.noCandidates = noCandidates;
+				ASSERT_TRUE(sdmTrellisCopyDataCUDA(&trellisCPU, pTrellisGPU));
+				ASSERT_TRUE(testSDMTrellisPruneStatePairs_V2(pTrellisGPU, order));
+				ASSERT_TRUE(sdmTrellisCopyDataCUDA(pTrellisGPU, &trellisCPU));
+				
+				for(int i = 0; i < noCandidates; i++)
+				{
+					EXPECT_EQ(trellisCPU.path[i], eIndices[i]);
+				}
+            }
+    	}    
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+
 TEST_F(SDMTrellisCUDATest, rankSortV2_32Lane)
 {
     constexpr int noIters = 25;
@@ -739,7 +833,7 @@ TEST_F(SDMTrellisCUDATest, rankSortV2_32Lane)
             }
         }
     }
-    
+
     sdmTrellisFreeStatesCUDA(pTrellisGPU);
 }
 
@@ -907,6 +1001,81 @@ TEST_F(SDMTrellisCUDATest, vibertiStepExample_32Lane)
     sdmTrellisCopyDataCUDA(&trellisCPU, pTrellisGPU);
 
     testSDMTrellisVibertiStep(pTrellisGPU, true);
+
+    sdmTrellisCopyDataCUDA(pTrellisGPU, &trellisCPU);
+    for(int i = 0; i < cNum; i++)
+    {
+        EXPECT_EQ(trellisCPU.path[i], c_testResults[i].nPath);
+        EXPECT_NEAR(trellisCPU.cost[i], c_testResults[i].cost, 0.00001);
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, vibertiStepExample_V2_32Lane)
+{
+	struct VTestData {
+		int cPath;
+		int nPath;
+		int nIndex;
+		double cost;
+	};
+	
+	const VTestData c_testData[32] = {
+		{ 0, 0, 0, 0.4379}, { 16, 0,16, 0.5193},
+		{ 0, 1, 1, 0.9190}, { 16, 1,17, 0.7845},
+		{ 1, 2, 2, 0.5954}, { 17, 2,18, 0.7977},
+		{ 1, 3, 3, 0.4869}, { 17, 3,19, 0.1034},
+		{ 2, 4, 4, 0.8977}, { 18, 4,20, 0.6151},
+		{ 2, 5, 5, 0.9330}, { 18, 5,21, 0.4602},
+		{ 3, 6, 6, 0.3050}, { 19, 6,22, 0.4140},
+		{ 3, 7, 7, 0.6166}, { 19, 7,23, 0.2215},
+		{ 4, 8, 8, 0.1028}, { 20, 8,24, 0.2124},
+		{ 4, 9, 9, 0.2820}, { 20, 9,25, 0.2706},
+		{ 5,10,10, 0.1131}, { 21,10,26, 0.7872},
+		{ 5,11,11, 0.9250}, { 21,11,27, 0.3019},
+		{ 6,12,12, 0.3957}, { 22,12,28, 0.0565},
+		{ 6,13,13, 0.2016}, { 22,13,29, 0.1837},
+		{ 7,14,14, 0.4069}, { 23,14,30, 0.9169},
+		{ 7,15,15, 0.4672}, { 23,15,31, 0.7459}
+	};
+
+	struct VTestResult {
+		int nPath;
+		int nIndex;
+		double cost;
+	};
+	const VTestResult c_testResults[16] = {
+        {12,44, 0.0565}, { 8, 8, 0.1028},
+        { 3,35, 0.1034}, {10,10, 0.1131},
+        {13,45, 0.1837}, { 7,39, 0.2215},
+        { 9,41, 0.2706}, {11,43, 0.3019},
+        { 6, 6, 0.3050}, {14,14, 0.4069},
+        { 0, 0, 0.4379}, { 5,37, 0.4602},
+        {15,15, 0.4672}, { 2, 2, 0.5954},
+        { 4,36, 0.6151}, { 1,33, 0.7845}
+	};
+
+    SDMTrellisDataCUDA trellisCPU;
+    memset(&trellisCPU, 0, sizeof(SDMTrellisDataCUDA));
+    SDMTrellisDataCUDA *pTrellisGPU = sdmTrellisAllocateCUDA();
+
+    const int cNum = 16;
+    const int nNum = 32;
+
+    for(int i = 0; i < cNum; i++)
+    {
+        trellisCPU.path[i] = (i < 8) ? i : (i + 8);
+    }
+    for(int i = 0; i < nNum; i++)
+    {
+        trellisCPU.cost[c_testData[i].nIndex] = static_cast<float>(c_testData[i].cost);
+    }
+    trellisCPU.order = 5;
+    trellisCPU.noCandidates = cNum;
+    sdmTrellisCopyDataCUDA(&trellisCPU, pTrellisGPU);
+
+    ASSERT_TRUE(testSDMTrellisVibertiStep_V2(pTrellisGPU, true, trellisCPU.order));
 
     sdmTrellisCopyDataCUDA(pTrellisGPU, &trellisCPU);
     for(int i = 0; i < cNum; i++)
@@ -1371,9 +1540,11 @@ class SDMTrellisCUDATesterRunBlockTrellis : public SDMTrellisCUDATesterCalcFirst
 };
 
 //-------------------------------------------------------------------------------------------
+// algoType: 0 = v1_32, 1=v1_64, 2=v2_32
 
-void sdmTrellisCUDATestRunBlockTrellis(const int c_dsdRate, bool is32Lane)
+void sdmTrellisCUDATestRunBlockTrellis(const int c_dsdRate, int algoType)
 {
+    const bool is32Lane = (algoType == 0 || algoType == 2) ? true : false
     const double c_toneFrequency = 200.0;
     const int c_Rate = 44100;
     const int c_noSamples = c_dsdRate * c_Rate;
@@ -1427,7 +1598,14 @@ void sdmTrellisCUDATestRunBlockTrellis(const int c_dsdRate, bool is32Lane)
     ASSERT_TRUE(outputGPU != NULL);
 
     copySDMTrellisCUDABlockData(&trellisBlockCPU, pTrellisBlockGPU);
-    ASSERT_TRUE(runSDMTrellis(pTrellisBlockGPU, pcmGPU, outputGPU, trellisBlockCPU.noBlocks, is32Lane));
+    if(algoType < 2)
+    {
+        ASSERT_TRUE(runSDMTrellis(pTrellisBlockGPU, pcmGPU, outputGPU, trellisBlockCPU.noBlocks, is32Lane));
+    }
+    else
+    {
+        ASSERT_TRUE(runSDMTrellis_V2(pTrellisBlockGPU, pcmGPU, outputGPU, trellisBlockCPU.noBlocks, 9));
+    }
     ASSERT_TRUE(copySDMTrellisCUDABlockOutput(outputGPU, outputCPU, trellisBlockCPU.noBlocks));
 
     tester.callRunVibertiTrellis(pcmCPU, jobs, trellisBlockCPU.noBlocks);
@@ -1477,70 +1655,105 @@ void sdmTrellisCUDATestRunBlockTrellis(const int c_dsdRate, bool is32Lane)
 
 TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD64_32Lane)
 {
-    sdmTrellisCUDATestRunBlockTrellis(64, true);
+    sdmTrellisCUDATestRunBlockTrellis(64, 0);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD128_32Lane)
 {
-    sdmTrellisCUDATestRunBlockTrellis(128, true);
+    sdmTrellisCUDATestRunBlockTrellis(128, 0);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD256_32Lane)
 {
-    sdmTrellisCUDATestRunBlockTrellis(256, true);
+    sdmTrellisCUDATestRunBlockTrellis(256, 0);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD512_32Lane)
 {
-    sdmTrellisCUDATestRunBlockTrellis(512, true);
+    sdmTrellisCUDATestRunBlockTrellis(512, 0);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD1024_32Lane)
 {
-    sdmTrellisCUDATestRunBlockTrellis(1024, true);
+    sdmTrellisCUDATestRunBlockTrellis(1024, 0);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD64_64Lane)
 {
-    sdmTrellisCUDATestRunBlockTrellis(64, false);
+    sdmTrellisCUDATestRunBlockTrellis(64, 1);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD128_64Lane)
 {
-    sdmTrellisCUDATestRunBlockTrellis(128, false);
+    sdmTrellisCUDATestRunBlockTrellis(128, 1);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD256_64Lane)
 {
-    sdmTrellisCUDATestRunBlockTrellis(256, false);
+    sdmTrellisCUDATestRunBlockTrellis(256, 1);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD512_64Lane)
 {
-    sdmTrellisCUDATestRunBlockTrellis(512, false);
+    sdmTrellisCUDATestRunBlockTrellis(512, 1);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD1024_64Lane)
 {
-    sdmTrellisCUDATestRunBlockTrellis(1024, false);
+    sdmTrellisCUDATestRunBlockTrellis(1024, 1);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD64_V2_32Lane)
+{
+    sdmTrellisCUDATestRunBlockTrellis(64, 2);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD128_V2_32Lane)
+{
+    sdmTrellisCUDATestRunBlockTrellis(128, 2);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD256_V2_32Lane)
+{
+    sdmTrellisCUDATestRunBlockTrellis(256, 2);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD512_V2_32Lane)
+{
+    sdmTrellisCUDATestRunBlockTrellis(512, 2);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD1024_V2_32Lane)
+{
+    sdmTrellisCUDATestRunBlockTrellis(1024, 2);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -1898,7 +2111,7 @@ TEST_F(SDMTrellisCUDATest, packBytesMSB)
 
 //-------------------------------------------------------------------------------------------
 
-void testSDMrellisVirbertiComputeSpeed(int dsdRate, int noBlocks, bool is32Lane)
+void testSDMrellisVirbertiComputeSpeed(int dsdRate, int noBlocks, int algoType)
 {
 #ifdef _DEBUG
     constexpr int c_numRuns = 5;
@@ -1908,7 +2121,7 @@ void testSDMrellisVirbertiComputeSpeed(int dsdRate, int noBlocks, bool is32Lane)
     constexpr int c_baseFrequency = 44100;
     constexpr double c_toneFrequency = 200.0;
     constexpr int c_Rate = 44100;
-    
+    const bool is32Lane = (algoType==0 || algoType==2) ? true : false;
     const int c_prefBlockSamples = 64 * 2048;
     const int c_noSamples = noBlocks * c_prefBlockSamples;
 
@@ -1934,7 +2147,14 @@ void testSDMrellisVirbertiComputeSpeed(int dsdRate, int noBlocks, bool is32Lane)
     for(int idx = 0; idx < c_numRuns; idx++)
     {
         printf("Running (%d of %d)\r", idx, c_numRuns);
-        ASSERT_TRUE(runSDMTrellis(pTrellisBlockGPU, pcmGPU, outputGPU, trellisBlockCPU.noBlocks, is32Lane));
+        if(algoType < 2)
+        {
+            ASSERT_TRUE(runSDMTrellis(pTrellisBlockGPU, pcmGPU, outputGPU, trellisBlockCPU.noBlocks, is32Lane));
+        }
+        else
+        {
+            ASSERT_TRUE(runSDMTrellis_V2(pTrellisBlockGPU, pcmGPU, outputGPU, trellisBlockCPU.noBlocks, 9));
+        }
     }
     common::TimeStamp diff = common::TimeStamp::now() - tS;
     double samplesPerSecondDSD = (static_cast<double>(c_numRuns) * static_cast<double>(c_noSamples)) / static_cast<double>(diff);
@@ -1952,86 +2172,121 @@ void testSDMrellisVirbertiComputeSpeed(int dsdRate, int noBlocks, bool is32Lane)
 
 //-------------------------------------------------------------------------------------------
 
-void testSDMrellisVirbertiComputeSpeed(int dsdRate, bool is32Lane)
+void testSDMrellisVirbertiComputeSpeed(int dsdRate, int algoType)
 {
     int blks;
     for(blks = 4; blks < 512; blks <<= 1)
     {
-        testSDMrellisVirbertiComputeSpeed(dsdRate, blks, is32Lane);
+        testSDMrellisVirbertiComputeSpeed(dsdRate, blks, algoType);
     }
-    blks = sdmTrellisCUDAQueryBlockDimensions(1, is32Lane);
+    blks = sdmTrellisCUDAQueryBlockDimensions(1, algoType);
     fprintf(stdout, "Full throttle, 1 channel: noBlocks=%d\n", blks);
-    testSDMrellisVirbertiComputeSpeed(dsdRate, blks, is32Lane);
+    testSDMrellisVirbertiComputeSpeed(dsdRate, blks, algoType);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD64_32Lane)
 {
-    testSDMrellisVirbertiComputeSpeed(64, true);
+    testSDMrellisVirbertiComputeSpeed(64, 0);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD128_32Lane)
 {
-    testSDMrellisVirbertiComputeSpeed(128, true);
+    testSDMrellisVirbertiComputeSpeed(128, 0);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD256_32Lane)
 {
-    testSDMrellisVirbertiComputeSpeed(256, true);
+    testSDMrellisVirbertiComputeSpeed(256, 0);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD512_32Lane)
 {
-    testSDMrellisVirbertiComputeSpeed(512, true);
+    testSDMrellisVirbertiComputeSpeed(512, 0);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD1024_32Lane)
 {
-    testSDMrellisVirbertiComputeSpeed(1024, true);
+    testSDMrellisVirbertiComputeSpeed(1024, 0);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD64_64Lane)
 {
-    testSDMrellisVirbertiComputeSpeed(64, false);
+    testSDMrellisVirbertiComputeSpeed(64, 1);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD128_64Lane)
 {
-    testSDMrellisVirbertiComputeSpeed(128, false);
+    testSDMrellisVirbertiComputeSpeed(128, 1);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD256_64Lane)
 {
-    testSDMrellisVirbertiComputeSpeed(256, false);
+    testSDMrellisVirbertiComputeSpeed(256, 1);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD512_64Lane)
 {
-    testSDMrellisVirbertiComputeSpeed(512, false);
+    testSDMrellisVirbertiComputeSpeed(512, 1);
 }
 
 //-------------------------------------------------------------------------------------------
 
 TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD1024_64Lane)
 {
-    testSDMrellisVirbertiComputeSpeed(1024, false);
+    testSDMrellisVirbertiComputeSpeed(1024, 1);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD64_V2_32Lane)
+{
+    testSDMrellisVirbertiComputeSpeed(64, 2);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD128_V2_32Lane)
+{
+    testSDMrellisVirbertiComputeSpeed(128, 2);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD256_V2_32Lane)
+{
+    testSDMrellisVirbertiComputeSpeed(256, 2);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD512_V2_32Lane)
+{
+    testSDMrellisVirbertiComputeSpeed(512, 2);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD1024_V2_32Lane)
+{
+    testSDMrellisVirbertiComputeSpeed(1024, 2);
 }
 
 //-------------------------------------------------------------------------------------------

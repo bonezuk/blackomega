@@ -23,6 +23,8 @@ namespace engine
 {
 //-------------------------------------------------------------------------------------------
 
+typedef uint8_t sdm_statebin_t;
+
 using Traits_16x8x8 = MMA_Traits<SM80_16x8x8_F32TF32TF32F32_TN>;
 
 //-------------------------------------------------------------------------------------------
@@ -669,6 +671,39 @@ __device__ __forceinline__ void kSDMTrellisPruneStatePairs_32Lane(uint32_t* __re
 
 //-------------------------------------------------------------------------------------------
 
+__device__ __forceinline__ void kSDMTrellisPruneStatePairs_V2_32Lane(uint32_t* __restrict__ nStates, uint32_t* __restrict__ indices,
+										const float* __restrict__ nCost, int N, sdm_statebin_t *stateBin)
+{
+    const int i = threadIdx.x;
+
+    statesBin[nStates[i]] = 0;
+    __syncwarp();
+
+    atomicAdd(&statesBin[nStates[i]], i);
+    __syncwarp():
+    
+    if(i < N)
+    {
+        uint32_t v = statesBin[nStates[i]];
+        if(v != i)
+        {
+            uint32_t dupIndex = v - i;
+            indices[i] = (nCost[i] >= nCost[dupIndex]) ? 0xffffffff : i;
+        }
+        else
+        {
+            indices[i] = i;
+        }
+    }
+    else
+    {
+        indices[i] = 0xffffffff;
+    }
+    __syncwarp();
+}
+
+//-------------------------------------------------------------------------------------------
+
 __device__ __forceinline__ void kSDMTrellisPruneStatePairs_64Lane(uint32_t* __restrict__ nStates, uint32_t* __restrict__ indices,
 										const float* __restrict__ nCost, int N)
 {
@@ -734,7 +769,7 @@ __device__ __forceinline__ int kSDMTrellisVibertiStep_32Lane(uint32_t* __restric
 
 __device__ __forceinline__ int kSDMTrellisVibertiStep_V2_32Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath, 
                                        const float* __restrict__ nCost, uint32_t* __restrict__ indices, 
-                                       uint32_t trellisMask, uint16_t *statesBin)
+                                       uint32_t trellisMask, sdm_statebin_t *statesBin)
 {
     const int i = threadIdx.x;
 
@@ -745,28 +780,7 @@ __device__ __forceinline__ int kSDMTrellisVibertiStep_V2_32Lane(uint32_t* __rest
     __shared__ __align__(16) uint32_t nStates[32];
     nStates[i] = nPath[i] & trellisMask;
     
-    statesBin[nStates[i]] = 0;
-    __syncwarp();
-    atomicAdd(&statesBin[nStates[i]], i);
-    __syncwarp():
-    if(i < N)
-    {
-        uint32_t v = statesBin[nStates[i]];
-        if(v != i)
-        {
-            uint32_t dupIndex = v - i;
-            indices[i] = (nCost[i] >= nCost[dupIndex]) ? 0xffffffff : i;
-        }
-        else
-        {
-            indices[i] = i;
-        }
-    }
-    else
-    {
-        indices[i] = 0xffffffff;
-    }
-    __syncwarp();
+    kSDMTrellisPruneStatePairs_V2_32Lane(nStates, indices, nCost, N, stateBin);
 
     return kSDMTrellisRankSortCosts_V2_32Lane(nCost[i], N, cPath, indices);
 }
@@ -1126,7 +1140,7 @@ __device__ void kSDMTrellisRunOnBlock_V2_32Lane(SDMTrellisDataCUDA *pTrellis, co
                                     uint32_t* __restrict__ cPath, float* __restrict__ cState, float* __restrict__ cCost,
                                     int& noCandidates)
 {
-    extern __shared__ uint16_t statesBin[];
+    extern __shared__ sdm_statebin_t statesBin[];
 
     // 64 * 2
     __shared__ __align__(16) uint32_t matLoAFilter[64], matHiAFilter[64]; 
@@ -1412,7 +1426,8 @@ __device__ double kSDMTrellisFirstIntegrator_64Lane(const SDMTrellisBlockDataCUD
 
 //-------------------------------------------------------------------------------------------
 
-__global__ void kSDMTrellisRun_32Lane(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput)
+__device__ void kSDMTrellisRun_Device_32Lane(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput,
+    bool isV2)
 {
     SDMTrellisDataCUDA *pTrellis = &pBlock->trellis;
 
@@ -1446,8 +1461,16 @@ __global__ void kSDMTrellisRun_32Lane(SDMTrellisBlockDataCUDA *pBlock,  const fl
     uint8_t *out = pOutput->data[blockIdx.x];
     assert(pOutput->allocated >= (to - start));
 
-    kSDMTrellisRunOnBlock_32Lane(&pBlock->trellis, in, out, start, to,
-        cPath, cState, cCost, noCandidates);
+    if(isV2)
+    {
+        kSDMTrellisRunOnBlock_V2_32Lane(&pBlock->trellis, in, out, start, to,
+            cPath, cState, cCost, noCandidates);
+    }
+    else
+    {
+        kSDMTrellisRunOnBlock_32Lane(&pBlock->trellis, in, out, start, to,
+            cPath, cState, cCost, noCandidates);
+    }
     
     if(blockIdx.x == (pBlock->noBlocks - 1))
     {
@@ -1460,6 +1483,20 @@ __global__ void kSDMTrellisRun_32Lane(SDMTrellisBlockDataCUDA *pBlock,  const fl
             pTrellis->noCandidates = noCandidates;
         }
     }
+}
+
+//-------------------------------------------------------------------------------------------
+
+__global__ void kSDMTrellisRun_32Lane(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput)
+{
+    kSDMTrellisRun_Device_32Lane(pBlock, in, pOutput, false);
+}
+
+//-------------------------------------------------------------------------------------------
+
+__global__ void kSDMTrellisRun_V2_32Lane(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput)
+{
+    kSDMTrellisRun_Device_32Lane(pBlock, in, pOutput, true);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -1944,6 +1981,32 @@ __global__ void kSDMTrellisTestPruneStatePairs(SDMTrellisDataCUDA *pTrellis, boo
 
 //-------------------------------------------------------------------------------------------
 
+__global__ void kSDMTrellisTestPruneStatePairs_V2(SDMTrellisDataCUDA *pTrellis)
+{
+    extern __shared__ sdm_statebin_t stateBin[];
+
+    __shared__ float cost[64];
+    __shared__ uint32_t states[64];
+    __shared__ uint32_t indices[64];
+    int N = pTrellis->noCandidates;
+
+    if(threadIdx.x < N)
+    {
+        cost[threadIdx.x] = pTrellis->cost[threadIdx.x];
+        states[threadIdx.x] = pTrellis->path[threadIdx.x];
+    }
+    __syncthreads();
+    
+    kSDMTrellisPruneStatePairs_V2_32Lane(states, indices, cost, N, stateBin);
+    
+    if(threadIdx.x < N)
+    {
+        pTrellis->path[threadIdx.x] = indices[threadIdx.x];
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+
 __global__ void kTestSDMTrellisRankSortCosts(SDMTrellisDataCUDA *pTrellis, bool is32Lane)
 {
     __shared__ float cost[64];
@@ -2036,6 +2099,37 @@ __global__ void kSDMTrellisTestVibertiStep_32Lane(SDMTrellisDataCUDA *pTrellis)
     __syncwarp();
 
     N = kSDMTrellisVibertiStep_32Lane(nPath, N, cPath, nCost, indices, trellisMask, 0);
+    if(i < N)
+    {
+        int sIdx = indices[i];
+        pTrellis->cost[i] = nCost[sIdx];
+        pTrellis->path[i] = nPath[sIdx] & trellisMask;
+    }
+    if(!i)
+    {
+        pTrellis->noCandidates = N;
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+
+__global__ void kSDMTrellisTestVibertiStep_V2_32Lane(SDMTrellisDataCUDA *pTrellis)
+{
+    const int i = threadIdx.x;
+    extern __shared__ sdm_statebin_t stateBin;
+    __shared__ uint32_t cPath[16], nPath[32];
+    __shared__ float nCost[32];
+    __shared__ uint32_t indices[32];
+    if(i < 16)
+    {
+        cPath[i] = pTrellis->path[i];
+    }
+    nCost[i] = pTrellis->cost[i];
+    int N = pTrellis->noCandidates << 1;
+    int trellisMask = (1 << pTrellis->order) - 1;
+    __syncwarp();
+
+    N = kSDMTrellisVibertiStep_V2_32Lane(nPath, N, cPath, nCost, indices, trellisMask, stateBin);
     if(i < N)
     {
         int sIdx = indices[i];
@@ -2271,10 +2365,28 @@ void testSDMTrellisVibertiStep(SDMTrellisDataCUDA *pTrellis, bool is32Lane)
 
 //-------------------------------------------------------------------------------------------
 
+bool testSDMTrellisVibertiStep_V2(SDMTrellisDataCUDA *pTrellis, int order)
+{
+    int sMemSize = (1 << order) * sizeof(sdm_statebin_t);
+    kSDMTrellisTestVibertiStep_V2_32Lane<<<1, 32, sMemSize>>>(pTrellis);
+    return (cudaDeviceSynchronize() == cudaSuccess);
+}
+
+//-------------------------------------------------------------------------------------------
+
 void testSDMTrellisPruneStatePairs(SDMTrellisDataCUDA *pTrellis, bool is32Lane)
 {
     int noThreads = (is32Lane) ? 32 : 64;
 	kSDMTrellisTestPruneStatePairs<<<1, noThreads>>>(pTrellis, is32Lane);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool testSDMTrellisPruneStatePairs_V2(SDMTrellisDataCUDA *pTrellis, int order)
+{
+    int sMemSize = (1 << order) * sizeof(sdm_statebin_t);
+	kSDMTrellisTestPruneStatePairs_V2<<<1, 32, sMemSize>>>(pTrellis);
+    return (cudaDeviceSynchronize() == cudaSuccess);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -2455,6 +2567,21 @@ bool runSDMTrellis(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellis
     {
         kSDMTrellisRun_64Lane<<<noBlocks, 64>>>(pBlock, in, pOutput);
     }
+    res = (cudaDeviceSynchronize() == cudaSuccess) ? true : false;
+    if(res)
+    {
+        cudaMemcpy(&pBlock->trellis, &pBlock->lastTrellis, sizeof(SDMTrellisDataCUDA), cudaMemcpyDeviceToDevice);
+    }
+    return res;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool runSDMTrellis_V2(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks, int order)
+{
+    bool res;
+    int sMemSize = (1 << order) * sizeof(sdm_statebin_t);
+    kSDMTrellisRun_V2_32Lane<<<noBlocks, 32, sMemSize>>>(pBlock, in, pOutput);
     res = (cudaDeviceSynchronize() == cudaSuccess) ? true : false;
     if(res)
     {
