@@ -115,6 +115,8 @@ ENGINE_EXPORT bool sdmCUDATrellisRunSingle(SDMTrellisDataCUDA *pTrellis, const f
 ENGINE_EXPORT bool sdmCUDATrellisRun(SDMTrellisDataCUDA *pTrellis, const float *inSamples, uint8_t *out, int noSamples, bool isLSB, int noTrellisStreams);
 
 ENGINE_EXPORT int sdmTrellisCUDAQueryBlockDimensions(int noChannels, bool is32Lane);
+ENGINE_EXPORT int sdmTrellisCUDAQueryBlockDimensions_V2(int noChannels, int order);
+
 ENGINE_EXPORT int sdmTrellisCUDACalcBlockSize(SDMTrellisBlockDataCUDA *pBTrellis, int noSamples);
 ENGINE_EXPORT int sdmTrellisCUDABlockOutputSize(SDMTrellisBlockDataCUDA *pBTrellis, int idx);
 

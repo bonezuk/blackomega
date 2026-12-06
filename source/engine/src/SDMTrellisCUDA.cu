@@ -226,35 +226,30 @@ __device__ __forceinline__ void kSDMTrellisMatrixCalcFP32_16x8x8(const float* __
                                                  const int* __restrict__ idxA, const int* __restrict__ idxB, const int* __restrict__ idxC,
                                                  const float xSample)
 {
-    const int warpIdx = threadIdx.x >> 5;
-
-    __shared__ __align__(16) uint32_t loAMem[2][16 * 8];
-    __shared__ __align__(16) uint32_t hiAMem[2][16 * 8];
-    uint32_t *loA = &loAMem[warpIdx][0];
-    uint32_t *hiA = &hiAMem[warpIdx][0];
+    uint32_t hiA[4], loA[4];
 
     float acc[4];
     float cor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+    #pragma unroll
     for(int i = 0; i < 4; i++)
     {
         acc[i] = (!(idxC[i] & 0x7)) ? xSample : 0.0f;
+        kSplitTF32(A[idxA[i]], hiA[i], loA[i]);
     }
 
-    kSDMTrellisSplitTF32Matrix8x8(A, hiA, loA, 16);
-	__syncwarp();
-
     kMatrixMultiplyTF32_16x8x8(cor[0], cor[1], cor[2], cor[3],
-                        loA[idxA[0]], loA[idxA[1]], loA[idxA[2]], loA[idxA[3]],
+                        loA[0], loA[1], loA[2], loA[3],
                         hiB[idxB[0]], hiB[idxB[1]],
                         cor[0], cor[1], cor[2], cor[3]);
 
     kMatrixMultiplyTF32_16x8x8(cor[0], cor[1], cor[2], cor[3],
-                        hiA[idxA[0]], hiA[idxA[1]], hiA[idxA[2]], hiA[idxA[3]],
+                        hiA[0], hiA[1], hiA[2], hiA[3],
                         loB[idxB[0]], loB[idxB[1]],
                         cor[0], cor[1], cor[2], cor[3]);
 
     kMatrixMultiplyTF32_16x8x8(acc[0], acc[1], acc[2], acc[3],
-                        hiA[idxA[0]], hiA[idxA[1]], hiA[idxA[2]], hiA[idxA[3]],
+                        hiA[0], hiA[1], hiA[2], hiA[3],
                         hiB[idxB[0]], hiB[idxB[1]],
                         acc[0], acc[1], acc[2], acc[3]);
 
@@ -2870,6 +2865,31 @@ int sdmTrellisCUDAQueryBlockDimensions(int noChannels, bool is32Lane)
             {
                 res = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSM, kSDMTrellisRun_64Lane, 64, 0);
             }
+            if(res == cudaSuccess)
+            {
+                noBlocks = (deviceProp.multiProcessorCount * perSM) / noChannels;
+            }
+        }
+    }
+    return noBlocks;
+}
+
+//-------------------------------------------------------------------------------------------
+
+int sdmTrellisCUDAQueryBlockDimensions_V2(int noChannels, int order)
+{
+    int devID, perSM, noBlocks;
+    cudaDeviceProp deviceProp;
+        
+    noBlocks = -1;
+    devID = initCUDAOmega();
+    if(devID >= 0)
+    {
+        if(cudaGetDeviceProperties(&deviceProp, devID) == cudaSuccess)
+        {
+            cudaError_t res;
+            int sMemSize = (1 << order) * static_cast<int>(sizeof(sdm_statebin_t));
+            res = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSM, kSDMTrellisRun_V2_32Lane, 32, sMemSize);
             if(res == cudaSuccess)
             {
                 noBlocks = (deviceProp.multiProcessorCount * perSM) / noChannels;
