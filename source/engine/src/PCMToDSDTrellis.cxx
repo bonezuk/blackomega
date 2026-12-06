@@ -58,7 +58,10 @@ PCMToDSDTrellis::~PCMToDSDTrellis()
 
 int PCMToDSDTrellis::inputRequired() const
 {
-    int iSPerBlock = m_outSamplesPerBlock / m_dsdTimes;
+    // Sized by the filter bank's upscale factor, not the DSD rate: above the base rate
+    // the two differ (a 192 kHz source at DSD64 upscales 16 times), and sizing by the
+    // DSD rate would count more trellis blocks per input block than the bank produces.
+    int iSPerBlock = m_outSamplesPerBlock / upscaleFactor();
     int req = iSPerBlock * m_noBlocks;
     return req;
 }
@@ -67,7 +70,7 @@ int PCMToDSDTrellis::inputRequired() const
 
 int PCMToDSDTrellis::blocksPerInput() const
 {
-    return (m_inputQueue->arraySize() * m_dsdTimes) / m_outSamplesPerBlock;
+    return (m_inputQueue->arraySize() * upscaleFactor()) / m_outSamplesPerBlock;
 }
 
 //-------------------------------------------------------------------------------------------
@@ -283,13 +286,13 @@ bool PCMToDSDTrellis::processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector)
         outCount++;
     }
 
-    int outNoSamples = pos * m_outSamplesPerBlock * blocksPerInput();
+    int outNoSamples = nBlocks * m_outSamplesPerBlock;
     int outDSDBytes = m_sdmTrellisBlock.process(m_sSArrayHost, outNoSamples, m_outputCPU, outNoSamples >> 3, isLSB());
 
     for(int idx = 0; idx < outCount; idx++)
     {
         uint8_t *oBuffer = m_outputQueue->get();
-        if(oBuffer != nullptr)
+        if(oBuffer == nullptr)
             return false;
         memcpy(oBuffer, &m_outputCPU[idx * m_outputQueue->arraySize()], m_outputQueue->arraySize());
         oPtrVector.push_back(oBuffer);
@@ -478,7 +481,7 @@ bool PCMToDSDTrellis::initInterleaved(int inputFrequency, int dsdTimes, CodecDat
     {
         res = initSDMCPU();
     }
-    m_available -= (requiredMultipler() * inputRequired() * m_dsdTimes) / 8;
+    m_available -= (requiredMultipler() * inputRequired() * upscaleFactor()) / 8;
 
     if(res)
         res = startThreads();
@@ -512,7 +515,7 @@ void PCMToDSDTrellis::finalise()
             m_available += m_outputQueue->arraySize();
         }
     }
-    m_available += (requiredMultipler() * inputRequired() * m_dsdTimes) / 8;
+    m_available += (requiredMultipler() * inputRequired() * upscaleFactor()) / 8;
     m_isFinalise = true;
     m_mutex.unlock();
 }

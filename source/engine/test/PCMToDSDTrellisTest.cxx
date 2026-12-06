@@ -1,5 +1,9 @@
 #include "gtest/gtest.h"
 
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
 #include "engine/inc/Codec.h"
 #include "engine/inc/RData.h"
 #include "engine/inc/PCMToDSDTrellis.h"
@@ -19,9 +23,11 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
     if(initCUDAOmega() < 0)
         GTEST_SKIP() << "No CUDA device available";
 
-    track::model::TrackDBTestEnviroment *testEnv = track::model::TrackDBTestEnviroment::instance();
-    QString sourceFileName = common::DiskOps::mergeName(testEnv->getDBDirectory(), "kiss2sec_org.wav");
-	//QString sourceFileName = "D:\\Development\\Temp\\dsd\\chopin1.wav";
+    //track::model::TrackDBTestEnviroment *testEnv = track::model::TrackDBTestEnviroment::instance();
+    //QString sourceFileName = common::DiskOps::mergeName(testEnv->getDBDirectory(), "kiss2sec_org.wav");
+	
+    QString sourceFileName = "D:\\Development\\Temp\\dsd\\chopin1.wav";
+    
     ASSERT_TRUE(common::DiskOps::exist(sourceFileName));
     engine::Codec *codec = engine::Codec::get(sourceFileName);
     ASSERT_TRUE(codec != nullptr);
@@ -68,15 +74,30 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
     engine::SDMTrellisBlockOutputCUDA *pOutVGPU_R = allocateSDMTrellisCUDABlockOuput(&trellisCPU_R, true);
     engine::copySDMTrellisCUDABlockData(&trellisCPU_R, pTrellisGPU_R);
 
+    // The upscale factor is the filter bank's, not the DSD rate: a 192 kHz source at DSD64
+    // upscales 16 times.
+    const int upscaleFactor = upscaleL.noOutputSamples() / upscaleL.noInputSamples();
     const size_t totalNoInputSamples = static_cast<size_t>(static_cast<double>(codec->frequency()) * static_cast<double>(codec->length()));
-    const size_t totalNoOutputSamples = totalNoInputSamples * dsdTimes;
+    const size_t totalNoOutputSamples = totalNoInputSamples * upscaleFactor;
     size_t totalNoOutputBlockSamples = totalNoOutputSamples / upscaleL.noOutputSamples();
     if(totalNoOutputSamples % upscaleL.noOutputSamples())
         totalNoOutputBlockSamples++;
     totalNoOutputBlockSamples *= upscaleL.noOutputSamples();
     size_t totalNoOutputBlockDSDBytes = totalNoOutputBlockSamples / 8;
 
-    uint8_t *out = new uint8_t [(2 * trellisCPU_L.prefBlockSamples * c_noBlocks) / 8];
+    // The interleaved pull buffer grows to the largest pull: after finalise the trellis
+    // releases all the output it held back, more than one launch's worth.
+    uint8_t *out = nullptr;
+    int outCapacity = 0;
+    auto ensureOut = [&out, &outCapacity](int noSamples)
+    {
+        if(noSamples > outCapacity)
+        {
+            delete [] out;
+            outCapacity = noSamples;
+            out = new uint8_t [2 * sizeof(sample_t) * outCapacity];
+        }
+    };
     uint8_t *outL = new uint8_t [totalNoOutputBlockDSDBytes];
     uint8_t *outR = new uint8_t [totalNoOutputBlockDSDBytes];
     uint8_t *expectL = new uint8_t [totalNoOutputBlockDSDBytes];
@@ -107,6 +128,7 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
         if(avail > 0)
         {
             ASSERT_LE(amount + avail, totalNoOutputBlockDSDBytes);
+            ensureOut(avail);
             trellisL.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
             trellisR.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
             for(int idx = 0; idx < avail; idx++)
@@ -127,6 +149,7 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
     if(avail > 0)
     {
         ASSERT_LE(amount + avail, totalNoOutputBlockDSDBytes);
+        ensureOut(avail);
         trellisL.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
         trellisR.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
 		for(int idx = 0; idx < avail; idx++)
@@ -267,6 +290,290 @@ TEST(PCMToDSDTrellis, runCodecOnTrellis_DSD64_CPU)
 TEST(PCMToDSDTrellis, runCodecOnTrellis_DSD128_CPU)
 {
     testPCMToDSDTrellisCodecRun(128, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+//-------------------------------------------------------------------------------------------
+
+void testPCMToDSDTrellisCodecProfileRun(const int dsdTimes, engine::PCMToDSD::ComputeMethod computeMethod)
+{
+	const int c_trellisOrder = engine::PCMToDSDTrellis::c_defaultTrellisOrder;
+    const int c_prefBlockSamples = engine::PCMToDSDTrellis::c_defaultOutSamplesPerBlock;
+
+    if(initCUDAOmega() < 0)
+        GTEST_SKIP() << "No CUDA device available";
+
+    track::model::TrackDBTestEnviroment *testEnv = track::model::TrackDBTestEnviroment::instance();
+    QString sourceFileName = common::DiskOps::mergeName(testEnv->getDBDirectory(), "kiss2sec_org.wav");
+	//QString sourceFileName = "D:\\Development\\Temp\\dsd\\chopin1.wav";
+    ASSERT_TRUE(common::DiskOps::exist(sourceFileName));
+    engine::Codec *codec = engine::Codec::get(sourceFileName);
+    ASSERT_TRUE(codec != nullptr);
+    ASSERT_TRUE(codec->init());
+    ASSERT_EQ(codec->noChannels(), 2);
+
+    engine::PCMToDSDTrellis trellisL(computeMethod);
+    ASSERT_TRUE(trellisL.initInterleaved(codec->frequency(), dsdTimes, engine::e_SampleDSD8LSB, 0, 2));
+    engine::PCMToDSDTrellis trellisR(computeMethod);
+    ASSERT_TRUE(trellisR.initInterleaved(codec->frequency(), dsdTimes, engine::e_SampleDSD8LSB, 1, 2));
+    const int c_noBlocks = trellisL.numberOfBlocks();
+
+    engine::PCMUpscale upscaleL;
+	ASSERT_TRUE(upscaleL.init(codec->frequency(), dsdTimes));
+	const size_t totalNoInputSamples = static_cast<size_t>(static_cast<double>(codec->frequency()) * static_cast<double>(codec->length()));
+	const size_t totalNoOutputSamples = totalNoInputSamples * dsdTimes;
+	size_t totalNoOutputBlockSamples = totalNoOutputSamples / upscaleL.noOutputSamples();
+	if(totalNoOutputSamples % upscaleL.noOutputSamples())
+		totalNoOutputBlockSamples++;
+	totalNoOutputBlockSamples *= upscaleL.noOutputSamples();
+	size_t totalNoOutputBlockDSDBytes = totalNoOutputBlockSamples / 8;
+    const int inputBlockSize = upscaleL.noInputSamples();
+
+    engine::RData data(inputBlockSize, codec->noChannels(), codec->noChannels());
+
+    size_t amount = 0;
+    bool loop = true;
+    while(loop && amount < totalNoOutputBlockDSDBytes)
+    {
+        loop = codec->next(data);
+        if(data.noParts() > 0)
+        {
+            trellisL.push(data.partData(0), data.part(0).length());
+            trellisR.push(data.partData(0), data.part(0).length());
+        }
+        data.reset();
+        ASSERT_EQ(trellisL.available(), trellisR.available());
+        int avail = trellisL.available() / sizeof(sample_t);
+        if(avail > 0)
+        {
+            uint8_t *out = new uint8_t [2 * sizeof(sample_t) * avail];
+            trellisL.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
+            trellisR.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
+            delete [] out;
+        }
+    }
+    trellisL.finalise();
+    trellisR.finalise();
+    ASSERT_EQ(trellisL.available(), trellisR.available());
+    int avail = trellisL.available() / sizeof(sample_t);
+    if(avail > 0)
+    {
+        uint8_t *out = new uint8_t [2 * sizeof(sample_t) * avail];
+        trellisL.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
+        trellisR.pullInterleaved(reinterpret_cast<sample_t *>(out), avail);
+        delete [] out;
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST(PCMToDSDTrellis, profileRunCodecOnTrellis_DSD64_CUDA)
+{
+    testPCMToDSDTrellisCodecProfileRun(64, engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA);
+}
+
+//-------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------
+// The joins in the conversion. A tone goes through the whole conversion at a given input
+// rate, the DSD is demodulated back to the base rate and measured against the tone it
+// should be. A join that is not right, between filter blocks, trellis blocks or launches,
+// leaves a residual far above the modulator's noise in the windows around it, at a fixed
+// period. The worst windows are printed with their times and their offsets into a trellis
+// block. A clean conversion measures about -100dB overall and -85dB to -88dB in the worst
+// windows, at the block joins, at every rate. When the trellis sized its blocks by the DSD
+// rate instead of the filter bank's upscale factor (fixed 2026-12-06), 96kHz measured -36dB
+// at every launch, a click every 0.68s, and 192kHz no tone at all.
+//-------------------------------------------------------------------------------------------
+
+namespace
+{
+
+constexpr double c_sinePi = 3.14159265358979323846;
+constexpr int c_sineLPSections = 4;
+
+// 8th order Butterworth low pass, 4 biquads, as SDMTestUtils uses for the audio band.
+class SineTestLowPass
+{
+    public:
+        SineTestLowPass(double cutoff, double fs)
+        {
+            const double w0 = 2.0 * c_sinePi * cutoff / fs;
+            const double cw = cos(w0);
+            for(int k = 0; k < c_sineLPSections; k++)
+            {
+                double Q = 1.0 / (2.0 * cos(static_cast<double>(2 * k + 1) * c_sinePi / (4.0 * c_sineLPSections)));
+                double alpha = sin(w0) / (2.0 * Q);
+                double a0 = 1.0 + alpha;
+                m_b0[k] = ((1.0 - cw) / 2.0) / a0;
+                m_b1[k] = (1.0 - cw) / a0;
+                m_b2[k] = ((1.0 - cw) / 2.0) / a0;
+                m_a1[k] = (-2.0 * cw) / a0;
+                m_a2[k] = (1.0 - alpha) / a0;
+                m_z[2 * k] = 0.0;
+                m_z[2 * k + 1] = 0.0;
+            }
+        }
+
+        double step(double x)
+        {
+            for(int k = 0; k < c_sineLPSections; k++)
+            {
+                double y = m_b0[k] * x + m_z[2 * k];
+                m_z[2 * k] = m_b1[k] * x - m_a1[k] * y + m_z[2 * k + 1];
+                m_z[2 * k + 1] = m_b2[k] * x - m_a2[k] * y;
+                x = y;
+            }
+            return x;
+        }
+
+    private:
+        double m_b0[c_sineLPSections], m_b1[c_sineLPSections], m_b2[c_sineLPSections];
+        double m_a1[c_sineLPSections], m_a2[c_sineLPSections];
+        double m_z[2 * c_sineLPSections];
+};
+
+double sineTestDB(double rms)
+{
+    return (rms > 1.0e-15) ? 20.0 * log10(rms) : -300.0;
+}
+
+}
+
+void testPCMToDSDTrellisSineResidual(int inputFrequency, int dsdTimes, double amplitude, double seconds, double worstLimitDB)
+{
+    if(initCUDAOmega() < 0)
+        GTEST_SKIP() << "No CUDA device available";
+
+    const double c_tone = 1000.0;
+    engine::PCMToDSDTrellis trellis(engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA);
+    ASSERT_TRUE(trellis.initInterleaved(inputFrequency, dsdTimes, engine::e_SampleDSD8LSB, 0, 1));
+    const int dsdRate = trellis.outputFrequency();
+    const int baseRate = dsdRate / dsdTimes;
+    const int blockBits = trellis.outputSamplersPerBlock();
+
+    std::vector<uint8_t> dsd;
+    std::vector<uint8_t> pullBuf;
+    auto pullAll = [&]()
+    {
+        int avail = trellis.available() / sizeof(sample_t);
+        if(avail > 0)
+        {
+            pullBuf.resize(static_cast<size_t>(avail) * sizeof(sample_t));
+            int got = trellis.pullInterleaved(reinterpret_cast<sample_t *>(pullBuf.data()), avail);
+            dsd.insert(dsd.end(), pullBuf.begin(), pullBuf.begin() + static_cast<size_t>(got) * sizeof(sample_t));
+        }
+    };
+
+    const int noInput = static_cast<int>(seconds * inputFrequency);
+    const int chunk = 2048;
+    std::vector<sample_t> x(chunk);
+    for(int pos = 0; pos < noInput; pos += chunk)
+    {
+        int n = ((noInput - pos) < chunk) ? (noInput - pos) : chunk;
+        for(int i = 0; i < n; i++)
+        {
+            x[i] = amplitude * sin(2.0 * c_sinePi * c_tone * static_cast<double>(pos + i) / static_cast<double>(inputFrequency));
+        }
+        trellis.push(x.data(), n);
+        pullAll();
+    }
+    trellis.finalise();
+    pullAll();
+
+    // Demodulate to one sample per dsdTimes bits, the base rate.
+    SineTestLowPass lp(20000.0, static_cast<double>(dsdRate));
+    std::vector<double> y;
+    long long bitIdx = 0;
+    for(size_t i = 0; i < dsd.size(); i++)
+    {
+        for(int k = 0; k < 8; k++)
+        {
+            double v = lp.step(((dsd[i] >> k) & 1) ? 1.0 : -1.0);
+            if((bitIdx % dsdTimes) == 0)
+            {
+                y.push_back(v);
+            }
+            bitIdx++;
+        }
+    }
+    ASSERT_GT(static_cast<int>(y.size()), 2 * baseRate);
+
+    // Fit the tone over the steady part, past the filter and trellis warm up.
+    const int fitStart = baseRate;
+    const int fitEnd = static_cast<int>(y.size()) - baseRate / 10;
+    double I = 0.0, Q = 0.0;
+    for(int n = fitStart; n < fitEnd; n++)
+    {
+        double t = static_cast<double>(n) / static_cast<double>(baseRate);
+        I += y[n] * cos(2.0 * c_sinePi * c_tone * t);
+        Q += y[n] * sin(2.0 * c_sinePi * c_tone * t);
+    }
+    const double N = static_cast<double>(fitEnd - fitStart);
+    const double a = 2.0 * I / N, b = 2.0 * Q / N;
+    const double signalRMS = sqrt((a * a + b * b) / 2.0);
+
+    // Residual, overall and in 1ms windows.
+    const int window = baseRate / 1000;
+    struct Win { double rms; int start; };
+    std::vector<Win> wins;
+    double sumAll = 0.0, sumWin = 0.0;
+    int noWin = 0, winStart = fitStart;
+    for(int n = fitStart; n < fitEnd; n++)
+    {
+        double t = static_cast<double>(n) / static_cast<double>(baseRate);
+        double r = y[n] - (a * cos(2.0 * c_sinePi * c_tone * t) + b * sin(2.0 * c_sinePi * c_tone * t));
+        sumAll += r * r;
+        sumWin += r * r;
+        noWin++;
+        if(noWin == window)
+        {
+            Win w;
+            w.rms = sqrt(sumWin / static_cast<double>(window));
+            w.start = winStart;
+            wins.push_back(w);
+            sumWin = 0.0;
+            noWin = 0;
+            winStart = n + 1;
+        }
+    }
+    const double residualRMS = sqrt(sumAll / N);
+    std::sort(wins.begin(), wins.end(), [](const Win& p, const Win& q) { return p.rms > q.rms; });
+
+    // Median window level, as the floor the worst windows are measured against.
+    const double medianRMS = wins[wins.size() / 2].rms;
+
+    fprintf(stdout, "sine %d Hz at %d Hz in, DSD%d (%d Hz): %d bits, signal %.1f dB, residual %.1f dB, median window %.1f dB\n",
+        static_cast<int>(c_tone), inputFrequency, dsdTimes, dsdRate, static_cast<int>(dsd.size() * 8), sineTestDB(signalRMS),
+        sineTestDB(residualRMS), sineTestDB(medianRMS));
+    const int noPrint = (wins.size() < 12) ? static_cast<int>(wins.size()) : 12;
+    for(int i = 0; i < noPrint; i++)
+    {
+        const long long bit = static_cast<long long>(wins[i].start) * dsdTimes;
+        fprintf(stdout, "  worst %2d: t=%.4f s  %.1f dB  bit %lld  block %lld offset %lld\n", i, 
+            static_cast<double>(wins[i].start) / static_cast<double>(baseRate), sineTestDB(wins[i].rms), bit, bit / blockBits, bit % blockBits);
+    }
+    EXPECT_LT(sineTestDB(wins[0].rms), worstLimitDB);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD64_CUDA)
+{
+    testPCMToDSDTrellisSineResidual(44100, 64, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD64_CUDA)
+{
+    testPCMToDSDTrellisSineResidual(48000, 64, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD64_CUDA)
+{
+    testPCMToDSDTrellisSineResidual(192000, 64, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD64_CUDA)
+{
+    testPCMToDSDTrellisSineResidual(96000, 64, 0.5, 4.0, -75.0);
 }
 
 //-------------------------------------------------------------------------------------------

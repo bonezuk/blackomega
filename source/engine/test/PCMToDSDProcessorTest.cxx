@@ -3,6 +3,7 @@
 #include "common/inc/Random.h"
 #include "engine/inc/Codec.h"
 #include "engine/inc/PCMToDSDProcessor.h"
+#include "engine/inc/PCMToDSDTrellis.h"
 #include "track/model/test/TrackDBTestEnviroment.h"
 
 using namespace omega;
@@ -544,6 +545,198 @@ TEST(PCM2DSDProcessor, partHandlingGapsDSD256)
     tS = static_cast<double>(amount) / (c_infrequency * 4);
     ASSERT_NEAR(static_cast<double>(outF2.end()), tS, c_TOLERANCE);
     ASSERT_NEAR(static_cast<double>(outF.end()), tS, c_TOLERANCE);
+}
+
+//-------------------------------------------------------------------------------------------
+
+//-------------------------------------------------------------------------------------------
+// A 192kHz source at DSD64: the processor is driven as the audio output drives it, with
+// 2048 frame items in and out. Every output part must follow on from the last in time, and
+// the bytes pulled must be the trellis stream of the file with nothing dropped, repeated or
+// shifted. The output frame rate is the DSD rate over 64 (one frame carries 64 bits), so
+// 48000 frames per second at 3.072MHz: each 192kHz input sample gives a quarter of a frame.
+//-------------------------------------------------------------------------------------------
+
+TEST(PCM2DSDProcessor, runProcessorDSD64_192kHz_ContinuousParts)
+{
+    // Under half an output frame at 48000 frames a second.
+    const double c_tolerance = 0.00001;
+    QString sourceFileName = "D:\\Development\\Temp\\dsd\\chopin1.wav";
+    ASSERT_TRUE(common::DiskOps::exist(sourceFileName));
+
+    engine::Codec *codec = engine::Codec::get(sourceFileName);
+    ASSERT_TRUE(codec != NULL);
+    ASSERT_TRUE(codec->init());
+    ASSERT_EQ(codec->frequency(), 192000);
+    ASSERT_EQ(codec->noChannels(), 2);
+
+    const int c_itemSize = 2048;
+    const int c_dsdTimes = 64;
+    const int c_noChannels = 2;
+    engine::PCMToDSDProcessor processor;
+    ASSERT_TRUE(processor.init(engine::e_SampleDSD8LSB, codec->frequency(), c_dsdTimes, c_noChannels));
+    ASSERT_EQ(processor.outputFrequency(), 48000 * c_dsdTimes);
+    const double c_outputFrameRate = static_cast<double>(processor.outputFrequency()) / 64.0;
+
+    engine::RData inputData(c_itemSize, c_noChannels, c_noChannels);
+    engine::RData outputData(c_itemSize, c_noChannels, c_noChannels);
+
+    // Channel 0 bytes of everything pulled, in order, and the time each part claims.
+    struct PartTime { int frame; int length; double start; double end; };
+    std::vector<uint8_t> procStream;
+    std::vector<PartTime> partTimes;
+    int noOutputFrames = 0;
+    int noParts = 0, noNextParts = 0, noShortItems = 0;
+    bool loop = true, isMore = true;
+    while(loop)
+    {
+        while(outputData.rLength() > 0 && isMore)
+        {
+            if(processor.available() < outputData.rLength())
+            {
+                isMore = codec->next(inputData);
+                processor.push(inputData);
+                inputData.reset();
+                if(!isMore)
+                {
+                    processor.finalise();
+                }
+            }
+            else
+            {
+                processor.pull(outputData);
+            }
+        }
+        if(outputData.rLength() > 0 && processor.available() > 0)
+        {
+            processor.pull(outputData);
+        }
+        if(outputData.noParts() <= 0)
+        {
+            loop = false;
+        }
+        for(int idx = 0; idx < outputData.noParts(); idx++)
+        {
+            const engine::RData::Part& p = outputData.partConst(idx);
+            PartTime pt;
+            pt.frame = noOutputFrames;
+            pt.length = p.lengthConst();
+            pt.start = static_cast<double>(p.startConst());
+            pt.end = static_cast<double>(p.endConst());
+            partTimes.push_back(pt);
+            if(p.isNext())
+            {
+                noNextParts++;
+            }
+            const uint8_t *x = reinterpret_cast<const uint8_t *>(outputData.partDataConst(idx));
+            for(int i = 0; i < p.lengthConst(); i++)
+            {
+                for(int j = 0; j < sizeof(sample_t); j++)
+                {
+                    procStream.push_back(x[(i * c_noChannels) * sizeof(sample_t) + j]);
+                }
+            }
+            noOutputFrames += p.lengthConst();
+            noParts++;
+        }
+        if(outputData.noParts() > 0 && outputData.rLength() > 0)
+        {
+            noShortItems++;
+        }
+        outputData.reset();
+    }
+    fprintf(stdout, "processor: %d frames in %d parts (%d flagged next, %d short items)\n", noOutputFrames, noParts, noNextParts, noShortItems);
+    EXPECT_EQ(noNextParts, 0);
+
+    // Each part must span the frames it holds, at the output frame rate, on from the last.
+    // The last part is the flush of the trellis after finalise, padding whose time is not
+    // the stream's, so it is left out.
+    double maxTimeError = 0.0;
+    for(size_t i = 0; i + 1 < partTimes.size(); i++)
+    {
+        const PartTime& pt = partTimes[i];
+        double tS = static_cast<double>(pt.frame) / c_outputFrameRate;
+        double tE = static_cast<double>(pt.frame + pt.length) / c_outputFrameRate;
+        double eS = fabs(pt.start - tS);
+        double eE = fabs(pt.end - tE);
+        maxTimeError = (eS > maxTimeError) ? eS : maxTimeError;
+        maxTimeError = (eE > maxTimeError) ? eE : maxTimeError;
+        if(eS > c_tolerance || eE > c_tolerance)
+        {
+            ADD_FAILURE() << "part " << i << " at frame " << pt.frame << " starts " << pt.start << " (expected " << tS
+                << ") ends " << pt.end << " (expected " << tE << ")";
+        }
+    }
+    fprintf(stdout, "processor: max part time error %.3g s\n", maxTimeError);
+
+    // The same file straight through a trellis, channel 0.
+    common::TimeStamp startTs(0.0);
+    ASSERT_TRUE(codec->seek(startTs));
+    engine::PCMToDSDTrellis trellis;
+    ASSERT_TRUE(trellis.initInterleaved(codec->frequency(), c_dsdTimes, engine::e_SampleDSD8LSB, 0, c_noChannels));
+    std::vector<uint8_t> directStream;
+    std::vector<uint8_t> pullBuffer;
+    auto pullAll = [&]()
+    {
+        int avail = trellis.available() / sizeof(sample_t);
+        if(avail > 0)
+        {
+            pullBuffer.resize(static_cast<size_t>(avail) * c_noChannels * sizeof(sample_t));
+            int got = trellis.pullInterleaved(reinterpret_cast<sample_t *>(pullBuffer.data()), avail);
+            for(int i = 0; i < got; i++)
+            {
+                for(int j = 0; j < sizeof(sample_t); j++)
+                {
+                    directStream.push_back(pullBuffer[(i * c_noChannels) * sizeof(sample_t) + j]);
+                }
+            }
+        }
+    };
+    engine::RData data(trellis.noInputSamples(), c_noChannels, c_noChannels);
+    loop = true;
+    while(loop)
+    {
+        loop = codec->next(data);
+        for(int idx = 0; idx < data.noParts(); idx++)
+        {
+            trellis.push(data.partData(idx), data.part(idx).length());
+        }
+        data.reset();
+        pullAll();
+    }
+    trellis.finalise();
+    pullAll();
+    fprintf(stdout, "direct: %d frames\n", static_cast<int>(directStream.size() / sizeof(sample_t)));
+
+    // The processor drops its first delay frames (its private delayNoSamples: 1024 * 64 bits
+    // as 8 byte frames), then the two streams must be the same bytes up to the flush: the
+    // processor pads the end with a block of zero input, the trellis pads its last block, so
+    // the last few frames are not the same conversion.
+    const int delayFrames = ((1024 * c_dsdTimes) >> 3) / 8;
+    const size_t delayBytes = static_cast<size_t>(delayFrames) * sizeof(sample_t);
+    const size_t flushBytes = 64 * sizeof(sample_t);
+    ASSERT_GT(directStream.size(), delayBytes + flushBytes);
+    size_t compareLen = directStream.size() - delayBytes - flushBytes;
+    if(procStream.size() < compareLen)
+    {
+        compareLen = procStream.size();
+    }
+    size_t firstDiff = compareLen;
+    for(size_t i = 0; i < compareLen; i++)
+    {
+        if(procStream[i] != directStream[i + delayBytes])
+        {
+            firstDiff = i;
+            break;
+        }
+    }
+    fprintf(stdout, "compare: processor %d bytes, direct %d bytes less delay %d, first difference at %s\n",
+        static_cast<int>(procStream.size()), static_cast<int>(directStream.size()), static_cast<int>(delayBytes),
+        (firstDiff < compareLen) ? QString::number(static_cast<qulonglong>(firstDiff)).toUtf8().constData() : "none");
+    EXPECT_EQ(firstDiff, compareLen);
+    EXPECT_EQ(procStream.size() + delayBytes, directStream.size());
+
+    delete codec;
 }
 
 //-------------------------------------------------------------------------------------------

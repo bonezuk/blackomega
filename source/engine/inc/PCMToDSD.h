@@ -58,6 +58,10 @@ class ENGINE_EXPORT PCMToDSD
 
         virtual int inputFrequency() const;
         virtual int outputFrequency() const;
+        // The ratio of output to input samples, the power of two the filter bank upscales
+        // by. This is less than the DSD rate for sources above the 44.1 / 48 kHz base: a
+        // 192 kHz source at DSD64 (3.072 MHz) upscales 16 times, not 64.
+        virtual int upscaleFactor() const;
 
         virtual int push(const sample_t *in, int noSamples);
         virtual int pull(uint8_t *out, int noBytes);
