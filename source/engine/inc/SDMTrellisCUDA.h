@@ -100,9 +100,9 @@ typedef struct s_SDMTrellisBlockOutputCUDA
 } SDMTrellisBlockOutputCUDA;
 
 //-------------------------------------------------------------------------------------------
-// V2 uses dynamically allocated shared memory based on the trellis order. 1 << order
-// This doubles with each increase in order versus limited shared memory so the maximum must 
-// be capped
+// Maximum trellis order supported by the CUDA kernels. (The V2 kernel no longer needs
+// dynamic shared memory for the state bins: the V3 Viberti step keeps the next state in the
+// low 26 bits of its sort key, so the cap is a policy limit rather than a memory one.)
 const int c_maxSDMTrellisCUDAOrder = 14;
 
 //-------------------------------------------------------------------------------------------
@@ -118,8 +118,10 @@ ENGINE_EXPORT bool sdmCUDATrellisRunSingle(SDMTrellisDataCUDA *pTrellis, const f
 
 ENGINE_EXPORT bool sdmCUDATrellisRun(SDMTrellisDataCUDA *pTrellis, const float *inSamples, uint8_t *out, int noSamples, bool isLSB, int noTrellisStreams);
 
+/* Blocks per channel for one full wave of the trellis kernel on this GPU (max resident
+   blocks per SM x SM count / noChannels); -1 if no CUDA device. Use a multiple of this. */
 ENGINE_EXPORT int sdmTrellisCUDAQueryBlockDimensions(int noChannels, bool is32Lane);
-ENGINE_EXPORT int sdmTrellisCUDAQueryBlockDimensions_V2(int noChannels, int order);
+ENGINE_EXPORT int sdmTrellisCUDAQueryBlockDimensions_V2(int noChannels);
 
 ENGINE_EXPORT int sdmTrellisCUDACalcBlockSize(SDMTrellisBlockDataCUDA *pBTrellis, int noSamples);
 ENGINE_EXPORT int sdmTrellisCUDABlockOutputSize(SDMTrellisBlockDataCUDA *pBTrellis, int idx);

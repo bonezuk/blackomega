@@ -2349,7 +2349,7 @@ void testSDMrellisVirbertiComputeSpeed(int dsdRate, int algoType)
     }
     else
     {
-        blks = sdmTrellisCUDAQueryBlockDimensions_V2(1, 9);
+        blks = sdmTrellisCUDAQueryBlockDimensions_V2(1);
     }
     fprintf(stdout, "Full throttle, 1 channel: noBlocks=%d\n", blks);
     testSDMrellisVirbertiComputeSpeed(dsdRate, blks, algoType);

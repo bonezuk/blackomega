@@ -3075,27 +3075,33 @@ bool sdmCUDATrellisRun(SDMTrellisDataCUDA *pTrellis, const float *inSamples, uin
 
 //-------------------------------------------------------------------------------------------
 
-int sdmTrellisCUDAQueryBlockDimensions(int noChannels, bool is32Lane)
+/* Number of blocks that make exactly one full wave of the given kernel: the most blocks
+   that can be resident on one SM, times the SM count, shared between the channels. Every
+   block runs the same serial per-sample loop, so a grid that is not a whole number of
+   waves leaves the last partial wave running on its own for as long again.
+
+   The occupancy calculator sizes the shared-memory carveout from the kernel's preference
+   attribute, and with the default preference it assumes a smaller configuration than the
+   SM supports (64 KB on the RTX 5090: 18 blocks of 2.5 KB + 1 KB driver reserve), while
+   the driver picks the largest carveout at launch (100 KB: 24 blocks, the SM's block
+   limit). Asking for the maximum carveout up front makes the calculator agree with what
+   the launch gets, so the 32 lane kernels report 24 blocks per SM. */
+//-------------------------------------------------------------------------------------------
+
+template <typename Kernel>
+static int sdmTrellisCUDAQueryFullWave(Kernel kernel, int blockSize, int noChannels)
 {
     int devID, perSM, noBlocks;
     cudaDeviceProp deviceProp;
-        
+
     noBlocks = -1;
     devID = initCUDAOmega();
-    if(devID >= 0)
+    if(devID >= 0 && noChannels > 0)
     {
         if(cudaGetDeviceProperties(&deviceProp, devID) == cudaSuccess)
         {
-            cudaError_t res;
-            if(is32Lane)
-            {
-                res = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSM, kSDMTrellisRun_32Lane, 32, 0);
-            }
-            else
-            {
-                res = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSM, kSDMTrellisRun_64Lane, 64, 0);
-            }
-            if(res == cudaSuccess)
+            cudaFuncSetAttribute(kernel, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
+            if(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSM, kernel, blockSize, 0) == cudaSuccess)
             {
                 noBlocks = (deviceProp.multiProcessorCount * perSM) / noChannels;
             }
@@ -3106,27 +3112,20 @@ int sdmTrellisCUDAQueryBlockDimensions(int noChannels, bool is32Lane)
 
 //-------------------------------------------------------------------------------------------
 
-int sdmTrellisCUDAQueryBlockDimensions_V2(int noChannels, int order)
+int sdmTrellisCUDAQueryBlockDimensions(int noChannels, bool is32Lane)
 {
-    int devID, perSM, noBlocks;
-    cudaDeviceProp deviceProp;
-        
-    noBlocks = -1;
-    devID = initCUDAOmega();
-    if(devID >= 0)
+    if(is32Lane)
     {
-        if(cudaGetDeviceProperties(&deviceProp, devID) == cudaSuccess)
-        {
-            cudaError_t res;
-            int sMemSize = (1 << order) * static_cast<int>(sizeof(sdm_statebin_t));
-            res = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSM, kSDMTrellisRun_V2_32Lane, 32, sMemSize);
-            if(res == cudaSuccess)
-            {
-                noBlocks = (deviceProp.multiProcessorCount * perSM) / noChannels;
-            }
-        }
+        return sdmTrellisCUDAQueryFullWave(kSDMTrellisRun_32Lane, 32, noChannels);
     }
-    return noBlocks;
+    return sdmTrellisCUDAQueryFullWave(kSDMTrellisRun_64Lane, 64, noChannels);
+}
+
+//-------------------------------------------------------------------------------------------
+
+int sdmTrellisCUDAQueryBlockDimensions_V2(int noChannels)
+{
+    return sdmTrellisCUDAQueryFullWave(kSDMTrellisRun_V2_32Lane, 32, noChannels);
 }
 
 //-------------------------------------------------------------------------------------------
