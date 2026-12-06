@@ -77,6 +77,10 @@ typedef struct s_SDMTrellisBlockDataCUDA
     int warmup;
     /* Array of block partition information */
     SDMTrellisBlockCUDA block[c_SDMTrellisMaxNoBlocks];
+    /* Sum of the gained input over [block[i].start, block[i+1].start), filled in on the device
+       by kSDMTrellisBlockPartialSums before each run. The first integrator of block b is then
+       the sum of partialSum[0..b) rather than a walk over the input from sample 0. */
+    double partialSum[c_SDMTrellisMaxNoBlocks];
     /* Number of blocks to be processed = blockDim.x of CUDA run */
     int noBlocks;
     /* Warmup period for the splice filter */
@@ -139,7 +143,7 @@ ENGINE_EXPORT bool sdmTrellisCUDAPackByBlock(const SDMTrellisBlockDataCUDA *pBlo
     std::vector<uint8_t *>& outBlocks, const int blkSize, uint8_t *cpuOutput);
 
 ENGINE_EXPORT bool runSDMTrellis(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks, bool is32Lane);
-ENGINE_EXPORT bool runSDMTrellis_V2(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks, int order);
+ENGINE_EXPORT bool runSDMTrellis_V2(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks);
 
 //-------------------------------------------------------------------------------------------
 // Unit test API
@@ -155,7 +159,7 @@ ENGINE_EXPORT void testSDMTrellisPruneStatePairs(SDMTrellisDataCUDA *pTrellis, b
 ENGINE_EXPORT void testSDMTrellisFindNoCandidates(SDMTrellisDataCUDA *pTrellis, bool is32Lane);
 ENGINE_EXPORT void testSDMTrellisVibertiStep(SDMTrellisDataCUDA *pTrellis, bool is32Lane);
 ENGINE_EXPORT void testSDMTrellisIntegratorInvariant(SDMTrellisDataCUDA *pTrellis);
-ENGINE_EXPORT double *testSDMTrellisFirstIntegrator(const SDMTrellisBlockDataCUDA *pTrellis, const float *pcm, int noSamples, int noBlocks, bool is32Lane);
+ENGINE_EXPORT double *testSDMTrellisFirstIntegrator(SDMTrellisBlockDataCUDA *pTrellis, const float *pcm, int noSamples, int noBlocks, bool is32Lane);
 ENGINE_EXPORT bool testSDMTrellisSpliceFilterCUDA(const SDMTrellisSpliceFilterCUDA *filterCPU, const float **pcmCPU, 
     int noSamples, float *zCPU);
 ENGINE_EXPORT bool testSDMTrellisSpliceEnergyCUDA(const SDMTrellisSpliceFilterCUDA *filterCPU, const float **pcmCPU,
@@ -163,6 +167,7 @@ ENGINE_EXPORT bool testSDMTrellisSpliceEnergyCUDA(const SDMTrellisSpliceFilterCU
 ENGINE_EXPORT bool testSMDTrellisRankSortCosts_V2_32Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *indices);
 ENGINE_EXPORT bool testSDMTrellisPruneStatePairs_V2(SDMTrellisDataCUDA *pTrellis, int order);
 ENGINE_EXPORT bool testSDMTrellisVibertiStep_V2(SDMTrellisDataCUDA *pTrellis, int order);
+ENGINE_EXPORT bool testSDMTrellisVibertiStep_V3(SDMTrellisDataCUDA *pTrellis, uint32_t *indices);
 
 //-------------------------------------------------------------------------------------------
 } // namespace engine

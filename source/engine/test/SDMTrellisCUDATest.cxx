@@ -844,6 +844,141 @@ TEST_F(SDMTrellisCUDATest, rankSortV2_32Lane)
 }
 
 //-------------------------------------------------------------------------------------------
+// Full V3 Viberti step (prune + output bit + rank) against a candidate-level CPU reference.
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, vibertiStepRandom_V3_32Lane)
+{
+    constexpr int noIters = 25;
+
+    common::Random *rand = common::Random::instance();
+    rand->seed(1);
+
+    SDMTrellisDataCUDA trellisCPU;
+    memset(&trellisCPU, 0, sizeof(SDMTrellisDataCUDA));
+    SDMTrellisDataCUDA *pTrellisGPU = sdmTrellisAllocateCUDA();
+    ASSERT_TRUE(pTrellisGPU != nullptr);
+
+    for(int iter = 0; iter < noIters; iter++)
+    {
+        for(int order = 4; order < c_maxSDMTrellisCUDAOrder; order++)
+        {
+            const uint32_t mask = (1u << order) - 1;
+            const int maxNoOrder = 1 << order;
+
+            for(int N = 1; N < 16 && N < maxNoOrder; N++)
+            {
+                float cost[32];
+                for(int i = 0; i < 32; i++)
+                {
+                    cost[i] = static_cast<float>(rand->randomReal2());
+                }
+
+                // N unique parent states, each tagged with a random output bit in the MSB.
+                QSet<uint32_t> existing;
+                uint32_t cPath[16];
+                for(int i = 0; i < N;)
+                {
+                    uint32_t nS = rand->randomUInt32() & mask;
+                    if(!existing.contains(nS))
+                    {
+                        existing.insert(nS);
+                        cPath[i] = nS | ((rand->randomUInt32() & 0x1) ? 0x80000000u : 0u);
+                        i++;
+                    }
+                }
+
+                const int noCandidates = N << 1;
+                uint32_t state[32];
+                int bit[32];
+                bool valid[32];
+                for(int c = 0; c < noCandidates; c++)
+                {
+                    state[c] = ((cPath[c >> 1] << 1) | (c & 1)) & mask;
+                    bit[c] = cPath[c >> 1] >> 31;
+                    valid[c] = true;
+                }
+
+                // Prune: of the candidates sharing a next state keep the cheapest (lowest index on a tie).
+                QMap<uint32_t, int> best;
+                for(int c = 0; c < noCandidates; c++)
+                {
+                    auto it = best.find(state[c]);
+                    if(it == best.end())
+                    {
+                        best.insert(state[c], c);
+                    }
+                    else if(cost[c] < cost[it.value()])
+                    {
+                        valid[it.value()] = false;
+                        it.value() = c;
+                    }
+                    else
+                    {
+                        valid[c] = false;
+                    }
+                }
+
+                // The output bit is that of the cheapest surviving candidate.
+                int minIdx = -1;
+                for(int c = 0; c < noCandidates; c++)
+                {
+                    if(valid[c] && (minIdx < 0 || cost[c] < cost[minIdx]))
+                    {
+                        minIdx = c;
+                    }
+                }
+                ASSERT_GE(minIdx, 0);
+                const int outputBit = bit[minIdx];
+
+                std::vector<int> expIndices;
+                for(int c = 0; c < noCandidates; c++)
+                {
+                    if(valid[c] && bit[c] == outputBit)
+                    {
+                        expIndices.push_back(c);
+                    }
+                }
+                std::stable_sort(expIndices.begin(), expIndices.end(), [&cost](int a, int b) { return cost[a] < cost[b]; });
+                const int noSurvivors = static_cast<int>(expIndices.size());
+                const int expectSize = (noSurvivors > 16) ? 16 : noSurvivors;
+
+                for(int i = 0; i < 32; i++)
+                {
+                    trellisCPU.cost[i] = cost[i];
+                }
+                for(int i = 0; i < 16; i++)
+                {
+                    trellisCPU.path[i] = (i < N) ? cPath[i] : 0;
+                }
+                trellisCPU.order = order;
+                trellisCPU.noCandidates = N;
+
+                uint32_t indices[32];
+                ASSERT_TRUE(sdmTrellisCopyDataCUDA(&trellisCPU, pTrellisGPU));
+                ASSERT_TRUE(testSDMTrellisVibertiStep_V3(pTrellisGPU, indices));
+                ASSERT_TRUE(sdmTrellisCopyDataCUDA(pTrellisGPU, &trellisCPU));
+
+                ASSERT_EQ(trellisCPU.noCandidates, expectSize);
+                for(int i = 0; i < expectSize; i++)
+                {
+                    const int e = expIndices[i];
+                    EXPECT_EQ(indices[i], static_cast<uint32_t>(e));
+                    EXPECT_EQ(trellisCPU.path[i], state[e]);
+                    EXPECT_EQ(trellisCPU.cost[i], cost[e]);
+                }
+                for(int i = noSurvivors; i < 32; i++)
+                {
+                    EXPECT_EQ(indices[i], 0xffffffffu);
+                }
+            }
+        }
+    }
+
+    sdmTrellisFreeStatesCUDA(pTrellisGPU);
+}
+
+//-------------------------------------------------------------------------------------------
 
 
 void testSDMTrellisFindNoCandidates(bool is32Lane)
@@ -1018,7 +1153,7 @@ TEST_F(SDMTrellisCUDATest, vibertiStepExample_32Lane)
 
 //-------------------------------------------------------------------------------------------
 
-TEST_F(SDMTrellisCUDATest, vibertiStepExample_V2_32Lane)
+void testVibertiStepExample_32Lane(bool isV3)
 {
 	struct VTestData {
 		int cPath;
@@ -1081,7 +1216,14 @@ TEST_F(SDMTrellisCUDATest, vibertiStepExample_V2_32Lane)
     trellisCPU.noCandidates = cNum;
     sdmTrellisCopyDataCUDA(&trellisCPU, pTrellisGPU);
 
-    ASSERT_TRUE(testSDMTrellisVibertiStep_V2(pTrellisGPU, trellisCPU.order));
+    if(isV3)
+    {
+        ASSERT_TRUE(testSDMTrellisVibertiStep_V3(pTrellisGPU, nullptr));
+    }
+    else
+    {
+        ASSERT_TRUE(testSDMTrellisVibertiStep_V2(pTrellisGPU, trellisCPU.order));
+    }
 
     sdmTrellisCopyDataCUDA(pTrellisGPU, &trellisCPU);
     for(int i = 0; i < cNum; i++)
@@ -1089,6 +1231,20 @@ TEST_F(SDMTrellisCUDATest, vibertiStepExample_V2_32Lane)
         EXPECT_EQ(trellisCPU.path[i], c_testResults[i].nPath);
         EXPECT_NEAR(trellisCPU.cost[i], c_testResults[i].cost, 0.00001);
     }
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, vibertiStepExample_V2_32Lane)
+{
+    testVibertiStepExample_32Lane(false);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, vibertiStepExample_V3_32Lane)
+{
+    testVibertiStepExample_32Lane(true);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -1610,7 +1766,7 @@ void sdmTrellisCUDATestRunBlockTrellis(const int c_dsdRate, int algoType)
     }
     else
     {
-        ASSERT_TRUE(runSDMTrellis_V2(pTrellisBlockGPU, pcmGPU, outputGPU, trellisBlockCPU.noBlocks, 9));
+        ASSERT_TRUE(runSDMTrellis_V2(pTrellisBlockGPU, pcmGPU, outputGPU, trellisBlockCPU.noBlocks));
     }
     ASSERT_TRUE(copySDMTrellisCUDABlockOutput(outputGPU, outputCPU, trellisBlockCPU.noBlocks));
 
@@ -2159,14 +2315,14 @@ void testSDMrellisVirbertiComputeSpeed(int dsdRate, int noBlocks, int algoType)
         }
         else
         {
-            ASSERT_TRUE(runSDMTrellis_V2(pTrellisBlockGPU, pcmGPU, outputGPU, trellisBlockCPU.noBlocks, 9));
+            ASSERT_TRUE(runSDMTrellis_V2(pTrellisBlockGPU, pcmGPU, outputGPU, trellisBlockCPU.noBlocks));
         }
     }
     common::TimeStamp diff = common::TimeStamp::now() - tS;
     double samplesPerSecondDSD = (static_cast<double>(c_numRuns) * static_cast<double>(c_noSamples)) / static_cast<double>(diff);
     double samplesPerSecondPCM = (static_cast<double>(c_numRuns) * static_cast<double>(c_noSamples)) / (static_cast<double>(diff) * static_cast<double>(dsdRate));
-    fprintf(stdout,"Complete. Rate=%d NumBlks=%d, DSD/sec=%.8f, PCM/sec=%.8f\n", dsdRate, noBlocks, 
-        samplesPerSecondDSD, samplesPerSecondPCM);
+    fprintf(stdout,"Complete. Rate=%d NumBlks=%d (kernel grid %d), DSD/sec=%.8f, PCM/sec=%.8f\n", dsdRate, noBlocks,
+        trellisBlockCPU.noBlocks, samplesPerSecondDSD, samplesPerSecondPCM);
     fprintf(stdout, "RunTime=%.8f, NumSamples=%d, NumPCM=%d\n", static_cast<double>(diff), c_noSamples, c_noSamples / dsdRate);
 
     delete [] pcmCPU;
@@ -2302,6 +2458,26 @@ TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD512_V2_32Lane)
 TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedDSD1024_V2_32Lane)
 {
     testSDMrellisVirbertiComputeSpeed(1024, 2);
+}
+
+//-------------------------------------------------------------------------------------------
+// Occupancy scaling: same kernel at 1/8 .. 5/4 of the full-throttle grid. If the time per
+// run is flat at low block counts the kernel is latency bound there; the point where it
+// starts to grow is where a per-SM resource saturates.
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedScalingDSD64_V2_32Lane)
+{
+    const int fullBlocks = sdmTrellisCUDAQueryBlockDimensions(1, true);
+    ASSERT_GT(fullBlocks, 0);
+    fprintf(stdout, "Full throttle grid: noBlocks=%d\n", fullBlocks);
+
+    const int fractions[6][2] = { {1, 8}, {1, 4}, {1, 2}, {3, 4}, {1, 1}, {5, 4} };
+    for(const auto& f : fractions)
+    {
+        const int blks = (fullBlocks * f[0]) / f[1];
+        testSDMrellisVirbertiComputeSpeed(64, blks, 2);
+    }
 }
 
 //-------------------------------------------------------------------------------------------
