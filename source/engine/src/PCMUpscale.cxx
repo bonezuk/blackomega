@@ -36,6 +36,11 @@ const DSDFilterInfoUpscale c_filterDescriptionsUpscale[12] = {
     { engine::e_lpQuarter_DSD1024, 2097152, 1024 } // 11
 };
 
+#if defined(OMEGA_CUDA)
+// Most input blocks upscale() puts through the CUDA filter bank in one pass.
+constexpr int c_upscaleMaxBatchCUDA = 16;
+#endif
+
 //-------------------------------------------------------------------------------------------
 
 PCMUpscale::PCMUpscale() : m_computeMethod(PCMToDSD::e_computeMethodCPU),
@@ -48,7 +53,8 @@ PCMUpscale::PCMUpscale() : m_computeMethod(PCMToDSD::e_computeMethodCPU),
     m_dsdTimes(0)
 #if defined(OMEGA_CUDA)
     ,m_filtersCUDA(),
-    m_outSDevice(NULL)
+    m_outSDevice(NULL),
+    m_filterBatchCUDA(1)
 #endif
 {
     if(isComputeMethodAvailable(PCMToDSD::e_computeMethodCUDA))
@@ -69,7 +75,8 @@ PCMUpscale::PCMUpscale(ComputeMethod computeMethod) : m_computeMethod(computeMet
     m_dsdTimes(0)
 #if defined(OMEGA_CUDA)
     ,m_filtersCUDA(),
-    m_outSDevice(NULL)
+    m_outSDevice(NULL),
+    m_filterBatchCUDA(1)
 #endif
 {
     if(!isComputeMethodAvailable(computeMethod))
@@ -105,6 +112,7 @@ void PCMUpscale::done()
         cudaFree(m_outSDevice);
         m_outSDevice = NULL;
     }
+    m_filterBatchCUDA = 1;
 #endif
 }
 
@@ -308,6 +316,28 @@ bool PCMUpscale::init(int inputFrequency, int dsdTimes)
         idx++;
     }
 
+#if defined(OMEGA_CUDA)
+    if(m_computeMethod == PCMToDSD::e_computeMethodCUDA)
+    {
+        // upscale() sends its blocks through the bank several at a time, as many as a
+        // sixty-fourth of the device memory allows up to c_upscaleMaxBatchCUDA.
+        QVector<int> firSizes, outputSizes;
+        for(const auto& type : filters)
+        {
+            idx = filterIndexOfType(type);
+            firSizes.append(c_filterDescriptionsUpscale[idx].blockSize + 1);
+            outputSizes.append(c_filterDescriptionsUpscale[idx].blockSize);
+        }
+        size_t freeBytes = 0, totalBytes = 0;
+        m_filterBatchCUDA = 1;
+        if(cudaMemGetInfo(&freeBytes, &totalBytes) == cudaSuccess)
+        {
+            const size_t budget = qMin(totalBytes / 64, freeBytes / 4);
+            m_filterBatchCUDA = FIRConvAddOverlapCUDA_BatchForBudget(firSizes.constData(), outputSizes.constData(), firSizes.size(), c_upscaleMaxBatchCUDA, budget);
+        }
+    }
+#endif
+
     res = true;
     for(auto ppI = filters.begin(); ppI != filters.end() && res; ppI++)
     {
@@ -334,7 +364,7 @@ bool PCMUpscale::init(int inputFrequency, int dsdTimes)
 #if defined(OMEGA_CUDA)
                 else if(m_computeMethod == PCMToDSD::e_computeMethodCUDA)
                 {
-                    FIRConvAddOverlapCuda_Data *pFilter = FIRConvAddOverlapCUDA_Init(coeff, coeffLen, c_filterDescriptionsUpscale[idx].blockSize);
+                    FIRConvAddOverlapCuda_Data *pFilter = FIRConvAddOverlapCUDA_InitBatch(coeff, coeffLen, c_filterDescriptionsUpscale[idx].blockSize, m_filterBatchCUDA);
                     if(pFilter != NULL)
                     {
                         m_filtersCUDA.append(pFilter);
@@ -440,6 +470,25 @@ bool PCMUpscale::processFilterBankCUDA(const double *in, double *out)
 }
 
 //-------------------------------------------------------------------------------------------
+
+bool PCMUpscale::processFilterBankBatchCUDA(const double *in, double *out, int noBlocks)
+{
+    const double *X = in;
+
+    if(noBlocks < 1 || noBlocks > m_filterBatchCUDA)
+        return false;
+    for(int idx = 0; idx < m_filtersCUDA.size() && X != NULL; idx++)
+    {
+        X = FIRConvAddOverlapCUDA_OctaveUpscale_ProcessBatch_Device(X, noBlocks, m_filtersCUDA.at(idx), (!idx) ? true : false);
+    }
+    if(X == NULL)
+        return false;
+    if(cudaMemcpy(out, X, sizeof(double) * noOutputSamples() * noBlocks, cudaMemcpyDeviceToHost) != cudaSuccess)
+        return false;
+    return true;
+}
+
+//-------------------------------------------------------------------------------------------
 #endif
 //-------------------------------------------------------------------------------------------
 
@@ -480,11 +529,26 @@ QSharedPointer<double> PCMUpscale::upscale(const double *in, int noInput, int& n
 
     bool res = true;
     double *out = pBuffer.get();
-    for(int blockIdx = 0; blockIdx < noBlocks && res; blockIdx++)
+#if defined(OMEGA_CUDA)
+    if(m_computeMethod == PCMToDSD::e_computeMethodCUDA)
     {
-        res = processFilterBank(in, out);
-        in += noIn;
-        out += noOut;
+        for(int blockIdx = 0; blockIdx < noBlocks && res; blockIdx += m_filterBatchCUDA)
+        {
+            const int count = qMin(m_filterBatchCUDA, noBlocks - blockIdx);
+            res = processFilterBankBatchCUDA(in, out, count);
+            in += static_cast<size_t>(noIn) * count;
+            out += static_cast<size_t>(noOut) * count;
+        }
+    }
+    else
+#endif
+    {
+        for(int blockIdx = 0; blockIdx < noBlocks && res; blockIdx++)
+        {
+            res = processFilterBank(in, out);
+            in += noIn;
+            out += noOut;
+        }
     }
     if(!res)
     {

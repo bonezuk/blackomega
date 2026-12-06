@@ -140,6 +140,9 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         SDMTrellisBlockOutputCUDA *m_sdmTOutputGPU;
         bool m_is32Lane;
         uint8_t *m_outputGPU;
+        // Staging for the input blocks of one filter bank batch, filterBatchCUDA() blocks of
+        // noInputSamples() doubles, contiguous as the batched filters want them.
+        double *m_inStageDevice;
 #endif
         double *m_sSArrayHost;
         SDMTrellisBlock<float> m_sdmTrellisBlock;

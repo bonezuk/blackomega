@@ -19,9 +19,9 @@ void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMe
     if(initCUDAOmega() < 0)
         GTEST_SKIP() << "No CUDA device available";
 
-    //track::model::TrackDBTestEnviroment *testEnv = track::model::TrackDBTestEnviroment::instance();
-    //QString sourceFileName = common::DiskOps::mergeName(testEnv->getDBDirectory(), "kiss2sec_org.wav");
-	QString sourceFileName = "D:\\Development\\Temp\\dsd\\chopin1.wav";
+    track::model::TrackDBTestEnviroment *testEnv = track::model::TrackDBTestEnviroment::instance();
+    QString sourceFileName = common::DiskOps::mergeName(testEnv->getDBDirectory(), "kiss2sec_org.wav");
+	//QString sourceFileName = "D:\\Development\\Temp\\dsd\\chopin1.wav";
     ASSERT_TRUE(common::DiskOps::exist(sourceFileName));
     engine::Codec *codec = engine::Codec::get(sourceFileName);
     ASSERT_TRUE(codec != nullptr);

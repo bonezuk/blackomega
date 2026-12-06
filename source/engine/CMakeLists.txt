@@ -1,4 +1,4 @@
-﻿add_definitions(-DOMEGA_ENGINE_DLL)
+add_definitions(-DOMEGA_ENGINE_DLL)
 
 file(GLOB ENGINE_HEADER inc/*.h)
 file(GLOB ENGINE_SOURCE src/*.cxx)
@@ -96,6 +96,8 @@ target_link_libraries(engine PRIVATE
 # them (audioio, player, tests...) needs the CUDA include path: link it PUBLIC.
 if (OMEGA_USE_CUDA)
     target_link_libraries(engine PUBLIC CUDA::cudart)
+    # The CUDA FFTs (FFTRadix2Cuda, FIRConvolutionAddOverlapCUDA) are computed by cuFFT.
+    target_link_libraries(engine PRIVATE CUDA::cufft)
 endif()
 
 if (${TIGER_LINUX_DISTRO})

@@ -50,6 +50,7 @@ PCMToDSD::PCMToDSD(): m_computeMethod(e_computeMethodCPU),
 #if defined(OMEGA_CUDA)
     m_filtersCUDA(),
     m_fbOutput(),
+    m_filterBatchCUDA(1),
 #endif
     m_available(0),
     m_noChannels(1),
@@ -91,6 +92,7 @@ PCMToDSD::PCMToDSD(ComputeMethod computeMethod) : m_computeMethod(computeMethod)
 #if defined(OMEGA_CUDA)
 	m_filtersCUDA(),
 	m_fbOutput(),
+	m_filterBatchCUDA(1),
 #endif
 	m_available(0),
 	m_noChannels(1),
@@ -235,6 +237,7 @@ void PCMToDSD::done()
     }
 	m_filtersCUDA.clear();
     m_fbOutput.clear();
+    m_filterBatchCUDA = 1;
 #endif
 }
 
@@ -291,7 +294,7 @@ bool PCMToDSD::init(int inputFrequency, int dsdTimes, bool isLSB)
 #if defined(OMEGA_CUDA)
                 else if(m_computeMethod == e_computeMethodCUDA)
                 {
-                    FIRConvAddOverlapCuda_Data *pFilter = FIRConvAddOverlapCUDA_Init(coeff, coeffLen, c_filterDescriptions[idx].blockSize);
+                    FIRConvAddOverlapCuda_Data *pFilter = FIRConvAddOverlapCUDA_InitBatch(coeff, coeffLen, c_filterDescriptions[idx].blockSize, m_filterBatchCUDA);
                     if(pFilter != NULL)
                     {
                         m_filtersCUDA.append(qMakePair(type, pFilter));
@@ -493,6 +496,103 @@ bool PCMToDSD::processFilterBankCUDA(const double *in, double *out)
     if(cudaMemcpy(out, X, sizeof(double) * noOutputSamples(), cudaMemcpyDeviceToHost) != cudaSuccess)
         return false;
     return true;
+}
+
+//-------------------------------------------------------------------------------------------
+
+const double *PCMToDSD::processFilterBankBatchOnDeviceCUDA(const double *in, int noBlocks)
+{
+    const double *X = in;
+
+    if(noBlocks < 1 || noBlocks > m_filterBatchCUDA)
+        return NULL;
+    for(int idx = 0; idx < m_filtersCUDA.size() && X != NULL; idx++)
+    {
+        X = FIRConvAddOverlapCUDA_OctaveUpscale_ProcessBatch_Device(X, noBlocks, m_filtersCUDA.at(idx).second, false);
+    }
+    return X;
+}
+
+//-------------------------------------------------------------------------------------------
+
+int PCMToDSD::filterBatchCUDA() const
+{
+    return m_filterBatchCUDA;
+}
+
+//-------------------------------------------------------------------------------------------
+
+int PCMToDSD::filterBatchForBudgetCUDA(int wanted) const
+{
+    QVector<int> firSizes, outputSizes;
+
+    for(const auto& filter : m_filtersCUDA)
+    {
+        firSizes.append(filter.second->M);
+        outputSizes.append(filter.second->L);
+    }
+    if(firSizes.isEmpty())
+        return 1;
+    // Each channel's bank gets a sixteenth of the device's memory, or half of what is free
+    // if that is less: enough for a full launch's worth of blocks at the lower DSD rates,
+    // and at the higher rates a batch of 512K-point and larger transforms already keeps
+    // the GPU busy, so there is little to gain from a bigger one.
+    size_t freeBytes = 0, totalBytes = 0;
+    if(cudaMemGetInfo(&freeBytes, &totalBytes) != cudaSuccess)
+        return 1;
+    const size_t budget = qMin(totalBytes / static_cast<size_t>(16 * ((m_noChannels > 0) ? m_noChannels : 1)), freeBytes / 2);
+    return FIRConvAddOverlapCUDA_BatchForBudget(firSizes.constData(), outputSizes.constData(), firSizes.size(), wanted, budget);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSD::setFilterBatchCUDA(int maxBatch)
+{
+    if(maxBatch < 1 || m_filtersCUDA.isEmpty())
+        return false;
+    if(maxBatch == m_filterBatchCUDA)
+        return true;
+
+    QVector<QPair<FIRFilterType, FIRConvAddOverlapCuda_Data *> > filters;
+    bool res = true;
+
+    for(int i = 0; i < m_filtersCUDA.size() && res; i++)
+    {
+        int coeffLen;
+        const FIRFilterType type = m_filtersCUDA.at(i).first;
+        const int blockSize = m_filtersCUDA.at(i).second->L;
+        double *coeff = getFIRFilterFromDB(type, coeffLen);
+
+        res = false;
+        if(coeff != NULL)
+        {
+            FIRConvAddOverlapCuda_Data *pFilter = FIRConvAddOverlapCUDA_InitBatch(coeff, coeffLen, blockSize, maxBatch);
+            if(pFilter != NULL)
+            {
+                filters.append(qMakePair(type, pFilter));
+                res = true;
+            }
+            delete [] coeff;
+        }
+    }
+
+    if(res)
+    {
+        for(auto& filter : m_filtersCUDA)
+        {
+            FIRConvAddOverlapCUDA_Free(filter.second);
+        }
+        m_filtersCUDA = filters;
+        m_filterBatchCUDA = maxBatch;
+    }
+    else
+    {
+        for(auto& filter : filters)
+        {
+            FIRConvAddOverlapCUDA_Free(filter.second);
+        }
+    }
+    return res;
 }
 
 //-------------------------------------------------------------------------------------------

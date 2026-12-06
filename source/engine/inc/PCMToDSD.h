@@ -102,6 +102,8 @@ class ENGINE_EXPORT PCMToDSD
 #if defined(OMEGA_CUDA)
         QVector<QPair<FIRFilterType, FIRConvAddOverlapCuda_Data *> > m_filtersCUDA;
         QSharedPointer<double> m_fbOutput;
+        // Most input blocks the CUDA filter bank takes in one call; 1 until setFilterBatchCUDA.
+        int m_filterBatchCUDA;
 #endif
 
         int m_available;
@@ -148,6 +150,16 @@ class ENGINE_EXPORT PCMToDSD
         virtual void processFilterBankCPU(const double *in, double *out);
 #if defined(OMEGA_CUDA)
         virtual bool processFilterBankCUDA(const double *in, double *out);
+        // The bank over noBlocks consecutive input blocks, contiguous in device memory, at
+        // most filterBatchCUDA() of them. Returns the output in device memory owned by the
+        // last filter, NULL on failure.
+        virtual const double *processFilterBankBatchOnDeviceCUDA(const double *in, int noBlocks);
+        virtual int filterBatchCUDA() const;
+        // The largest batch up to wanted whose filter bank memory fits a share of what the
+        // device has free, the share allowing for the other channels' banks.
+        virtual int filterBatchForBudgetCUDA(int wanted) const;
+        // Recreates the CUDA filter bank (made by init) for batches of up to maxBatch blocks.
+        virtual bool setFilterBatchCUDA(int maxBatch);
 #endif
 
         virtual bool startThreads();

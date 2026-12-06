@@ -67,6 +67,8 @@ class ENGINE_EXPORT PCMUpscale
         QVector<FIRConvAddOverlapCuda_Data *> m_filtersCUDA;
         // Single precision output in device memory (CUDA compute).
         float *m_outSDevice;
+        // Most input blocks upscale() sends through the CUDA bank in one pass.
+        int m_filterBatchCUDA;
 #endif
 
         void done();
@@ -80,6 +82,9 @@ class ENGINE_EXPORT PCMUpscale
 #if defined(OMEGA_CUDA)
         const double *processFilterBankOnDeviceCUDA(const double *in);
         bool processFilterBankCUDA(const double *in, double *out);
+        // noBlocks consecutive input blocks, contiguous in host memory, through the bank
+        // in one pass, with the output copied back to out.
+        bool processFilterBankBatchCUDA(const double *in, double *out, int noBlocks);
 #endif
 };
 
