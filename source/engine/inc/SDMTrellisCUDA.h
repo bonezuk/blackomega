@@ -31,7 +31,7 @@ typedef struct s_SDMTrellisDataCUDA
 
 //-------------------------------------------------------------------------------------------
 
-constexpr int c_SDMTrellisMaxNoBlocks = 1024;
+constexpr int c_SDMTrellisMaxNoBlocks = 4096;
 
 typedef struct s_SDMTrellisBlockCUDA
 {

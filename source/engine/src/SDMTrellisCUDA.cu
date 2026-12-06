@@ -205,25 +205,28 @@ __device__  __forceinline__ void kMatrixMultiplyTF32_16x8x8(
 
 //-------------------------------------------------------------------------------------------
 
-__device__ __forceinline__ void kSDMTrellisSplitTF32Matrix8x8(const float* __restrict__ inMatrix,
-                                              uint32_t* __restrict__ highM,
-                                              uint32_t* __restrict__ lowM,
-                                              int noRows)
+/* The B operand (the 8x8 filter matrix) is constant for the whole block, so each lane
+   splits the two TF32 values of its own B fragment once, straight from global memory,
+   and keeps them in registers: no shared-memory copy of the split matrix and no
+   per-step reload. */
+//-------------------------------------------------------------------------------------------
+
+__device__ __forceinline__ void kSDMTrellisLoadBFragments(const float* __restrict__ filterB, const int* __restrict__ idxB,
+                                                          uint32_t* __restrict__ bHi, uint32_t* __restrict__ bLo)
 {
-    const int max = noRows << 3;
-    for(int idx = 0; idx < max; idx += 32)
+    #pragma unroll
+    for(int i = 0; i < 2; i++)
     {
-        int i = idx + (threadIdx.x & 0x1f);
-        kSplitTF32(inMatrix[i], highM[i], lowM[i]);
+        kSplitTF32(filterB[idxB[i]], bHi[i], bLo[i]);
     }
 }
 
 //-------------------------------------------------------------------------------------------
 
 __device__ __forceinline__ void kSDMTrellisMatrixCalcFP32_16x8x8(const float* __restrict__ A,
-                                                 const uint32_t* __restrict__ hiB, const uint32_t* __restrict__ loB,
+                                                 const uint32_t* __restrict__ bHi, const uint32_t* __restrict__ bLo,
                                                  float* __restrict__ D,
-                                                 const int* __restrict__ idxA, const int* __restrict__ idxB, const int* __restrict__ idxC,
+                                                 const int* __restrict__ idxA, const int* __restrict__ idxC,
                                                  const float xSample,
                                                  float* __restrict__ dFrag)
 {
@@ -241,17 +244,17 @@ __device__ __forceinline__ void kSDMTrellisMatrixCalcFP32_16x8x8(const float* __
 
     kMatrixMultiplyTF32_16x8x8(cor[0], cor[1], cor[2], cor[3],
                         loA[0], loA[1], loA[2], loA[3],
-                        hiB[idxB[0]], hiB[idxB[1]],
+                        bHi[0], bHi[1],
                         cor[0], cor[1], cor[2], cor[3]);
 
     kMatrixMultiplyTF32_16x8x8(cor[0], cor[1], cor[2], cor[3],
                         hiA[0], hiA[1], hiA[2], hiA[3],
-                        loB[idxB[0]], loB[idxB[1]],
+                        bLo[0], bLo[1],
                         cor[0], cor[1], cor[2], cor[3]);
 
     kMatrixMultiplyTF32_16x8x8(acc[0], acc[1], acc[2], acc[3],
                         hiA[0], hiA[1], hiA[2], hiA[3],
-                        hiB[idxB[0]], hiB[idxB[1]],
+                        bHi[0], bHi[1],
                         acc[0], acc[1], acc[2], acc[3]);
 
     // D is written to shared for the consumers that need the full matrix, and the
@@ -307,33 +310,39 @@ __device__ void kSDMTrellisMMALayout_16x8x8(int* __restrict__ idxA, int* __restr
 
 //-------------------------------------------------------------------------------------------
 
-__device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_32Lane(const float* __restrict__ cState,
-                 const uint32_t* __restrict__ matLoGFilter, const uint32_t* __restrict__ matHiGFilter,
-                 const int* __restrict__ idxA, const int* __restrict__ idxB, const int* __restrict__ idxC,
-                 float* __restrict__ dMatrix, float* __restrict__ nStateA,
-                 const float* __restrict__  cCost, float* __restrict__ nCost,
+/* One warp's worth of the state and cost step: D = cState * filterG + x.e0 for the 16
+   candidate rows this warp owns, then the cost input v = (D * filterA)[row][0] + x.
+
+   Only column 0 of V feeds the cost, so instead of a second MMA stage (split D, 3 x mma,
+   store V, reload) the 16 dot products are computed straight from the D fragments still
+   in registers.
+
+   m16n8k8 C-fragment layout (PTX ISA): lane = 4g + q holds
+     dFrag[0], dFrag[1] -> row g,     columns 2q, 2q+1
+     dFrag[2], dFrag[3] -> row g + 8, columns 2q, 2q+1
+   aC0/aC1 are filterA[2q][0] and filterA[2q+1][0] for this lane, so a 4-lane xor-reduce
+   over the quad completes the length-8 dot product for both rows.
+
+   Lane i then scores candidate i, which sits on row (i >> 1). Row r lives in quad (r & 7):
+   lanes 4g+0/4g+1 publish row g, lanes 4g+2/4g+3 publish row g+8, so one shuffle delivers
+   the right value to every lane. Returns v for this lane's candidate; dMatrix holds D. */
+//-------------------------------------------------------------------------------------------
+
+__device__ __forceinline__ float kSDMTrellisCalcStateWarp(const float* __restrict__ cState,
+                 const uint32_t* __restrict__ bHiG, const uint32_t* __restrict__ bLoG,
+                 const int* __restrict__ idxA, const int* __restrict__ idxC,
+                 float* __restrict__ dMatrix,
                  const float aC0, const float aC1, float xSample)
 {
     const int lane = threadIdx.x & 0x1f;
-    const bool isLower = (!(lane & 0x1));
 
-    // D = cState * filterG + x.e0
     float dFrag[4];
     kSDMTrellisMatrixCalcFP32_16x8x8(cState,
-            matHiGFilter, matLoGFilter,
+            bHiG, bLoG,
             dMatrix,
-            idxA, idxB, idxC,
+            idxA, idxC,
             xSample, dFrag);
 
-    // V = D * filterA + x.e0, but only column 0 of V feeds the cost, so instead of a
-    // second MMA stage (split D, 3 x mma, store V, reload) compute the 16 dot products
-    // straight from the D fragments still in registers.
-    //
-    // m16n8k8 C-fragment layout (PTX ISA): lane = 4g + q holds
-    //   dFrag[0], dFrag[1] -> row g,     columns 2q, 2q+1
-    //   dFrag[2], dFrag[3] -> row g + 8, columns 2q, 2q+1
-    // aC0/aC1 are filterA[2q][0] and filterA[2q+1][0] for this lane, so a 4-lane
-    // xor-reduce over the quad completes the length-8 dot product for both rows.
     float vLo = fmaf(dFrag[0], aC0, dFrag[1] * aC1);
     float vHi = fmaf(dFrag[2], aC0, dFrag[3] * aC1);
     vLo += __shfl_xor_sync(0xffffffff, vLo, 1);
@@ -341,17 +350,30 @@ __device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_32Lane(const flo
     vHi += __shfl_xor_sync(0xffffffff, vHi, 1);
     vHi += __shfl_xor_sync(0xffffffff, vHi, 2);
 
-    // Lane i scores candidate i, which sits on row (i >> 1). Row r lives in quad (r & 7):
-    // lanes 4g+0/4g+1 publish row g, lanes 4g+2/4g+3 publish row g+8, so one shuffle
-    // delivers the right value to every lane.
     const int row = lane >> 1;
     const float pub = (lane & 0x2) ? vHi : vLo;
     const int src = ((row & 0x7) << 2) | ((row >> 3) << 1);
-    float v = xSample + __shfl_sync(0xffffffff, pub, src);
+    const float v = xSample + __shfl_sync(0xffffffff, pub, src);
     __syncwarp();
+    return v;
+}
 
-    const int dIdx = row << 3;
-    nStateA[lane] = dMatrix[dIdx] + ((isLower) ? 1.0f : -1.0f);
+//-------------------------------------------------------------------------------------------
+
+__device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_32Lane(const float* __restrict__ cState,
+                 const uint32_t* __restrict__ bHiG, const uint32_t* __restrict__ bLoG,
+                 const int* __restrict__ idxA, const int* __restrict__ idxC,
+                 float* __restrict__ dMatrix, float* __restrict__ nStateA,
+                 const float* __restrict__  cCost, float* __restrict__ nCost,
+                 const float aC0, const float aC1, float xSample)
+{
+    const int lane = threadIdx.x & 0x1f;
+    const bool isLower = (!(lane & 0x1));
+    const int row = lane >> 1;
+
+    float v = kSDMTrellisCalcStateWarp(cState, bHiG, bLoG, idxA, idxC, dMatrix, aC0, aC1, xSample);
+
+    nStateA[lane] = dMatrix[row << 3] + ((isLower) ? 1.0f : -1.0f);
 
     // Cost is the squared quantisation error (v - y)^2, matching SDMTrellisSIMD.cxx.
     v += ((isLower) ? 1.0f : -1.0f);
@@ -361,43 +383,31 @@ __device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_32Lane(const flo
 }
 
 //-------------------------------------------------------------------------------------------
+/* Two warps, each owning 16 candidate rows: the same per-warp step as the 32-lane version
+   on its own half of cState / dMatrix. */
+//-------------------------------------------------------------------------------------------
 
 __device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_64Lane(const float* __restrict__ cState,
-                 const uint32_t* __restrict__ matLoAFilter, const uint32_t* __restrict__ matHiAFilter,
-                 const uint32_t* __restrict__ matLoGFilter, const uint32_t* __restrict__ matHiGFilter,
-                 const int* __restrict__ idxA, const int* __restrict__ idxB, const int* __restrict__ idxC,
-                 float* __restrict__ dMatrix, float* __restrict__ vMatrix, float* __restrict__ nStateA,
+                 const uint32_t* __restrict__ bHiG, const uint32_t* __restrict__ bLoG,
+                 const int* __restrict__ idxA, const int* __restrict__ idxC,
+                 float* __restrict__ dMatrix, float* __restrict__ nStateA,
                  const float* __restrict__  cCost, float* __restrict__ nCost,
-                 const float a0, float xSample)
+                 const float aC0, const float aC1, float xSample)
 {
-    const bool isLower = (!(threadIdx.x & 0x1));
+    const int lane = threadIdx.x & 0x1f;
+    const bool isLower = (!(lane & 0x1));
     const bool isNWarp = (threadIdx.x >> 5);
+    const int row = lane >> 1;
 
     const float* __restrict__ pCMatState = (!isNWarp) ? cState : &cState[16 * 8];
     float* __restrict__ pDMatrix = (!isNWarp) ? dMatrix : &dMatrix[16 * 8];
-    float* __restrict__ pVMatrix = (!isNWarp) ? vMatrix : &vMatrix[16 * 8];
-    float dFrag[4];
 
-    kSDMTrellisMatrixCalcFP32_16x8x8(pCMatState,
-            matHiGFilter, matLoGFilter,
-            pDMatrix,
-            idxA, idxB, idxC,
-            xSample, dFrag);
-    __syncwarp();
+    float v = kSDMTrellisCalcStateWarp(pCMatState, bHiG, bLoG, idxA, idxC, pDMatrix, aC0, aC1, xSample);
 
-    kSDMTrellisMatrixCalcFP32_16x8x8(pDMatrix,
-            matHiAFilter, matLoAFilter,
-            pVMatrix,
-            idxA, idxB, idxC,
-            xSample, dFrag);
-    __syncwarp();
-
-    int dIdx = (threadIdx.x & 0xfffffffe) << 2;
-    nStateA[threadIdx.x] = dMatrix[dIdx] + ((isLower) ? 1.0f : -1.0f);
+    nStateA[threadIdx.x] = pDMatrix[row << 3] + ((isLower) ? 1.0f : -1.0f);
 
     // Cost is the squared quantisation error (v - y)^2, matching SDMTrellisSIMD.cxx.
-    float v = vMatrix[dIdx] + ((isLower) ? 1.0f : -1.0f);
-    (void)a0;
+    v += ((isLower) ? 1.0f : -1.0f);
     nCost[threadIdx.x] = cCost[threadIdx.x >> 1] + (v * v);
 
     __syncthreads();
@@ -407,10 +417,8 @@ __device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_64Lane(const flo
 #else
 //-------------------------------------------------------------------------------------------
 
-__device__ void kSDMTrellisSplitTF32Matrix8x8(const float *__restrict__ inMatrix,
-    uint32_t *__restrict__ highM,
-    uint32_t *__restrict__ lowM,
-    int noRows)
+__device__ __forceinline__ void kSDMTrellisLoadBFragments(const float *__restrict__ filterB, const int *__restrict__ idxB,
+    uint32_t *__restrict__ bHi, uint32_t *__restrict__ bLo)
 {}
 
 //-------------------------------------------------------------------------------------------
@@ -427,8 +435,8 @@ __device__ __forceinline__ void kSDMTrellisFilterAColumn0(const float *__restric
 //-------------------------------------------------------------------------------------------
 
 __device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_32Lane(const float *__restrict__ cState,
-    const uint32_t *__restrict__ matLoGFilter, const uint32_t *__restrict__ matHiGFilter,
-    const int *__restrict__ idxA, const int *__restrict__ idxB, const int *__restrict__ idxC,
+    const uint32_t *__restrict__ bHiG, const uint32_t *__restrict__ bLoG,
+    const int *__restrict__ idxA, const int *__restrict__ idxC,
     float *__restrict__ dMatrix, float *__restrict__ nStateA,
     const float *__restrict__  cCost, float *__restrict__ nCost,
     const float aC0, const float aC1, float xSample)
@@ -437,12 +445,11 @@ __device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_32Lane(const flo
 //-------------------------------------------------------------------------------------------
 
 __device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_64Lane(const float *__restrict__ cState,
-    const uint32_t *__restrict__ matLoAFilter, const uint32_t *__restrict__ matHiAFilter,
-    const uint32_t *__restrict__ matLoGFilter, const uint32_t *__restrict__ matHiGFilter,
-    const int *__restrict__ idxA, const int *__restrict__ idxB, const int *__restrict__ idxC,
-    float *__restrict__ dMatrix, float *__restrict__ vMatrix, float *__restrict__ nStateA,
+    const uint32_t *__restrict__ bHiG, const uint32_t *__restrict__ bLoG,
+    const int *__restrict__ idxA, const int *__restrict__ idxC,
+    float *__restrict__ dMatrix, float *__restrict__ nStateA,
     const float *__restrict__  cCost, float *__restrict__ nCost,
-    const float a0, float xSample)
+    const float aC0, const float aC1, float xSample)
 {}
 
 //-------------------------------------------------------------------------------------------
@@ -862,12 +869,14 @@ __device__ __forceinline__ unsigned long long kSDMTrellisBitonicSort32(unsigned 
      - the winning output bit is that of rank 0, because the cheapest candidate always
        survives pruning and the winning group is the one holding the overall minimum;
      - the survivors carrying the winning bit are compacted into indices[] by a ballot,
-       so indices[] comes out sorted by cost exactly as V2 produced it. */
+       so indices[] comes out sorted by cost exactly as V2 produced it.
+   outputBit receives the winning bit in every lane, so the caller need not read it back
+   out of cPath / indices. */
 //-------------------------------------------------------------------------------------------
 
 __device__ __forceinline__ int kSDMTrellisVibertiStep_V3_32Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath,
                                        const float* __restrict__ nCost, uint32_t* __restrict__ indices,
-                                       uint32_t trellisMask)
+                                       uint32_t trellisMask, uint32_t& outputBit)
 {
     const int i = threadIdx.x & 0x1f;
     const uint32_t lanesBelow = (1u << i) - 1u;
@@ -896,6 +905,7 @@ __device__ __forceinline__ int kSDMTrellisVibertiStep_V3_32Lane(uint32_t* __rest
     const bool dup = (peers & lanesBelow) != 0;
 
     const uint32_t winBit = __shfl_sync(0xffffffff, bit, 0);
+    outputBit = winBit;
     const bool keep = valid && !dup && (bit == winBit);
 
     const uint32_t keepMask = __ballot_sync(0xffffffff, keep);
@@ -1027,40 +1037,34 @@ __global__ void kSDMTrellisRunOld(SDMTrellisDataCUDA *pTrellis, const float *inS
 		endIdx = noSamples;
 	}
 
-    // 64 * 2 * 4 = 512 : S 512
-    __shared__ __align__(16) uint32_t matLoAFilter[64], matHiAFilter[64]; 
-    // 64 * 2 * 4 = 512 : S 1024
-    __shared__ __align__(16) uint32_t matLoGFilter[64], matHiGFilter[64];
-    // 32 * 4 = 128 : S 1152
+    // 32 * 4 = 128 : S 128
     __shared__ __align__(16) uint32_t cPath[32];
-    // 64 * 4 = 256 : S 1408
+    // 64 * 4 = 256 : S 384
     __shared__ __align__(16) uint32_t nPath[64];
-    // 32 * 8 * 4 = 1024 : S 2432
+    // 32 * 8 * 4 = 1024 : S 1408
     __shared__ __align__(16) float dMatrix[32 * 8];
-    // 32 * 8 * 4 = 1024 : S 3456
-    __shared__ __align__(16) float vMatrix[32 * 8];
-    // 32 * 8 * 4 = 1024 : S 4480
+    // 32 * 8 * 4 = 1024 : S 2432
     __shared__ __align__(16) float cState[32 * 8];
-    // 32 * 4 = 256 : S 4736
+    // 32 * 4 = 256 : S 2688
     __shared__ __align__(16) float nStateA[64];
-    // 32 * 4 = 128 : S 4864
+    // 32 * 4 = 128 : S 2816
     __shared__ __align__(16) float cCost[32];
-    // 64 * 4 = 256 : S 5120
+    // 64 * 4 = 256 : S 3072
     __shared__ __align__(16) float nCost[64];
-    // 64 * 4 = 256 : S 5376
+    // 64 * 4 = 256 : S 3328
     __shared__ __align__(16) uint32_t indices[64];
 
     float *pAFilter = &(pTrellis->filterA[0][0]);
     float *pGFilter = &(pTrellis->filterG[0][0]);
-    if(threadIdx.x < 32)
-    {
-        kSDMTrellisSplitTF32Matrix8x8(pAFilter, matHiAFilter, matLoAFilter, 8);
-        kSDMTrellisSplitTF32Matrix8x8(pGFilter, matHiGFilter, matLoGFilter, 8);
-    }
-    float a0 = pTrellis->filterA[0][0];
 
     int idxA[4], idxB[2], idxC[4];
     kSDMTrellisMMALayout_16x8x8(idxA, idxB, idxC);
+
+    uint32_t bHiG[2], bLoG[2];
+    kSDMTrellisLoadBFragments(pGFilter, idxB, bHiG, bLoG);
+
+    float aC0, aC1;
+    kSDMTrellisFilterAColumn0(pAFilter, idxC, aC0, aC1);
 
     kSDMTrellisLoadPaths(pTrellis, cPath);
     kSMDTrellisLoadStates(pTrellis, cState);
@@ -1093,13 +1097,12 @@ __global__ void kSDMTrellisRunOld(SDMTrellisDataCUDA *pTrellis, const float *inS
 #endif
 
         kSDMTrellisCalcStateAndCostFP32_64Lane(cState,
-            matLoAFilter, matHiAFilter,
-            matLoGFilter, matHiGFilter,
-            idxA, idxB, idxC,
-            dMatrix, vMatrix, nStateA,
+            bHiG, bLoG,
+            idxA, idxC,
+            dMatrix, nStateA,
             cCost, nCost,
-            a0, sample);
-        
+            aC0, aC1, sample);
+
         // Each candidate from the current step produces 2 potential candidates
         noCandidates <<= 1;
 
@@ -1175,8 +1178,6 @@ __device__ void kSDMTrellisRunOnBlock_32Lane(SDMTrellisDataCUDA *pTrellis, const
                                     uint32_t* __restrict__ cPath, float* __restrict__ cState, float* __restrict__ cCost,
                                     int& noCandidates)
 {
-    // 64 * 2
-    __shared__ __align__(16) uint32_t matLoGFilter[64], matHiGFilter[64];
     // 32
     __shared__ __align__(16) uint32_t nPath[32];
     // 16 * 8
@@ -1190,10 +1191,12 @@ __device__ void kSDMTrellisRunOnBlock_32Lane(SDMTrellisDataCUDA *pTrellis, const
 
     float *pAFilter = &(pTrellis->filterA[0][0]);
     float *pGFilter = &(pTrellis->filterG[0][0]);
-    kSDMTrellisSplitTF32Matrix8x8(pGFilter, matHiGFilter, matLoGFilter, 8);
 
     int idxA[4], idxB[2], idxC[4];
     kSDMTrellisMMALayout_16x8x8(idxA, idxB, idxC);
+
+    uint32_t bHiG[2], bLoG[2];
+    kSDMTrellisLoadBFragments(pGFilter, idxB, bHiG, bLoG);
 
     float aC0, aC1;
     kSDMTrellisFilterAColumn0(pAFilter, idxC, aC0, aC1);
@@ -1212,8 +1215,8 @@ __device__ void kSDMTrellisRunOnBlock_32Lane(SDMTrellisDataCUDA *pTrellis, const
         float sample = in[sampleIdx] * gain;
 
         kSDMTrellisCalcStateAndCostFP32_32Lane(cState,
-            matLoGFilter, matHiGFilter,
-            idxA, idxB, idxC,
+            bHiG, bLoG,
+            idxA, idxC,
             dMatrix, nStateA,
             cCost, nCost,
             aC0, aC1, sample);
@@ -1263,8 +1266,6 @@ __device__ void kSDMTrellisRunOnBlock_V2_32Lane(SDMTrellisDataCUDA *pTrellis, co
                                     uint32_t* __restrict__ cPath, float* __restrict__ cState, float* __restrict__ cCost,
                                     int& noCandidates)
 {
-    // 64 * 2
-    __shared__ __align__(16) uint32_t matLoGFilter[64], matHiGFilter[64];
     // 32
     __shared__ __align__(16) uint32_t nPath[32];
     // 16 * 8
@@ -1278,10 +1279,12 @@ __device__ void kSDMTrellisRunOnBlock_V2_32Lane(SDMTrellisDataCUDA *pTrellis, co
 
     float *pAFilter = &(pTrellis->filterA[0][0]);
     float *pGFilter = &(pTrellis->filterG[0][0]);
-    kSDMTrellisSplitTF32Matrix8x8(pGFilter, matHiGFilter, matLoGFilter, 8);
 
     int idxA[4], idxB[2], idxC[4];
     kSDMTrellisMMALayout_16x8x8(idxA, idxB, idxC);
+
+    uint32_t bHiG[2], bLoG[2];
+    kSDMTrellisLoadBFragments(pGFilter, idxB, bHiG, bLoG);
 
     float aC0, aC1;
     kSDMTrellisFilterAColumn0(pAFilter, idxC, aC0, aC1);
@@ -1294,46 +1297,65 @@ __device__ void kSDMTrellisRunOnBlock_V2_32Lane(SDMTrellisDataCUDA *pTrellis, co
 
     const int i = threadIdx.x;
 
-    for(int sampleIdx = start; sampleIdx < to; sampleIdx++)
+    // The input is consumed 32 samples at a time: one coalesced load per chunk, with the
+    // sample for each step broadcast from the owning lane by a shuffle. The output bit of
+    // step k is parked in lane k and the chunk's 32 bytes are stored in one go, so the
+    // per-step loop body has no global memory traffic at all.
+    for(int base = start; base < to; base += 32)
     {
-        float sample = in[sampleIdx] * gain;
+        const int count = min(32, to - base);
+        const float inChunk = (i < count) ? in[base + i] * gain : 0.0f;
+        uint8_t outBit = 0;
 
-        kSDMTrellisCalcStateAndCostFP32_32Lane(cState,
-            matLoGFilter, matHiGFilter,
-            idxA, idxB, idxC,
-            dMatrix, nStateA,
-            cCost, nCost,
-            aC0, aC1, sample);
-
-        // Each candidate from the current step produces 2 potential candidates
-        noCandidates <<= 1;
-
-        // Perform Viberti and get new candidates.
-        noCandidates = kSDMTrellisVibertiStep_V3_32Lane(nPath, noCandidates, cPath, nCost, indices, trellisMask);
-
-        if(i == 0)
+        for(int k = 0; k < count; k++)
         {
-            out[noOutSamples] = cPath[indices[0] >> 1] >> 31;
-            noOutSamples++;
-        }
+            const float sample = __shfl_sync(0xffffffff, inChunk, k);
 
-        // Copy state and cost of next into current for next step
-        if(i < noCandidates)
-        {
-            int sIdx = indices[i];
-            int dIdx = i << 3;
-			float minCost = nCost[indices[0]];
-            cCost[i] = nCost[sIdx] - minCost;
-            cPath[i] = nPath[sIdx];
-            cState[dIdx] = nStateA[sIdx];
-            sIdx = (sIdx & 0xfffffffe) << 2;
-#pragma unroll
-            for(int j = 1; j < 8; j++)
+            kSDMTrellisCalcStateAndCostFP32_32Lane(cState,
+                bHiG, bLoG,
+                idxA, idxC,
+                dMatrix, nStateA,
+                cCost, nCost,
+                aC0, aC1, sample);
+
+            // Each candidate from the current step produces 2 potential candidates
+            noCandidates <<= 1;
+
+            // Perform Viberti and get new candidates.
+            uint32_t outputBit;
+            noCandidates = kSDMTrellisVibertiStep_V3_32Lane(nPath, noCandidates, cPath, nCost, indices, trellisMask, outputBit);
+            if(i == k)
             {
-                cState[dIdx + j] = dMatrix[sIdx + j];
+                outBit = static_cast<uint8_t>(outputBit);
             }
+
+            // Copy state and cost of next into current for next step.
+            // (Measured 2026-12-06: a cooperative 4 x 32-word copy and a two-lanes-per-row
+            // copy both reduce the stride-8 bank conflicts here but cost more issued
+            // instructions / registers and were 7-14% slower than this per-lane row copy.)
+            if(i < noCandidates)
+            {
+                int sIdx = indices[i];
+                int dIdx = i << 3;
+                float minCost = nCost[indices[0]];
+                cCost[i] = nCost[sIdx] - minCost;
+                cPath[i] = nPath[sIdx];
+                cState[dIdx] = nStateA[sIdx];
+                sIdx = (sIdx & 0xfffffffe) << 2;
+#pragma unroll
+                for(int j = 1; j < 8; j++)
+                {
+                    cState[dIdx + j] = dMatrix[sIdx + j];
+                }
+            }
+            __syncwarp();
         }
-        __syncwarp();
+
+        if(i < count)
+        {
+            out[noOutSamples + i] = outBit;
+        }
+        noOutSamples += count;
     }
 }
 
@@ -1343,34 +1365,28 @@ __device__ void kSDMTrellisRunOnBlock_64Lane(SDMTrellisDataCUDA *pTrellis, const
                                     uint32_t* __restrict__ cPath, float* __restrict__ cState, float* __restrict__ cCost,
                                     int& noCandidates)
 {
-    // 64 * 2 * 4 = 512 : S 512
-    __shared__ __align__(16) uint32_t matLoAFilter[64], matHiAFilter[64]; 
-    // 64 * 2 * 4 = 512 : S 1024
-    __shared__ __align__(16) uint32_t matLoGFilter[64], matHiGFilter[64];
-    // 64 * 4 = 256 : S 1408
+    // 64 * 4 = 256 : S 256
     __shared__ __align__(16) uint32_t nPath[64];
-    // 32 * 8 * 4 = 1024 : S 2432
+    // 32 * 8 * 4 = 1024 : S 1280
     __shared__ __align__(16) float dMatrix[32 * 8];
-    // 32 * 8 * 4 = 1024 : S 3456
-    __shared__ __align__(16) float vMatrix[32 * 8];
-    // 32 * 4 = 256 : S 4736
+    // 32 * 4 = 256 : S 1536
     __shared__ __align__(16) float nStateA[64];
-    // 64 * 4 = 256 : S 5120
+    // 64 * 4 = 256 : S 1792
     __shared__ __align__(16) float nCost[64];
-    // 64 * 4 = 256 : S 5376
+    // 64 * 4 = 256 : S 2048
     __shared__ __align__(16) uint32_t indices[64];
 
     float *pAFilter = &(pTrellis->filterA[0][0]);
     float *pGFilter = &(pTrellis->filterG[0][0]);
-    if(threadIdx.x < 32)
-    {
-        kSDMTrellisSplitTF32Matrix8x8(pAFilter, matHiAFilter, matLoAFilter, 8);
-        kSDMTrellisSplitTF32Matrix8x8(pGFilter, matHiGFilter, matLoGFilter, 8);
-    }
-    float a0 = pTrellis->filterA[0][0];
 
     int idxA[4], idxB[2], idxC[4];
     kSDMTrellisMMALayout_16x8x8(idxA, idxB, idxC);
+
+    uint32_t bHiG[2], bLoG[2];
+    kSDMTrellisLoadBFragments(pGFilter, idxB, bHiG, bLoG);
+
+    float aC0, aC1;
+    kSDMTrellisFilterAColumn0(pAFilter, idxC, aC0, aC1);
 
     uint32_t trellisMask = (1 << pTrellis->order) - 1;
     __syncthreads();
@@ -1386,13 +1402,12 @@ __device__ void kSDMTrellisRunOnBlock_64Lane(SDMTrellisDataCUDA *pTrellis, const
         float sample = in[sampleIdx] * gain;
 
         kSDMTrellisCalcStateAndCostFP32_64Lane(cState,
-            matLoAFilter, matHiAFilter,
-            matLoGFilter, matHiGFilter,
-            idxA, idxB, idxC,
-            dMatrix, vMatrix, nStateA,
+            bHiG, bLoG,
+            idxA, idxC,
+            dMatrix, nStateA,
             cCost, nCost,
-            a0, sample);
-        
+            aC0, aC1, sample);
+
         // Each candidate from the current step produces 2 potential candidates
         noCandidates <<= 1;
 
@@ -1972,14 +1987,14 @@ __global__ void kSDMTrellisPack(const SDMTrellisBlockDataCUDA *pBlock, const SDM
 
 __global__ void kSDMTrellisTestCalcStateAndCostFP32_32Lane(SDMTrellisDataCUDA *pTrellis, float xSample)
 {
-    __shared__ __align__(16) uint32_t matLoGFilter[64], matHiGFilter[64];
     float *pAFilter = &(pTrellis->filterA[0][0]);
     float *pGFilter = &(pTrellis->filterG[0][0]);
-    kSDMTrellisSplitTF32Matrix8x8(pGFilter, matHiGFilter, matLoGFilter, 8);
-	__syncwarp();
 
     int idxA[4], idxB[2], idxC[4];
     kSDMTrellisMMALayout_16x8x8(idxA, idxB, idxC);
+
+    uint32_t bHiG[2], bLoG[2];
+    kSDMTrellisLoadBFragments(pGFilter, idxB, bHiG, bLoG);
 
     float aC0, aC1;
     kSDMTrellisFilterAColumn0(pAFilter, idxC, aC0, aC1);
@@ -1995,8 +2010,8 @@ __global__ void kSDMTrellisTestCalcStateAndCostFP32_32Lane(SDMTrellisDataCUDA *p
     __syncwarp();
 
     kSDMTrellisCalcStateAndCostFP32_32Lane(cState,
-        matLoGFilter, matHiGFilter,
-        idxA, idxB, idxC,
+        bHiG, bLoG,
+        idxA, idxC,
         dMatrix, nStateA,
         cCost, nCost,
         aC0, aC1, xSample);
@@ -2015,39 +2030,34 @@ __global__ void kSDMTrellisTestCalcStateAndCostFP32_32Lane(SDMTrellisDataCUDA *p
 
 __global__ void kSDMTrellisTestCalcStateAndCostFP32_64Lane(SDMTrellisDataCUDA *pTrellis, float xSample)
 {
-    __shared__ __align__(16) uint32_t matLoAFilter[64], matHiAFilter[64];
-    __shared__ __align__(16) uint32_t matLoGFilter[64], matHiGFilter[64];
     float *pAFilter = &(pTrellis->filterA[0][0]);
     float *pGFilter = &(pTrellis->filterG[0][0]);
-    if(threadIdx.x < 32)
-    {
-        kSDMTrellisSplitTF32Matrix8x8(pAFilter, matHiAFilter, matLoAFilter, 8);
-        kSDMTrellisSplitTF32Matrix8x8(pGFilter, matHiGFilter, matLoGFilter, 8);
-	}
-    float a0 = pTrellis->filterA[0][0];
-	__syncthreads();
 
     int idxA[4], idxB[2], idxC[4];
     kSDMTrellisMMALayout_16x8x8(idxA, idxB, idxC);
 
+    uint32_t bHiG[2], bLoG[2];
+    kSDMTrellisLoadBFragments(pGFilter, idxB, bHiG, bLoG);
+
+    float aC0, aC1;
+    kSDMTrellisFilterAColumn0(pAFilter, idxC, aC0, aC1);
+
     __shared__ __align__(16) float dMatrix[32 * 8];
-    __shared__ __align__(16) float vMatrix[32 * 8];
     __shared__ __align__(16) float cState[32 * 8];
     __shared__ __align__(16) float nStateA[64];
     __shared__ __align__(16) float cCost[32];
-    __shared__ __align__(16) float nCost[64];    
-   
+    __shared__ __align__(16) float nCost[64];
+
     kSMDTrellisLoadStates(pTrellis, cState);
     kSDMTrellisLoadCosts(pTrellis, cCost);
     __syncthreads();
 
     kSDMTrellisCalcStateAndCostFP32_64Lane(cState,
-        matLoAFilter, matHiAFilter,
-        matLoGFilter, matHiGFilter,
-        idxA, idxB, idxC,
-        dMatrix, vMatrix, nStateA,
+        bHiG, bLoG,
+        idxA, idxC,
+        dMatrix, nStateA,
         cCost, nCost,
-        a0, xSample);
+        aC0, aC1, xSample);
     
     int dIdx = (threadIdx.x & 0xfffffffe) << 2;
     pTrellis->states[1][threadIdx.x][0] = nStateA[threadIdx.x];
@@ -2316,7 +2326,8 @@ __global__ void kSDMTrellisTestVibertiStep_V3_32Lane(SDMTrellisDataCUDA *pTrelli
     uint32_t trellisMask = (1 << pTrellis->order) - 1;
     __syncwarp();
 
-    N = kSDMTrellisVibertiStep_V3_32Lane(nPath, N, cPath, nCost, indices, trellisMask);
+    uint32_t outputBit;
+    N = kSDMTrellisVibertiStep_V3_32Lane(nPath, N, cPath, nCost, indices, trellisMask, outputBit);
     if(ind != nullptr)
     {
         ind[i] = indices[i];
