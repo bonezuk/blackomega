@@ -366,7 +366,7 @@ int PCMToDSD::noSteps(int freq, int dsdTimes) const
 
 //-------------------------------------------------------------------------------------------
 
-int PCMToDSD::baseFrequency(int freq) const
+int PCMToDSD::baseFrequency(int freq)
 {
     int bFreq = 0;
 

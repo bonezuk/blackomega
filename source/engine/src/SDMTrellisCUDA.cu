@@ -924,6 +924,173 @@ __device__ __forceinline__ int kSDMTrellisVibertiStep_V3_32Lane(uint32_t* __rest
 }
 
 //-------------------------------------------------------------------------------------------
+/* Ascending bitonic sort of one 64-bit key per thread across a 64-thread block (two warps).
+   Stages k = 2..32 are the 32-lane shuffle network, but with the sort direction taken from
+   the block thread index, so warp 0 comes out ascending and warp 1 descending: together the
+   two halves form a bitonic sequence. The k = 64 stage then needs one cross-warp
+   compare-exchange at distance 32, which is the only round that cannot be a shuffle: it goes
+   through shared memory and costs the sort's one __syncthreads(). The remaining five rounds
+   (distance 16..1) are back inside each warp. 21 compare rounds in all; thread r ends up
+   holding the key of rank r. sortBuf must hold 64 keys and must not be touched by the
+   caller until the next block barrier. */
+//-------------------------------------------------------------------------------------------
+
+__device__ __forceinline__ unsigned long long kSDMTrellisBitonicSort64(unsigned long long key, unsigned long long* __restrict__ sortBuf)
+{
+    const int tid = threadIdx.x & 0x3f;
+    const int lane = tid & 0x1f;
+
+    // Stages k = 2..32: intra-warp. For k = 32 the direction bit is the warp index.
+    #pragma unroll
+    for(int k = 2; k <= 32; k <<= 1)
+    {
+        #pragma unroll
+        for(int j = k >> 1; j > 0; j >>= 1)
+        {
+            const unsigned long long other = __shfl_xor_sync(0xffffffff, key, j);
+            const bool ascending = !(tid & k);
+            const bool lower = !(lane & j);
+            key = (ascending == lower) ? min(key, other) : max(key, other);
+        }
+    }
+
+    // Stage k = 64, j = 32: the cross-warp round. Warp 0 keeps the minima, warp 1 the maxima.
+    // Each warp reads 32 consecutive 64-bit slots, so the load is bank-conflict free.
+    sortBuf[tid] = key;
+    __syncthreads();
+    {
+        const unsigned long long other = sortBuf[tid ^ 32];
+        key = (tid < 32) ? min(key, other) : max(key, other);
+    }
+
+    // Stage k = 64, j = 16..1: each warp now holds a bitonic half; everything ascends.
+    #pragma unroll
+    for(int j = 16; j > 0; j >>= 1)
+    {
+        const unsigned long long other = __shfl_xor_sync(0xffffffff, key, j);
+        const bool lower = !(lane & j);
+        key = lower ? min(key, other) : max(key, other);
+    }
+    return key;
+}
+
+//-------------------------------------------------------------------------------------------
+/* V3 Viberti step for a 64-thread block (two warps): the 32-lane V3 step with the sort,
+   the duplicate check and the compaction each widened across the warp boundary.
+
+   Each thread builds one 64-bit sort key for candidate i:
+       hi = ordered-integer form of nCost[i]  (0xffffffff for threads >= N)
+       lo = (i << 26) | (outputBit << 25) | nextState
+   The index now needs 6 bits, which leaves 25 bits for the state; c_maxSDMTrellisCUDAOrder
+   is 14, so that is ample. After kSDMTrellisBitonicSort64 thread r holds rank r, with ranks
+   0..31 in warp 0 and 32..63 in warp 1.
+
+   The three places where the 32-lane step relies on the whole ranking being in one warp:
+     - duplicate pruning: __match_any_sync only sees its own warp, and every rank in warp 0
+       is cheaper than every rank in warp 1, so warp 0's 32 sorted states are published in
+       shared memory and each warp 1 thread also tests its state against all of them. All
+       32 lanes read the same slot on each iteration, so those are broadcast loads.
+     - the winning output bit lives in thread 0; it is published alongside the states.
+     - compaction: warp 1's ballot prefix is offset by warp 0's survivor count, so both
+       keep masks go through shared memory.
+   Block barriers per step: one in the sort, one for states + winning bit, one for the keep
+   masks, one before the caller reads indices[]. (The last one could drop to a __syncwarp()
+   if only warp 0 ever consumes indices[], which is the case in the run loop where
+   noCandidates <= 32, but the test kernels read all 64 entries.)
+   The shared buffers are safe to reuse on the next call because the caller's end-of-step
+   __syncthreads() separates this call's last reads from the next call's first writes.
+   outputBit receives the winning bit in every thread. The result is capped at 32 survivors,
+   matching kSDMTrellisFindNoCandidates for a 64-thread block. */
+//-------------------------------------------------------------------------------------------
+
+__device__ __forceinline__ int kSDMTrellisVibertiStep_V3_64Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath,
+                                       const float* __restrict__ nCost, uint32_t* __restrict__ indices,
+                                       uint32_t trellisMask, uint32_t& outputBit)
+{
+    const int i = threadIdx.x;
+    const int lane = i & 0x1f;
+    const bool warp1 = (i >= 32);
+    const uint32_t lanesBelow = (1u << lane) - 1u;
+
+    __shared__ __align__(16) unsigned long long sortBuf[64];
+    __shared__ __align__(16) uint32_t sStates[32];
+    __shared__ uint32_t sExchange[4];   // [0] winning bit, [1] keep mask warp 0, [2] keep mask warp 1
+
+    // step path to next from current
+    const uint32_t parent = cPath[i >> 1];
+    const uint32_t path = (parent << 1) | (i & 0x1);
+    nPath[i] = path;
+
+    const uint32_t hi = (i < N) ? kOrderedIntegerFloat(nCost[i]) : 0xffffffffu;
+    const uint32_t lo = (static_cast<uint32_t>(i) << 26) | ((parent >> 31) << 25) | (path & trellisMask);
+    unsigned long long key = (static_cast<unsigned long long>(hi) << 32) | lo;
+
+    key = kSDMTrellisBitonicSort64(key, sortBuf);                      // barrier 1
+
+    // From here on thread i holds the candidate of rank i.
+    const bool valid = (static_cast<uint32_t>(key >> 32) != 0xffffffffu);
+    const uint32_t sortedLo = static_cast<uint32_t>(key);
+    const uint32_t idx = sortedLo >> 26;
+    const uint32_t bit = (sortedLo >> 25) & 0x1;
+    const uint32_t state = sortedLo & 0x01ffffffu;
+
+    // Invalid ranks get a key no real state can equal (state fits in 25 bits), unique per thread.
+    const uint32_t stateKey = (valid) ? state : (0x80000000u | static_cast<uint32_t>(i));
+
+    // Publish what warp 1 cannot reach by shuffle: warp 0's sorted states and the winning bit.
+    if(!warp1)
+    {
+        sStates[lane] = stateKey;
+    }
+    if(i == 0)
+    {
+        sExchange[0] = bit;
+    }
+    __syncthreads();                                                   // barrier 2
+
+    // Prune: a cheaper candidate with the same next state already exists ...
+    // ... in this warp at a lower rank,
+    const uint32_t peers = __match_any_sync(0xffffffff, stateKey);
+    bool dup = (peers & lanesBelow) != 0;
+    // ... or, for warp 1, anywhere in warp 0. Warp-uniform branch, broadcast loads.
+    if(warp1)
+    {
+        #pragma unroll
+        for(int r = 0; r < 32; r++)
+        {
+            dup |= (sStates[r] == stateKey);
+        }
+    }
+
+    const uint32_t winBit = sExchange[0];
+    outputBit = winBit;
+    const bool keep = valid && !dup && (bit == winBit);
+
+    // Compact the survivors carrying the winning bit into indices[], sorted by cost.
+    const uint32_t keepMask = __ballot_sync(0xffffffff, keep);
+    if(lane == 0)
+    {
+        sExchange[warp1 ? 2 : 1] = keepMask;
+    }
+    __syncthreads();                                                   // barrier 3
+
+    const int n0 = __popc(sExchange[1]);
+    const int n = n0 + __popc(sExchange[2]);
+    if(keep)
+    {
+        const int pos = (warp1 ? n0 : 0) + __popc(keepMask & lanesBelow);
+        indices[pos] = idx;
+    }
+    if(i >= n)
+    {
+        indices[i] = 0xffffffff;
+    }
+    __syncthreads();                                                   // barrier 4
+
+    return (n > 32) ? 32 : n;
+}
+
+//-------------------------------------------------------------------------------------------
 
 __device__ __forceinline__ int kSDMTrellisVibertiStep_64Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath, 
                                        const float* __restrict__ nCost, uint32_t* __restrict__ indices, 
