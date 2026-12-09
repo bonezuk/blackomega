@@ -374,13 +374,14 @@ bool PCMToDSDTrellis::startThreads()
     {
         res = true;
     }
+    m_hThreads[1] = NULL;
 #else
     if(!pthread_create(&m_threadIDs[0], 0, PCMToDSDTrellis::sdmTrellisThread, this))
     {
         res = true;
     }
+    m_threadIDs[1] = 0;
 #endif
-    m_hThreads[1] = NULL;
     return res;
 }
 
@@ -388,10 +389,11 @@ bool PCMToDSDTrellis::startThreads()
 
 void PCMToDSDTrellis::setDefaultForTrellis(int noChannels)
 {
+    int max32 = 0;
 #if defined(OMEGA_CUDA)
     if(m_computeMethod == e_computeMethodCUDA)
     {
-        int max32 = sdmTrellisCUDAQueryBlockDimensions(noChannels, true);
+        max32 = sdmTrellisCUDAQueryBlockDimensions_V2(noChannels);
         switch(m_dsdTimes)
         {
             case 128:
@@ -432,8 +434,8 @@ void PCMToDSDTrellis::setDefaultForTrellis(int noChannels)
     {
 		m_outSamplesPerBlock = 4 * c_defaultOutSamplesPerBlock;
     }
-    fprintf(stdout, "Trellis: rate=%d order=%d outSamplesPerBlock=%d noBlocks=%d is32Lane=%d\n", m_dsdTimes, m_order,
-        m_outSamplesPerBlock, m_noBlocks, (m_is32Lane) ? 1 : 0);
+    fprintf(stdout, "Trellis: rate=%d order=%d outSamplesPerBlock=%d noBlocks=%d is32Lane=%d max32=%d\n", m_dsdTimes, m_order,
+        m_outSamplesPerBlock, m_noBlocks, (m_is32Lane) ? 1 : 0, max32);
 }
 
 //-------------------------------------------------------------------------------------------
