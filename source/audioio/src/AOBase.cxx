@@ -8019,12 +8019,12 @@ bool AOBase::isPCMToDSDSupported()
 			
 			if(getCodec() != NULL)
 			{
-				dsdRate = dsdTimes * getCodec()->frequency();
+				dsdRate = dsdTimes * engine::PCMToDSD::baseFrequency(getCodec()->frequency());
 			}
 			else
 			{
 				// Can be called on unpause where codec has completed decoding.
-				dsdRate = dsdTimes * m_codecFrequency;
+				dsdRate = dsdTimes * engine::PCMToDSD::baseFrequency(m_codecFrequency);
 			}
 			AOQueryDevice::Device::DSDPlaybackMode mode = pDevice->playbackModeOfDSD();
 			if(mode == AOQueryDevice::Device::e_DSDNative)

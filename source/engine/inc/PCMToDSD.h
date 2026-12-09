@@ -44,6 +44,7 @@ class ENGINE_EXPORT PCMToDSD
         virtual ~PCMToDSD();
 
         static bool isComputeMethodAvailable(ComputeMethod method);
+        static int baseFrequency(int freq);
 
         virtual bool init(int inputFrequency, int dsdTimes, bool isLSB);
 
@@ -143,7 +144,6 @@ class ENGINE_EXPORT PCMToDSD
         virtual void done();
 
         virtual int noSteps(int freq, int N) const;
-        virtual int baseFrequency(int freq) const;
         virtual FIRFilterType filterForFrequency(int freq) const;
         virtual int filterIndexOfType(FIRFilterType type) const;
 
