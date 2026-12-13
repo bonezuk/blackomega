@@ -493,6 +493,7 @@ TEST(AOBase,startCodecWithRemoteThatOpensSuccessfully)
 	EXPECT_CALL(audio,getCodec()).WillRepeatedly(Return(&codec));
 	EXPECT_CALL(audio,setStartCodecSeekTime(startTime)).Times(1);
 	EXPECT_CALL(audio,setCodecTimePositionComplete(tLen)).Times(1);
+	EXPECT_CALL(codec,dataTypesSupported()).Times(1).WillOnce(Return(engine::e_SampleFloat));
 	EXPECT_CALL(audio,getNoChannelsMapped()).Times(1).WillOnce(Return(2));
 	EXPECT_CALL(codec,setNoOutputChannels(2)).Times(1);
 	EXPECT_CALL(audio,startPlayTimeWithSingleCodec()).Times(1);
