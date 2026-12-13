@@ -1,4 +1,4 @@
-add_definitions(-DOMEGA_ENGINE_DLL)
+﻿add_definitions(-DOMEGA_ENGINE_DLL)
 
 file(GLOB ENGINE_HEADER inc/*.h)
 file(GLOB ENGINE_SOURCE src/*.cxx)
@@ -8,8 +8,6 @@ qt_add_resources(ENGINE_UI_RESOURCES engine.qrc)
 # ====================== CUDA SUPPORT ======================
 if (OMEGA_USE_CUDA)
     find_package(CUDAToolkit REQUIRED)
-
-    option(OMEGA_CUDA_LINEINFO "Compile CUDA kernels with -lineinfo for Nsight Compute source correlation" OFF)
 
     include(FetchContent)
  
@@ -38,35 +36,31 @@ if (OMEGA_USE_CUDA)
         ${cutlass_SOURCE_DIR}/tools/util/include  # optional: cutlass/util helpers used by many examples
     )
 
-    if (OMEGA_WIN32)
-        set_target_properties(engine PROPERTIES
-            CUDA_SEPARABLE_COMPILATION ON
-            CUDA_ARCHITECTURES "75;86;87;89;120"
-        )
+    set_target_properties(engine PROPERTIES CUDA_SEPARABLE_COMPILATION ON)
+
+    if (CUDAToolkit_VERSION VERSION_LESS 13.0)
+        set_target_properties(engine PROPERTIES CUDA_ARCHITECTURES "75;86;87;89")
     else ()
-        set_target_properties(engine PROPERTIES
-            CUDA_SEPARABLE_COMPILATION ON
-            CUDA_ARCHITECTURES "75;86;87;89;120"
-        )
+        set_target_properties(engine PROPERTIES CUDA_ARCHITECTURES "75;86;87;89;120")
+    # CCCL (CUDA 13+) requires MSVC's standard conforming preprocessor
+        if (MSVC)
+            target_compile_options(engine PRIVATE
+                $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>
+            )
+        endif()
     endif ()
 
-    # CCCL (CUDA 13+) requires MSVC's standard conforming preprocessor
-    if (MSVC)
-        target_compile_options(engine PRIVATE
-            $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>
-        )
+    if(TIGER_DEBUG_BUILD)
+        option(OMEGA_CUDA_DEVICE_DEBUG "Compile CUDA kernels with -G (unoptimised device code, very slow)" OFF)
+        if (OMEGA_CUDA_DEVICE_DEBUG)
+            target_compile_options(engine PRIVATE
+                $<$<COMPILE_LANGUAGE:CUDA>:-G -O0>
+            )
+        endif()
     endif()
 
-    # Device code is optimised in every configuration: nvcc runs cicc/ptxas at -O3 unless
-    # -G is given, and -G kernels are far too slow for real-time debugging of the player.
-    # The host side of the .cu files still follows the configuration (-Od /RTC1 in Debug).
-    # Turn OMEGA_CUDA_DEVICE_DEBUG on only when stepping through kernels in Nsight.
-    option(OMEGA_CUDA_DEVICE_DEBUG "Compile CUDA kernels with -G (unoptimised device code, very slow)" OFF)
-    if (OMEGA_CUDA_DEVICE_DEBUG)
-        target_compile_options(engine PRIVATE
-            $<$<COMPILE_LANGUAGE:CUDA>:-G>
-        )
-    elseif (OMEGA_CUDA_LINEINFO)
+    option(OMEGA_CUDA_LINEINFO "Compile CUDA kernels with -lineinfo for Nsight Compute source correlation" OFF)
+    if (OMEGA_CUDA_LINEINFO)
         # Source line correlation for Nsight Compute. -G already carries full
         # debug line info (nvcc ignores -lineinfo with it), so only add it here.
         target_compile_options(engine PRIVATE
