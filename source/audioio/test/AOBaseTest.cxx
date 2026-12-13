@@ -11640,9 +11640,11 @@ TEST(AOBase, nextCodecIsNotSeamlessWhenNoNextCodec)
 TEST(AOBase, nextCodecIsNotSeamlessWhenDifferentFrequencies)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(48000));
 	
 	AOBaseNextCodecSeamless audio;
@@ -11657,9 +11659,11 @@ TEST(AOBase, nextCodecIsNotSeamlessWhenDifferentFrequencies)
 TEST(AOBase, nextCodecIsNotSeamlessWhenDifferentChannels)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, noChannels()).WillRepeatedly(Return(4));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(44100));
 	
@@ -11676,10 +11680,12 @@ TEST(AOBase, nextCodecIsNotSeamlessWhenDifferentChannels)
 TEST(AOBase, nextCodecIsSeamlessGivenBothCodecsUseFloat)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecC, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, noChannels()).WillRepeatedly(Return(2));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecN, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat));
@@ -11697,10 +11703,12 @@ TEST(AOBase, nextCodecIsSeamlessGivenBothCodecsUseFloat)
 TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentFloatAndNextInteger16)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecC, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, noChannels()).WillRepeatedly(Return(2));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecN, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt16));
@@ -11718,10 +11726,12 @@ TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentFloatAndNextInteger16)
 TEST(AOBase, nextCodecIsSeamlessGivenBothCodecsUseInteger16)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecC, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt16));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, noChannels()).WillRepeatedly(Return(2));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecN, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt16));
@@ -11739,10 +11749,12 @@ TEST(AOBase, nextCodecIsSeamlessGivenBothCodecsUseInteger16)
 TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentInteger16AndNextFloat)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecC, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt16));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, noChannels()).WillRepeatedly(Return(2));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecN, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat));
@@ -11760,10 +11772,12 @@ TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentInteger16AndNextFloat)
 TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentInteger16AndNextInteger24)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecC, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt16));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, noChannels()).WillRepeatedly(Return(2));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecN, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt24));
@@ -11781,10 +11795,12 @@ TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentInteger16AndNextInteger24)
 TEST(AOBase, nextCodecIsSeamlessGivenBothCodecsUseInteger24)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecC, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt24));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, noChannels()).WillRepeatedly(Return(2));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecN, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt24));
@@ -11802,10 +11818,12 @@ TEST(AOBase, nextCodecIsSeamlessGivenBothCodecsUseInteger24)
 TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentInteger24AndNextFloat)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecC, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt24));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, noChannels()).WillRepeatedly(Return(2));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecN, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat));
@@ -11823,10 +11841,12 @@ TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentInteger24AndNextFloat)
 TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentInteger24AndNextInteger16)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecC, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt24));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, noChannels()).WillRepeatedly(Return(2));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecN, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt16));
@@ -11844,10 +11864,12 @@ TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentInteger24AndNextInteger16)
 TEST(AOBase, nextCodecIsSeamlessGivenBothCodecsUseInteger32)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecC, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt32));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, noChannels()).WillRepeatedly(Return(2));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecN, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt32));
@@ -11865,10 +11887,12 @@ TEST(AOBase, nextCodecIsSeamlessGivenBothCodecsUseInteger32)
 TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentInteger32AndNextFloat)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecC, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt32));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, noChannels()).WillRepeatedly(Return(2));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecN, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat));
@@ -11886,10 +11910,12 @@ TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentInteger32AndNextFloat)
 TEST(AOBase, nextCodecIsNotSeamlessGivenCurrentInteger32AndNextInteger24)
 {
 	CodecMock codecC;
+	EXPECT_CALL(codecC, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecC, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecC, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt32));
 
 	CodecMock codecN;
+	EXPECT_CALL(codecN, type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codecN, noChannels()).WillRepeatedly(Return(2));
 	EXPECT_CALL(codecN, frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codecN, dataTypesSupported()).WillRepeatedly(Return(engine::e_SampleFloat | engine::e_SampleInt24));
