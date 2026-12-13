@@ -801,6 +801,8 @@ TEST(AOBase,startNextCodecLocalSuccessWithSeek)
 	EXPECT_CALL(codec,seek(nextCodecSeekTime)).Times(1);
 	
 	EXPECT_CALL(audio,getCodec()).WillRepeatedly(Return(&currentCodec));
+	EXPECT_CALL(currentCodec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
+	EXPECT_CALL(codec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codec,frequency()).WillRepeatedly(Return(44100));
     EXPECT_CALL(currentCodec,frequency()).WillRepeatedly(Return(44100));
     EXPECT_CALL(codec,noChannels()).WillRepeatedly(Return(2));
@@ -840,6 +842,8 @@ TEST(AOBase,startNextCodecLocalWithNextCodecNotSetToSameFrequency)
 	EXPECT_CALL(codec,isSeek()).Times(1).WillOnce(Return(false));
 	EXPECT_CALL(codec,frequency()).WillRepeatedly(Return(44100));	
 	EXPECT_CALL(audio,getCodec()).WillRepeatedly(Return(&currentCodec));
+	EXPECT_CALL(currentCodec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
+	EXPECT_CALL(codec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(currentCodec,frequency()).WillRepeatedly(Return(68000));
 #if defined(OMEGA_PLAYBACK_DEBUG_MESSAGES)
 	EXPECT_CALL(audio,getNoInChannels()).WillRepeatedly(Return(2));
@@ -877,6 +881,8 @@ TEST(AOBase,startNextCodecLocalWithNextCodecHavingDifferentNumberOfChannels)
 	EXPECT_CALL(codec,isSeek()).Times(1).WillOnce(Return(false));
 	EXPECT_CALL(codec,frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(audio,getCodec()).WillRepeatedly(Return(&currentCodec));
+	EXPECT_CALL(currentCodec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
+	EXPECT_CALL(codec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(currentCodec,frequency()).WillRepeatedly(Return(44100));
 	EXPECT_CALL(codec,noChannels()).WillRepeatedly(Return(2));
 	EXPECT_CALL(audio,getNoInChannels()).WillRepeatedly(Return(4));
@@ -909,6 +915,8 @@ TEST(AOBase,startNextCodecSuccessWithFadeAndStatePlay)
 	EXPECT_CALL(codec,isSeek()).Times(1).WillOnce(Return(false));
 
 	EXPECT_CALL(audio,getCodec()).WillRepeatedly(Return(&currentCodec));
+	EXPECT_CALL(currentCodec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
+	EXPECT_CALL(codec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codec,frequency()).WillRepeatedly(Return(44100));
     EXPECT_CALL(currentCodec,frequency()).WillRepeatedly(Return(44100));
     EXPECT_CALL(codec,noChannels()).WillRepeatedly(Return(2));
@@ -941,6 +949,7 @@ TEST(AOBase,startNextCodecSuccessWithFadeAndStateNotPlay)
 	EXPECT_CALL(audio,createNewCodecFromUrl(fileName)).Times(1).WillOnce(Return(&codec));
 	EXPECT_CALL(audio,setNextCodec(&codec)).Times(1);
 	EXPECT_CALL(audio,getNoChannelsMapped()).Times(1).WillOnce(Return(2));
+	EXPECT_CALL(codec,setNoOutputChannels(2)).Times(1);
 	EXPECT_CALL(audio,setNextCodecSeekTime(startTime)).Times(1);
 	EXPECT_CALL(audio,setNextCodecTimeLengthComplete(trackLen)).Times(1);
 	EXPECT_CALL(codec,isRemote()).Times(1).WillOnce(Return(false));
@@ -948,6 +957,8 @@ TEST(AOBase,startNextCodecSuccessWithFadeAndStateNotPlay)
 	EXPECT_CALL(codec,isSeek()).Times(1).WillOnce(Return(false));
 	
 	EXPECT_CALL(audio,getCodec()).WillRepeatedly(Return(&currentCodec));
+	EXPECT_CALL(currentCodec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
+	EXPECT_CALL(codec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codec,frequency()).WillRepeatedly(Return(44100));
     EXPECT_CALL(currentCodec,frequency()).WillRepeatedly(Return(44100));
     EXPECT_CALL(codec,noChannels()).WillRepeatedly(Return(2));
@@ -987,6 +998,8 @@ TEST(AOBase,startNextCodecSuccessWithCurrentCodecFinishedAndLengthOfNextCodecUnd
 	EXPECT_CALL(codec,isSeek()).Times(1).WillOnce(Return(false));
 	
 	EXPECT_CALL(audio,getCodec()).WillRepeatedly(Return(&currentCodec));
+	EXPECT_CALL(currentCodec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
+	EXPECT_CALL(codec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codec,frequency()).WillRepeatedly(Return(44100));
     EXPECT_CALL(currentCodec,frequency()).WillRepeatedly(Return(44100));
     EXPECT_CALL(codec,noChannels()).WillRepeatedly(Return(2));
@@ -1034,6 +1047,8 @@ TEST(AOBase,startNextCodecSuccessWithCurrentCodecFinishedAndLengthOfNextCodecDef
 	EXPECT_CALL(codec,isSeek()).Times(1).WillOnce(Return(false));
 	
 	EXPECT_CALL(audio,getCodec()).WillRepeatedly(Return(&currentCodec));
+	EXPECT_CALL(currentCodec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
+	EXPECT_CALL(codec,type()).Times(1).WillOnce(Return(engine::Codec::e_codecFlac));
 	EXPECT_CALL(codec,frequency()).WillRepeatedly(Return(44100));
     EXPECT_CALL(currentCodec,frequency()).WillRepeatedly(Return(44100));
     EXPECT_CALL(codec,noChannels()).WillRepeatedly(Return(2));
