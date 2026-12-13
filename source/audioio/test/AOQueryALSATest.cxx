@@ -1092,6 +1092,7 @@ TEST(AOQueryALSADeviceALSA,queryDevice)
 	EXPECT_CALL(apiMock,snd_pcm_close(Eq(handle))).Times(1).WillOnce(Return(0));
 	
 	AOQueryALSADeviceALSAQueryDeviceTest device;
+	device.id() = "hw:3,0";
 	
     ASSERT_TRUE(device.queryDevice());
 	
