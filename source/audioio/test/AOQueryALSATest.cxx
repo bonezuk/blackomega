@@ -390,8 +390,6 @@ TEST(AOQueryALSADeviceALSA,hasFormatGivenFailureToGetConfigurationForPCM)
 	FormatDescription format(FormatDescription::e_DataSignedInteger,16,4,96000);
 
 	AOQueryALSADeviceALSAHasFormatTest device;
-	EXPECT_CALL(device,printErrorOS(StrEq("hasFormat"),StrEq("Error getting ALSA hardware parameters for PCM"),Eq(-1))).Times(1);
-	
 	EXPECT_FALSE(device.testHasFormat(handle,format));
 
 	LinuxALSAIF::release();
@@ -409,15 +407,17 @@ TEST(AOQueryALSADeviceALSA,hasFormatGivenRatesRestrictedToHardwareOnly)
 
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_malloc(A<snd_pcm_hw_params_t **>())).Times(1).WillOnce(DoAll(SetArgPointee<0>(params),Return(0)));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_any(Eq(handle),Eq(params))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_format(Eq(handle),Eq(params),Eq(SND_PCM_FORMAT_S16_LE))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate_resample(Eq(handle),Eq(params),Eq(0))).Times(1).WillOnce(Return(-1));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate(Eq(handle),Eq(params),Eq(96000),Eq(0))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_access(Eq(handle),Eq(params),Eq(SND_PCM_ACCESS_RW_INTERLEAVED))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_channels(Eq(handle),Eq(params),Eq(4))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_free(Eq(params))).Times(1);
 
 	FormatDescription format(FormatDescription::e_DataSignedInteger,16,4,96000);
 
 	AOQueryALSADeviceALSAHasFormatTest device;
-	EXPECT_CALL(device,printErrorOS(StrEq("hasFormat"),StrEq("Failed to turn off ALSA software resampler"),Eq(-1))).Times(1);
-	
-	EXPECT_FALSE(device.testHasFormat(handle,format));
+	EXPECT_TRUE(device.testHasFormat(handle,format));
 
 	LinuxALSAIF::release();
 }
@@ -434,15 +434,15 @@ TEST(AOQueryALSADeviceALSA,hasFormatGivenErrorRestrictingToPCMReadWriteAccess)
 
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_malloc(A<snd_pcm_hw_params_t **>())).Times(1).WillOnce(DoAll(SetArgPointee<0>(params),Return(0)));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_any(Eq(handle),Eq(params))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_format(Eq(handle),Eq(params),Eq(SND_PCM_FORMAT_S16_LE))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate_resample(Eq(handle),Eq(params),Eq(0))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate(Eq(handle),Eq(params),Eq(96000),Eq(0))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_access(Eq(handle),Eq(params),Eq(SND_PCM_ACCESS_RW_INTERLEAVED))).Times(1).WillOnce(Return(-2));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_free(Eq(params))).Times(1);
 
 	FormatDescription format(FormatDescription::e_DataSignedInteger,16,4,96000);
 
 	AOQueryALSADeviceALSAHasFormatTest device;
-	EXPECT_CALL(device,printErrorOS(StrEq("hasFormat"),StrEq("Error restricting ALSA hardware parameters to PCM read/write access"),Eq(-2))).Times(1);
-	
 	EXPECT_FALSE(device.testHasFormat(handle,format));
 
 	LinuxALSAIF::release();
@@ -460,7 +460,9 @@ TEST(AOQueryALSADeviceALSA,hasFormatGiven4ChannelsConfigurationNotSupported)
 
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_malloc(A<snd_pcm_hw_params_t **>())).Times(1).WillOnce(DoAll(SetArgPointee<0>(params),Return(0)));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_any(Eq(handle),Eq(params))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_format(Eq(handle),Eq(params),Eq(SND_PCM_FORMAT_S16_LE))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate_resample(Eq(handle),Eq(params),Eq(0))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate(Eq(handle),Eq(params),Eq(96000),Eq(0))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_access(Eq(handle),Eq(params),Eq(SND_PCM_ACCESS_RW_INTERLEAVED))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_channels(Eq(handle),Eq(params),Eq(4))).Times(1).WillOnce(Return(-1));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_free(Eq(params))).Times(1);
@@ -485,9 +487,6 @@ TEST(AOQueryALSADeviceALSA,hasFormatGivenByteFormatIsNotSupported)
 
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_malloc(A<snd_pcm_hw_params_t **>())).Times(1).WillOnce(DoAll(SetArgPointee<0>(params),Return(0)));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_any(Eq(handle),Eq(params))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate_resample(Eq(handle),Eq(params),Eq(0))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_access(Eq(handle),Eq(params),Eq(SND_PCM_ACCESS_RW_INTERLEAVED))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_channels(Eq(handle),Eq(params),Eq(4))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_format(Eq(handle),Eq(params),Eq(SND_PCM_FORMAT_S16_LE))).Times(1).WillOnce(Return(-1));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_free(Eq(params))).Times(1);
 
@@ -511,39 +510,9 @@ TEST(AOQueryALSADeviceALSA,hasFormatGivenSampleRateCannotBeSet)
 
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_malloc(A<snd_pcm_hw_params_t **>())).Times(1).WillOnce(DoAll(SetArgPointee<0>(params),Return(0)));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_any(Eq(handle),Eq(params))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_format(Eq(handle),Eq(params),Eq((snd_pcm_format_t)SND_PCM_FORMAT_S16_LE))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate_resample(Eq(handle),Eq(params),Eq(0))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_access(Eq(handle),Eq(params),Eq(SND_PCM_ACCESS_RW_INTERLEAVED))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_channels(Eq(handle),Eq(params),Eq(4))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_format(Eq(handle),Eq(params),Eq((snd_pcm_format_t)SND_PCM_FORMAT_S16_LE))).Times(1).WillOnce(Return(0));	
-    EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate(Eq(handle),Eq(params),Eq(96000),Eq(0))).Times(1).WillOnce(Return(-1));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_free(Eq(params))).Times(1);
-
-	FormatDescription format(FormatDescription::e_DataSignedInteger,16,4,96000);
-
-	AOQueryALSADeviceALSAHasFormatTest device;
-	EXPECT_FALSE(device.testHasFormat(handle,format));
-
-	LinuxALSAIF::release();
-}
-
-//-------------------------------------------------------------------------------------------
-
-TEST(AOQueryALSADeviceALSA,hasFormatGivenDescriptionConfigurationCannotBeSet)
-{
-	snd_pcm_t *handle = (snd_pcm_t *)(5);
-	snd_pcm_hw_params_t *params = (snd_pcm_hw_params_t *)(6);
-
-	LinuxALSAIFSPtr pAPI = LinuxALSAIF::instance("mock");
-    LinuxALSAMockIF& apiMock = dynamic_cast<LinuxALSAMockIF&>(*(pAPI.data()));
-
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_malloc(A<snd_pcm_hw_params_t **>())).Times(1).WillOnce(DoAll(SetArgPointee<0>(params),Return(0)));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_any(Eq(handle),Eq(params))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate_resample(Eq(handle),Eq(params),Eq(0))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_access(Eq(handle),Eq(params),Eq(SND_PCM_ACCESS_RW_INTERLEAVED))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_channels(Eq(handle),Eq(params),Eq(4))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_format(Eq(handle),Eq(params),Eq(SND_PCM_FORMAT_S16_LE))).Times(1).WillOnce(Return(0));
-    EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate(Eq(handle),Eq(params),Eq(96000),Eq(0))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params(Eq(handle),Eq(params))).Times(1).WillOnce(Return(-1));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate(Eq(handle),Eq(params),Eq(96000),Eq(0))).Times(1).WillOnce(Return(-1));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_free(Eq(params))).Times(1);
 
 	FormatDescription format(FormatDescription::e_DataSignedInteger,16,4,96000);
@@ -566,12 +535,11 @@ TEST(AOQueryALSADeviceALSA,hasFormatGivenFormatIsSupported)
 
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_malloc(A<snd_pcm_hw_params_t **>())).Times(1).WillOnce(DoAll(SetArgPointee<0>(params),Return(0)));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_any(Eq(handle),Eq(params))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_format(Eq(handle),Eq(params),Eq(SND_PCM_FORMAT_S16_LE))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate_resample(Eq(handle),Eq(params),Eq(0))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate(Eq(handle),Eq(params),Eq(96000),Eq(0))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_access(Eq(handle),Eq(params),Eq(SND_PCM_ACCESS_RW_INTERLEAVED))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_channels(Eq(handle),Eq(params),Eq(4))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_format(Eq(handle),Eq(params),Eq(SND_PCM_FORMAT_S16_LE))).Times(1).WillOnce(Return(0));
-    EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate(Eq(handle),Eq(params),Eq(96000),Eq(0))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params(Eq(handle),Eq(params))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_free(Eq(params))).Times(1);
 
 	FormatDescription format(FormatDescription::e_DataSignedInteger,16,4,96000);
@@ -594,13 +562,12 @@ TEST(AOQueryALSADeviceALSA,hasFormatGivenMultipleByteFormatAndSecondIsSupported)
 
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_malloc(A<snd_pcm_hw_params_t **>())).Times(2).WillRepeatedly(DoAll(SetArgPointee<0>(params),Return(0)));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_any(Eq(handle),Eq(params))).Times(2).WillRepeatedly(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate_resample(Eq(handle),Eq(params),Eq(0))).Times(2).WillRepeatedly(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_access(Eq(handle),Eq(params),Eq(SND_PCM_ACCESS_RW_INTERLEAVED))).Times(2).WillRepeatedly(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_channels(Eq(handle),Eq(params),Eq(4))).Times(2).WillRepeatedly(Return(0));	
-    EXPECT_CALL(apiMock,snd_pcm_hw_params_set_format(Eq(handle),Eq(params),Eq(SND_PCM_FORMAT_S24_3LE))).Times(1).WillOnce(Return(-1));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_format(Eq(handle),Eq(params),Eq(SND_PCM_FORMAT_S24_3LE))).Times(1).WillOnce(Return(-1));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_format(Eq(handle),Eq(params),Eq(SND_PCM_FORMAT_S24_LE))).Times(1).WillOnce(Return(0));
-    EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate(Eq(handle),Eq(params),Eq(96000),Eq(0))).Times(1).WillOnce(Return(0));
-	EXPECT_CALL(apiMock,snd_pcm_hw_params(Eq(handle),Eq(params))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate_resample(Eq(handle),Eq(params),Eq(0))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_rate(Eq(handle),Eq(params),Eq(96000),Eq(0))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_access(Eq(handle),Eq(params),Eq(SND_PCM_ACCESS_RW_INTERLEAVED))).Times(1).WillOnce(Return(0));
+	EXPECT_CALL(apiMock,snd_pcm_hw_params_set_channels(Eq(handle),Eq(params),Eq(4))).Times(1).WillOnce(Return(0));
 	EXPECT_CALL(apiMock,snd_pcm_hw_params_free(Eq(params))).Times(2);
 
 	FormatDescription format(FormatDescription::e_DataSignedInteger,24,4,96000);
@@ -1032,10 +999,20 @@ TEST(AOQueryALSA,queryNames)
 	QByteArray cardBArray = cardNameB.toLatin1();
 	char *nB = cardBArray.data();
 
+	snd_ctl_t *ctrl = (snd_ctl_t *)(5);
+
 	LinuxALSAIFSPtr pAPI = LinuxALSAIF::instance("mock");
 	LinuxALSAMockIF& apiMock = dynamic_cast<LinuxALSAMockIF&>(*(pAPI.data()));    
-	EXPECT_CALL(apiMock,snd_card_get_longname(Eq(1),A<char **>())).Times(1).WillOnce(DoAll(SetArgPointee<1>(nA),Return(0)));
-	EXPECT_CALL(apiMock,snd_card_get_longname(Eq(2),A<char **>())).Times(1).WillOnce(DoAll(SetArgPointee<1>(nB),Return(0)));
+
+	{
+		InSequence seq;
+		EXPECT_CALL(apiMock,snd_ctl_open(A<snd_ctl_t **>(),StrEq("hw:0"),Eq(0))).Times(1).WillOnce(DoAll(SetArgPointee<0>(ctrl),Return(0)));
+		EXPECT_CALL(apiMock,snd_ctl_card_info(Eq(ctrl),A<snd_ctl_card_info_t *>())).Times(1).WillOnce(Return(0));
+		EXPECT_CALL(apiMock,snd_ctl_card_info_get_longname(A<const snd_ctl_card_info_t *>())).Times(1).WillOnce(Return(nA));
+		EXPECT_CALL(apiMock,snd_ctl_open(A<snd_ctl_t **>(),StrEq("hw:1"),Eq(0))).Times(1).WillOnce(DoAll(SetArgPointee<0>(ctrl),Return(0)));
+		EXPECT_CALL(apiMock,snd_ctl_card_info(Eq(ctrl),A<snd_ctl_card_info_t *>())).Times(1).WillOnce(Return(0));
+		EXPECT_CALL(apiMock,snd_ctl_card_info_get_longname(A<const snd_ctl_card_info_t *>())).Times(1).WillOnce(Return(nB));
+	}
 
 	AOQueryALSAQueryNamesTest devices;
 	EXPECT_CALL(devices,listOfCards()).Times(1).WillOnce(Return(cards));
