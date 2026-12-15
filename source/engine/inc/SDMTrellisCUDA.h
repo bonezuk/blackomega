@@ -121,7 +121,7 @@ ENGINE_EXPORT bool sdmCUDATrellisRun(SDMTrellisDataCUDA *pTrellis, const float *
 /* Blocks per channel for one full wave of the trellis kernel on this GPU (max resident
    blocks per SM x SM count / noChannels); -1 if no CUDA device. Use a multiple of this. */
 ENGINE_EXPORT int sdmTrellisCUDAQueryBlockDimensions(int noChannels, bool is32Lane);
-ENGINE_EXPORT int sdmTrellisCUDAQueryBlockDimensions_V2(int noChannels);
+ENGINE_EXPORT int sdmTrellisCUDAQueryBlockDimensions_V2(int noChannels, bool is32Lane);
 
 ENGINE_EXPORT int sdmTrellisCUDACalcBlockSize(SDMTrellisBlockDataCUDA *pBTrellis, int noSamples);
 ENGINE_EXPORT int sdmTrellisCUDABlockOutputSize(SDMTrellisBlockDataCUDA *pBTrellis, int idx);
@@ -145,7 +145,7 @@ ENGINE_EXPORT bool sdmTrellisCUDAPackByBlock(const SDMTrellisBlockDataCUDA *pBlo
     std::vector<uint8_t *>& outBlocks, const int blkSize, uint8_t *cpuOutput);
 
 ENGINE_EXPORT bool runSDMTrellis(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks, bool is32Lane);
-ENGINE_EXPORT bool runSDMTrellis_V2(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks);
+ENGINE_EXPORT bool runSDMTrellis_V2(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks, bool is32Lane);
 
 //-------------------------------------------------------------------------------------------
 // Unit test API

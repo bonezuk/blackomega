@@ -384,7 +384,34 @@ __device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_32Lane(const flo
 
 //-------------------------------------------------------------------------------------------
 /* Two warps, each owning 16 candidate rows: the same per-warp step as the 32-lane version
-   on its own half of cState / dMatrix. */
+   on its own half of cState / dMatrix. The NoSync form returns the thread's own cost (also
+   written to nCost[]) and leaves the first state of each candidate, dMatrix[row * 8] +/- 1,
+   and the block barrier that publishes nCost / dMatrix to the caller. */
+//-------------------------------------------------------------------------------------------
+
+__device__ __forceinline__ float kSDMTrellisCalcStateAndCostNoSyncFP32_64Lane(const float* __restrict__ cState,
+                 const uint32_t* __restrict__ bHiG, const uint32_t* __restrict__ bLoG,
+                 const int* __restrict__ idxA, const int* __restrict__ idxC,
+                 float* __restrict__ dMatrix,
+                 const float* __restrict__  cCost, float* __restrict__ nCost,
+                 const float aC0, const float aC1, float xSample)
+{
+    const int lane = threadIdx.x & 0x1f;
+    const bool isLower = (!(lane & 0x1));
+    const bool isNWarp = (threadIdx.x >> 5);
+
+    const float* __restrict__ pCMatState = (!isNWarp) ? cState : &cState[16 * 8];
+    float* __restrict__ pDMatrix = (!isNWarp) ? dMatrix : &dMatrix[16 * 8];
+
+    float v = kSDMTrellisCalcStateWarp(pCMatState, bHiG, bLoG, idxA, idxC, pDMatrix, aC0, aC1, xSample);
+
+    // Cost is the squared quantisation error (v - y)^2, matching SDMTrellisSIMD.cxx.
+    v += ((isLower) ? 1.0f : -1.0f);
+    const float cost = cCost[threadIdx.x >> 1] + (v * v);
+    nCost[threadIdx.x] = cost;
+    return cost;
+}
+
 //-------------------------------------------------------------------------------------------
 
 __device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_64Lane(const float* __restrict__ cState,
@@ -394,22 +421,8 @@ __device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_64Lane(const flo
                  const float* __restrict__  cCost, float* __restrict__ nCost,
                  const float aC0, const float aC1, float xSample)
 {
-    const int lane = threadIdx.x & 0x1f;
-    const bool isLower = (!(lane & 0x1));
-    const bool isNWarp = (threadIdx.x >> 5);
-    const int row = lane >> 1;
-
-    const float* __restrict__ pCMatState = (!isNWarp) ? cState : &cState[16 * 8];
-    float* __restrict__ pDMatrix = (!isNWarp) ? dMatrix : &dMatrix[16 * 8];
-
-    float v = kSDMTrellisCalcStateWarp(pCMatState, bHiG, bLoG, idxA, idxC, pDMatrix, aC0, aC1, xSample);
-
-    nStateA[threadIdx.x] = pDMatrix[row << 3] + ((isLower) ? 1.0f : -1.0f);
-
-    // Cost is the squared quantisation error (v - y)^2, matching SDMTrellisSIMD.cxx.
-    v += ((isLower) ? 1.0f : -1.0f);
-    nCost[threadIdx.x] = cCost[threadIdx.x >> 1] + (v * v);
-
+    kSDMTrellisCalcStateAndCostNoSyncFP32_64Lane(cState, bHiG, bLoG, idxA, idxC, dMatrix, cCost, nCost, aC0, aC1, xSample);
+    nStateA[threadIdx.x] = dMatrix[(threadIdx.x >> 1) << 3] + ((threadIdx.x & 0x1) ? -1.0f : 1.0f);
     __syncthreads();
 }
 
@@ -441,6 +454,18 @@ __device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_32Lane(const flo
     const float *__restrict__  cCost, float *__restrict__ nCost,
     const float aC0, const float aC1, float xSample)
 {}
+
+//-------------------------------------------------------------------------------------------
+
+__device__ __forceinline__ float kSDMTrellisCalcStateAndCostNoSyncFP32_64Lane(const float *__restrict__ cState,
+    const uint32_t *__restrict__ bHiG, const uint32_t *__restrict__ bLoG,
+    const int *__restrict__ idxA, const int *__restrict__ idxC,
+    float *__restrict__ dMatrix,
+    const float *__restrict__  cCost, float *__restrict__ nCost,
+    const float aC0, const float aC1, float xSample)
+{
+    return 0.0f;
+}
 
 //-------------------------------------------------------------------------------------------
 
@@ -975,32 +1000,185 @@ __device__ __forceinline__ unsigned long long kSDMTrellisBitonicSort64(unsigned 
 }
 
 //-------------------------------------------------------------------------------------------
-/* V3 Viberti step for a 64-thread block (two warps): the 32-lane V3 step with the sort,
-   the duplicate check and the compaction each widened across the warp boundary.
+/* V3 Viberti step for a 64-thread block (two warps).
 
-   Each thread builds one 64-bit sort key for candidate i:
-       hi = ordered-integer form of nCost[i]  (0xffffffff for threads >= N)
-       lo = (i << 26) | (outputBit << 25) | nextState
-   The index now needs 6 bits, which leaves 25 bits for the state; c_maxSDMTrellisCUDAOrder
-   is 14, so that is ample. After kSDMTrellisBitonicSort64 thread r holds rank r, with ranks
-   0..31 in warp 0 and 32..63 in warp 1.
+   The 32-lane V3 step sorts first and then prunes and picks the output bit from the ranking,
+   which works because the whole ranking sits in one warp. Across two warps each of those
+   lookups needs its own trip through shared memory and its own block barrier, and a 64-key
+   bitonic sort is 21 rounds of shuffle latency, 20 of them on one warp's critical path. So
+   here the order is turned round: pruning and the output bit are settled first, and each
+   surviving candidate then finds its own rank by counting.
 
-   The three places where the 32-lane step relies on the whole ranking being in one warp:
-     - duplicate pruning: __match_any_sync only sees its own warp, and every rank in warp 0
-       is cheaper than every rank in warp 1, so warp 0's 32 sorted states are published in
-       shared memory and each warp 1 thread also tests its state against all of them. All
-       32 lanes read the same slot on each iteration, so those are broadcast loads.
-     - the winning output bit lives in thread 0; it is published alongside the states.
-     - compaction: warp 1's ballot prefix is offset by warp 0's survivor count, so both
-       keep masks go through shared memory.
-   Block barriers per step: one in the sort, one for states + winning bit, one for the keep
-   masks, one before the caller reads indices[]. (The last one could drop to a __syncwarp()
-   if only warp 0 ever consumes indices[], which is the case in the run loop where
-   noCandidates <= 32, but the test kernels read all 64 entries.)
-   The shared buffers are safe to reuse on the next call because the caller's end-of-step
-   __syncthreads() separates this call's last reads from the next call's first writes.
-   outputBit receives the winning bit in every thread. The result is capped at 32 survivors,
-   matching kSDMTrellisFindNoCandidates for a 64-thread block. */
+   Before the first barrier, in registers:
+     - parent pairing (warp 0 only): two candidates share a next state exactly when their
+       parents' states agree once shifted and masked and they add the same new bit, so one
+       __match_any_sync over the 32 parents gives each parent the mask of the parents it
+       collides with (sPeers).
+     - each warp's cheapest candidate and that candidate's output bit, by a 32-bit min
+       reduction over the ordered-integer costs.
+   The barrier that publishes those also publishes the caller's nCost / dMatrix, so the cost
+   calculation needs no barrier of its own.
+
+   After it every thread knows:
+     - the winning output bit and the minimum cost: the cheaper of the two warp minima,
+       warp 0 on a tie because it holds the lower candidate indices;
+     - whether its candidate is a duplicate: a colliding parent's candidate with the same
+       new bit is cheaper (lower index on an exact tie). Parents normally collide in pairs,
+       so that is one cost load; the loop only runs on for wider collisions.
+   A candidate survives if it is in range, not a duplicate and carries the winning bit.
+
+   Each thread then publishes its key (the ordered-integer cost if it survives, 0xffffffff
+   if not) and, after the second barrier, counts the keys below its own: 16 four-word loads
+   that every lane of a warp makes at the same address, so there are no bank conflicts and
+   no dependency chain between them. Equal costs rank in candidate order. The count is the
+   survivor's rank, so the survivors come out as ranks 0..n-1 in cost order with nothing to
+   compact, and both warps do the same amount of work.
+
+   Three block barriers per step: the two here and the caller's at the end of the step,
+   which also separates this call's last reads of the shared buffers from the next call's
+   writes.
+
+   On return every thread holds the path of its own candidate and relCost, its cost less the
+   minimum cost; rank is its place among the survivors, or 0xffffffff if it did not survive.
+   outputBit receives the winning bit in the threads that pass storeBit (the others' value
+   is left alone, so a caller can collect one bit per step in a chosen thread). noSurvivors
+   is the full survivor count; the result is that capped at 32, matching
+   kSDMTrellisFindNoCandidates for a 64-thread block.
+   The kernel is limited by registers per thread, so as little as possible is held across
+   the rank count: the winning bit and the minimum cost are consumed straight after the
+   first barrier, and the survivor counts are read after the count rather than before. */
+//-------------------------------------------------------------------------------------------
+
+__device__ __forceinline__ int kSDMTrellisVibertiStepCore_V3_64Lane(int N, const uint32_t* __restrict__ cPath,
+                                       const float* __restrict__ nCost, const float cost, uint32_t trellisMask,
+                                       bool storeBit, uint32_t& outputBit, float& relCost,
+                                       uint32_t& path, uint32_t& rank, int& noSurvivors)
+{
+    const int i = threadIdx.x;
+    const int lane = i & 0x1f;
+    const bool warp1 = (i >= 32);
+
+    __shared__ __align__(16) uint32_t keys[64];
+    __shared__ __align__(16) uint32_t sPeers[32];
+    // [0] warp 0 minimum cost, [1] its output bit, [2] / [3] the same for warp 1,
+    // [4] / [5] survivor count of warp 0 / warp 1.
+    __shared__ __align__(16) uint32_t sExchange[8];
+
+    // step path to next from current
+    const uint32_t parent = cPath[i >> 1];
+    const uint32_t bit = parent >> 31;
+    path = (parent << 1) | (i & 0x1);
+
+    const uint32_t hi = (i < N) ? kOrderedIntegerFloat(cost) : 0xffffffffu;
+
+    // Pair up the parents whose candidates land on the same next state. Lanes past the last
+    // parent get a key no state can equal (a state fits in the trellis mask), unique per lane.
+    if(!warp1)
+    {
+        const uint32_t pKey = (lane < (N >> 1)) ? ((cPath[lane] << 1) & trellisMask) : (0x80000000u | static_cast<uint32_t>(lane));
+        sPeers[lane] = __match_any_sync(0xffffffff, pKey) & ~(1u << lane);
+    }
+
+    // This warp's cheapest candidate, lowest index first, and its output bit.
+    uint32_t warpMin = hi;
+    #pragma unroll
+    for(int j = 16; j > 0; j >>= 1)
+    {
+        warpMin = min(warpMin, __shfl_xor_sync(0xffffffff, warpMin, j));
+    }
+    const uint32_t atMin = __ballot_sync(0xffffffff, hi == warpMin);
+    const uint32_t bits = __ballot_sync(0xffffffff, bit != 0);
+    if(lane == 0)
+    {
+        const int w = warp1 ? 2 : 0;
+        sExchange[w] = warpMin;
+        sExchange[w + 1] = (bits >> (__ffs(atMin) - 1)) & 0x1;
+    }
+    __syncthreads();                                                   // barrier 1
+
+    const uint32_t min0 = sExchange[0];
+    const uint32_t min1 = sExchange[2];
+    const bool fromWarp1 = (min1 < min0);
+    const uint32_t winBit = fromWarp1 ? sExchange[3] : sExchange[1];
+    if(storeBit)
+    {
+        outputBit = winBit;
+    }
+    relCost = cost - kOrderedFloatFromInteger(fromWarp1 ? min1 : min0);
+
+    // Prune: a colliding parent's candidate with the same new bit is cheaper. The first
+    // comparison always runs, against the thread's own candidate when there is no collision
+    // (never a duplicate of itself), so the usual case is branch free.
+    uint32_t peers = sPeers[i >> 1];
+    bool dup;
+    {
+        const int q = (peers != 0) ? (__ffs(peers) - 1) : (i >> 1);
+        const int j = (q << 1) | (i & 0x1);
+        const uint32_t hj = kOrderedIntegerFloat(nCost[j]);
+        dup = (hj < hi) || (hj == hi && j < i);
+        peers &= peers - 1;
+    }
+    while(peers != 0)
+    {
+        const int j = ((__ffs(peers) - 1) << 1) | (i & 0x1);
+        const uint32_t hj = kOrderedIntegerFloat(nCost[j]);
+        dup = dup || (hj < hi) || (hj == hi && j < i);
+        peers &= peers - 1;
+    }
+
+    const bool valid = (hi != 0xffffffffu) && !dup && (bit == winBit);
+    const uint32_t validMask = __ballot_sync(0xffffffff, valid);
+    if(lane == 0)
+    {
+        sExchange[warp1 ? 5 : 4] = __popc(validMask);
+    }
+    const uint32_t ki = valid ? hi : 0xffffffffu;
+    keys[i] = ki;
+    __syncthreads();                                                   // barrier 2
+
+    // Rank = the number of keys that order before this one: a lower cost, or the same cost
+    // at a lower candidate index. "Same cost counts" is a strict compare against ki + 1 (a
+    // survivor's key is below 0xffffffff, so that cannot wrap). For the other warp the tie
+    // rule is the same for all 32 of its keys; only this warp's keys need it per lane.
+    // (One __match_any_sync for the in-warp ties was measured: fewer instructions, 7% faster
+    // with every SM full, but 10% slower at the converter's block counts, so not used.)
+    const uint4 *k4 = reinterpret_cast<const uint4 *>(keys);
+    const uint32_t kTie = ki + 1u;
+    const uint32_t kOther = warp1 ? kTie : ki;
+    const int otherBase = warp1 ? 0 : 8;
+    const int ownBase = warp1 ? 8 : 0;
+    uint32_t r = 0;
+    #pragma unroll
+    for(int q = 0; q < 8; q++)
+    {
+        const uint4 k = k4[otherBase + q];
+        r += (k.x < kOther);
+        r += (k.y < kOther);
+        r += (k.z < kOther);
+        r += (k.w < kOther);
+    }
+    #pragma unroll
+    for(int q = 0; q < 8; q++)
+    {
+        const uint4 k = k4[ownBase + q];
+        const int j = q << 2;
+        r += (k.x < ((j + 0 < lane) ? kTie : ki));
+        r += (k.y < ((j + 1 < lane) ? kTie : ki));
+        r += (k.z < ((j + 2 < lane) ? kTie : ki));
+        r += (k.w < ((j + 3 < lane) ? kTie : ki));
+    }
+    rank = (ki != 0xffffffffu) ? r : 0xffffffffu;
+
+    noSurvivors = static_cast<int>(sExchange[4] + sExchange[5]);
+    return (noSurvivors > 32) ? 32 : noSurvivors;
+}
+
+//-------------------------------------------------------------------------------------------
+/* The step with its result written out: nPath[] receives every candidate's path and
+   indices[] the survivors' candidate indices in cost order, 0xffffffff past the last one,
+   both readable by every thread on return. nCost[] must hold each thread's own cost; no
+   barrier is needed between writing it and this call. This is the form the unit tests
+   drive; the run loop calls the core directly and keeps everything in registers. */
 //-------------------------------------------------------------------------------------------
 
 __device__ __forceinline__ int kSDMTrellisVibertiStep_V3_64Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath,
@@ -1008,86 +1186,22 @@ __device__ __forceinline__ int kSDMTrellisVibertiStep_V3_64Lane(uint32_t* __rest
                                        uint32_t trellisMask, uint32_t& outputBit)
 {
     const int i = threadIdx.x;
-    const int lane = i & 0x1f;
-    const bool warp1 = (i >= 32);
-    const uint32_t lanesBelow = (1u << lane) - 1u;
-
-    __shared__ __align__(16) unsigned long long sortBuf[64];
-    __shared__ __align__(16) uint32_t sStates[32];
-    __shared__ uint32_t sExchange[4];   // [0] winning bit, [1] keep mask warp 0, [2] keep mask warp 1
-
-    // step path to next from current
-    const uint32_t parent = cPath[i >> 1];
-    const uint32_t path = (parent << 1) | (i & 0x1);
+    float relCost;
+    uint32_t path, rank;
+    int noSurvivors;
+    const int n = kSDMTrellisVibertiStepCore_V3_64Lane(N, cPath, nCost, nCost[i], trellisMask,
+                                                       true, outputBit, relCost, path, rank, noSurvivors);
     nPath[i] = path;
-
-    const uint32_t hi = (i < N) ? kOrderedIntegerFloat(nCost[i]) : 0xffffffffu;
-    const uint32_t lo = (static_cast<uint32_t>(i) << 26) | ((parent >> 31) << 25) | (path & trellisMask);
-    unsigned long long key = (static_cast<unsigned long long>(hi) << 32) | lo;
-
-    key = kSDMTrellisBitonicSort64(key, sortBuf);                      // barrier 1
-
-    // From here on thread i holds the candidate of rank i.
-    const bool valid = (static_cast<uint32_t>(key >> 32) != 0xffffffffu);
-    const uint32_t sortedLo = static_cast<uint32_t>(key);
-    const uint32_t idx = sortedLo >> 26;
-    const uint32_t bit = (sortedLo >> 25) & 0x1;
-    const uint32_t state = sortedLo & 0x01ffffffu;
-
-    // Invalid ranks get a key no real state can equal (state fits in 25 bits), unique per thread.
-    const uint32_t stateKey = (valid) ? state : (0x80000000u | static_cast<uint32_t>(i));
-
-    // Publish what warp 1 cannot reach by shuffle: warp 0's sorted states and the winning bit.
-    if(!warp1)
+    if(rank != 0xffffffffu)
     {
-        sStates[lane] = stateKey;
+        indices[rank] = static_cast<uint32_t>(i);
     }
-    if(i == 0)
-    {
-        sExchange[0] = bit;
-    }
-    __syncthreads();                                                   // barrier 2
-
-    // Prune: a cheaper candidate with the same next state already exists ...
-    // ... in this warp at a lower rank,
-    const uint32_t peers = __match_any_sync(0xffffffff, stateKey);
-    bool dup = (peers & lanesBelow) != 0;
-    // ... or, for warp 1, anywhere in warp 0. Warp-uniform branch, broadcast loads.
-    if(warp1)
-    {
-        #pragma unroll
-        for(int r = 0; r < 32; r++)
-        {
-            dup |= (sStates[r] == stateKey);
-        }
-    }
-
-    const uint32_t winBit = sExchange[0];
-    outputBit = winBit;
-    const bool keep = valid && !dup && (bit == winBit);
-
-    // Compact the survivors carrying the winning bit into indices[], sorted by cost.
-    const uint32_t keepMask = __ballot_sync(0xffffffff, keep);
-    if(lane == 0)
-    {
-        sExchange[warp1 ? 2 : 1] = keepMask;
-    }
-    __syncthreads();                                                   // barrier 3
-
-    const int n0 = __popc(sExchange[1]);
-    const int n = n0 + __popc(sExchange[2]);
-    if(keep)
-    {
-        const int pos = (warp1 ? n0 : 0) + __popc(keepMask & lanesBelow);
-        indices[pos] = idx;
-    }
-    if(i >= n)
+    if(i >= noSurvivors)
     {
         indices[i] = 0xffffffff;
     }
-    __syncthreads();                                                   // barrier 4
-
-    return (n > 32) ? 32 : n;
+    __syncthreads();
+    return n;
 }
 
 //-------------------------------------------------------------------------------------------
@@ -1616,6 +1730,106 @@ __device__ void kSDMTrellisRunOnBlock_64Lane(SDMTrellisDataCUDA *pTrellis, const
 }
 
 //-------------------------------------------------------------------------------------------
+/* The 64-thread (two warp) form of kSDMTrellisRunOnBlock_V2_32Lane: the V3 Viberti step in
+   place of the min-index search, prune and rank sort, and the same 32-sample chunked input
+   and output. Both warps load the same 32 input samples, so each can broadcast the step's
+   sample to its own lanes by a shuffle; the output bit of step k is parked in thread k of
+   warp 0, which stores the chunk's 32 bytes.
+   The step core is called directly and everything a thread needs for the copy into the
+   next step stays in its registers: its candidate's cost, path, first state and rank. A
+   surviving thread writes its own row straight to its rank, so there is no index list, no
+   gather through one, and the copy is shared by both warps. The core's first barrier
+   doubles as the one after the cost calculation: three block barriers per sample step. */
+//-------------------------------------------------------------------------------------------
+
+__device__ void kSDMTrellisRunOnBlock_V2_64Lane(SDMTrellisDataCUDA *pTrellis, const float *in, uint8_t *out, int start, int to,
+                                    uint32_t* __restrict__ cPath, float* __restrict__ cState, float* __restrict__ cCost,
+                                    int& noCandidates)
+{
+    // 32 * 8
+    __shared__ __align__(16) float dMatrix[32 * 8];
+    // 64
+    __shared__ __align__(16) float nCost[64];
+
+    float *pAFilter = &(pTrellis->filterA[0][0]);
+    float *pGFilter = &(pTrellis->filterG[0][0]);
+
+    int idxA[4], idxB[2], idxC[4];
+    kSDMTrellisMMALayout_16x8x8(idxA, idxB, idxC);
+
+    uint32_t bHiG[2], bLoG[2];
+    kSDMTrellisLoadBFragments(pGFilter, idxB, bHiG, bLoG);
+
+    float aC0, aC1;
+    kSDMTrellisFilterAColumn0(pAFilter, idxC, aC0, aC1);
+
+    uint32_t trellisMask = (1 << pTrellis->order) - 1;
+    __syncthreads();
+
+    int noOutSamples = 0;
+    const float gain = pTrellis->gain;
+
+    const int i = threadIdx.x;
+    const int lane = i & 0x1f;
+    // This thread's candidate row in dMatrix (candidates 2r and 2r + 1 share row r).
+    const int mIdx = (i >> 1) << 3;
+
+    for(int base = start; base < to; base += 32)
+    {
+        const int count = min(32, to - base);
+        const float inChunk = (lane < count) ? in[base + lane] * gain : 0.0f;
+        uint32_t outBit = 0;
+
+        for(int k = 0; k < count; k++)
+        {
+            const float sample = __shfl_sync(0xffffffff, inChunk, k);
+
+            // No barrier here: the Viberti step's first one publishes nCost / dMatrix.
+            const float cost = kSDMTrellisCalcStateAndCostNoSyncFP32_64Lane(cState,
+                bHiG, bLoG,
+                idxA, idxC,
+                dMatrix,
+                cCost, nCost,
+                aC0, aC1, sample);
+
+            // Each candidate from the current step produces 2 potential candidates
+            noCandidates <<= 1;
+
+            // Perform Viberti and get new candidates. Thread k of warp 0 keeps step k's output bit.
+            uint32_t path, rank;
+            float relCost;
+            int noSurvivors;
+            noCandidates = kSDMTrellisVibertiStepCore_V3_64Lane(noCandidates, cPath, nCost, cost, trellisMask,
+                                                                (i == k), outBit, relCost, path, rank, noSurvivors);
+
+            // Copy state and cost of next into current for next step: each of the (at most 32)
+            // kept survivors writes its own candidate to the slot of its rank. A thread that
+            // did not survive has rank 0xffffffff and fails the unsigned compare. The first
+            // state is the row's first element with this candidate's +/- 1 added.
+            if(rank < static_cast<uint32_t>(noCandidates))
+            {
+                const int dIdx = rank << 3;
+                cCost[rank] = relCost;
+                cPath[rank] = path;
+                cState[dIdx] = dMatrix[mIdx] + ((i & 0x1) ? -1.0f : 1.0f);
+#pragma unroll
+                for(int j = 1; j < 8; j++)
+                {
+                    cState[dIdx + j] = dMatrix[mIdx + j];
+                }
+            }
+            __syncthreads();
+        }
+
+        if(i < count)
+        {
+            out[noOutSamples + i] = static_cast<uint8_t>(outBit);
+        }
+        noOutSamples += count;
+    }
+}
+
+//-------------------------------------------------------------------------------------------
 
 __device__ double kSDMTrellisIntegratorInvariant(const SDMTrellisDataCUDA *pTrellis)
 {
@@ -1843,7 +2057,8 @@ __global__ void kSDMTrellisRun_V2_32Lane(SDMTrellisBlockDataCUDA *pBlock,  const
 
 //-------------------------------------------------------------------------------------------
 
-__global__ void kSDMTrellisRun_64Lane(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput)
+__device__ void kSDMTrellisRun_Device_64Lane(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput,
+    bool isV2)
 {
     SDMTrellisDataCUDA *pTrellis = &pBlock->trellis;
 
@@ -1877,9 +2092,17 @@ __global__ void kSDMTrellisRun_64Lane(SDMTrellisBlockDataCUDA *pBlock,  const fl
     uint8_t *out = pOutput->data[blockIdx.x];
     assert(pOutput->allocated >= (to - start));
 
-    kSDMTrellisRunOnBlock_64Lane(&pBlock->trellis, in, out, start, to,
-        cPath, cState, cCost, noCandidates);
-    
+    if(isV2)
+    {
+        kSDMTrellisRunOnBlock_V2_64Lane(&pBlock->trellis, in, out, start, to,
+            cPath, cState, cCost, noCandidates);
+    }
+    else
+    {
+        kSDMTrellisRunOnBlock_64Lane(&pBlock->trellis, in, out, start, to,
+            cPath, cState, cCost, noCandidates);
+    }
+
     if(blockIdx.x == (pBlock->noBlocks - 1))
     {
         pTrellis = &pBlock->lastTrellis;
@@ -1891,6 +2114,20 @@ __global__ void kSDMTrellisRun_64Lane(SDMTrellisBlockDataCUDA *pBlock,  const fl
             pTrellis->noCandidates = noCandidates;
         }
     }
+}
+
+//-------------------------------------------------------------------------------------------
+
+__global__ void kSDMTrellisRun_64Lane(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput)
+{
+    kSDMTrellisRun_Device_64Lane(pBlock, in, pOutput, false);
+}
+
+//-------------------------------------------------------------------------------------------
+
+__global__ void kSDMTrellisRun_V2_64Lane(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput)
+{
+    kSDMTrellisRun_Device_64Lane(pBlock, in, pOutput, true);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -3085,14 +3322,21 @@ bool runSDMTrellis(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellis
 
 //-------------------------------------------------------------------------------------------
 
-bool runSDMTrellis_V2(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks)
+bool runSDMTrellis_V2(SDMTrellisBlockDataCUDA *pBlock,  const float *in, SDMTrellisBlockOutputCUDA *pOutput, int noBlocks, bool is32Lane)
 {
     bool res;
     if(!sdmTrellisLaunchPartialSums(pBlock, in, noBlocks))
     {
         return false;
     }
-    kSDMTrellisRun_V2_32Lane<<<noBlocks, 32>>>(pBlock, in, pOutput);
+    if(is32Lane)
+    {
+        kSDMTrellisRun_V2_32Lane<<<noBlocks, 32>>>(pBlock, in, pOutput);
+    }
+    else
+    {
+        kSDMTrellisRun_V2_64Lane<<<noBlocks, 64>>>(pBlock, in, pOutput);
+    }
     res = (cudaDeviceSynchronize() == cudaSuccess) ? true : false;
     if(res)
     {
@@ -3403,9 +3647,13 @@ int sdmTrellisCUDAQueryBlockDimensions(int noChannels, bool is32Lane)
 
 //-------------------------------------------------------------------------------------------
 
-int sdmTrellisCUDAQueryBlockDimensions_V2(int noChannels)
+int sdmTrellisCUDAQueryBlockDimensions_V2(int noChannels, bool is32Lane)
 {
-    return sdmTrellisCUDAQueryFullWave(kSDMTrellisRun_V2_32Lane, 32, noChannels);
+    if(is32Lane)
+    {
+        return sdmTrellisCUDAQueryFullWave(kSDMTrellisRun_V2_32Lane, 32, noChannels);
+    }
+    return sdmTrellisCUDAQueryFullWave(kSDMTrellisRun_V2_64Lane, 64, noChannels);
 }
 
 //-------------------------------------------------------------------------------------------

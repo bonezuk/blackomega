@@ -202,7 +202,7 @@ bool PCMToDSDTrellis::processSDMTrellisCUDA(std::vector<uint8_t *>& oPtrVector)
         return false;
     }
 
-    if(!runSDMTrellis(m_sdmTrellisGPU, m_sSArrayDevice, m_sdmTOutputGPU, nBlocks, m_is32Lane))
+    if(!runSDMTrellis_V2(m_sdmTrellisGPU, m_sSArrayDevice, m_sdmTOutputGPU, nBlocks, m_is32Lane))
     {
         fprintf(stderr, "PCMToDSDTrellis: trellis run failed on %d blocks\n", nBlocks);
         return false;
@@ -393,7 +393,7 @@ void PCMToDSDTrellis::setDefaultForTrellis(int noChannels)
 #if defined(OMEGA_CUDA)
     if(m_computeMethod == e_computeMethodCUDA)
     {
-        max32 = sdmTrellisCUDAQueryBlockDimensions_V2(noChannels);
+        max32 = sdmTrellisCUDAQueryBlockDimensions_V2(noChannels, true);
         switch(m_dsdTimes)
         {
             case 128:
