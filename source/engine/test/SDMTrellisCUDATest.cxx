@@ -981,6 +981,153 @@ TEST_F(SDMTrellisCUDATest, vibertiStepRandom_V3_32Lane)
 //-------------------------------------------------------------------------------------------
 
 
+// kSDMTrellisBitonicSort32 / kSDMTrellisBitonicSort64: each set of keys must come back as the
+// ascending, unsigned, full 64-bit sort of what went in, with thread r holding rank r.
+// Every set is sorted by its own CUDA block in a single launch.
+//-------------------------------------------------------------------------------------------
+
+void testSDMTrellisBitonicSortKeys(bool is32Lane)
+{
+    const int lanes = (is32Lane) ? 32 : 64;
+
+    common::Random *rand = common::Random::instance();
+    rand->seed(1);
+
+    std::vector<uint64_t> keys;
+    std::vector<const char *> names;
+
+    // Appends one set of keys, gen(i) being the key that thread i starts with.
+    auto addSet = [&keys, &names, lanes](const char *name, auto gen) {
+        names.push_back(name);
+        for(int i = 0; i < lanes; i++)
+        {
+            keys.push_back(static_cast<uint64_t>(gen(i)));
+        }
+    };
+
+    // Distinct keys in every cyclic order, so each rank starts out in each thread.
+    addSet("ascending", [](int i) { return 100ull + i; });
+    addSet("descending", [lanes](int i) { return 100ull + (lanes - 1 - i); });
+    for(int r = 1; r < lanes; r++)
+    {
+        addSet("rotated", [lanes, r](int i) { return 100ull + ((i + r) % lanes); });
+    }
+
+    // Equal keys.
+    addSet("all zero", [](int) { return 0ull; });
+    addSet("all ones", [](int) { return ~0ull; });
+    addSet("all equal", [](int) { return 0x0123456789abcdefull; });
+
+    // A lone minimum / maximum starting in each thread.
+    for(int p = 0; p < lanes; p++)
+    {
+        addSet("single minimum", [p](int i) { return (i == p) ? 0ull : 1ull; });
+        addSet("single maximum", [p](int i) { return (i == p) ? 1ull : 0ull; });
+    }
+
+    // The compare has to cover all 64 bits and be unsigned.
+    addSet("high word ascending, low word descending", [lanes](int i) {
+        return (static_cast<uint64_t>(i) << 32) | static_cast<uint64_t>(lanes - i);
+    });
+    addSet("high word descending, low word ascending", [lanes](int i) {
+        return (static_cast<uint64_t>(lanes - i) << 32) | static_cast<uint64_t>(i);
+    });
+    addSet("either side of bit 63", [](int i) {
+        return (i & 1) ? (0x8000000000000000ull + i) : (0x7fffffffffffffffull - i);
+    });
+    addSet("either side of bit 31", [](int i) {
+        return 0x0000000500000000ull | ((i & 1) ? (0x80000000ull + i) : (0x7fffffffull - i));
+    });
+    for(int n = 0; n < 50; n++)
+    {
+        addSet("low word only", [rand](int) {
+            return 0x1234567800000000ull | static_cast<uint64_t>(rand->randomUInt32());
+        });
+        addSet("high word only", [rand](int) {
+            return (static_cast<uint64_t>(rand->randomUInt32()) << 32) | 0x9abcdef0ull;
+        });
+        addSet("high word ties", [rand](int) {
+            return (static_cast<uint64_t>(rand->randomUInt32() & 0x3) << 32) | static_cast<uint64_t>(rand->randomUInt32());
+        });
+        addSet("few distinct keys", [rand](int) {
+            return static_cast<uint64_t>(rand->randomUInt32() % 5) * 0x4000000040000001ull;
+        });
+    }
+
+    // Zero-one sequences: a compare-exchange network sorts everything iff it sorts these.
+    for(int n = 0; n < 500; n++)
+    {
+        const uint64_t bits = rand->randomUInt64();
+        addSet("zero-one", [bits](int i) { return (bits >> i) & 1ull; });
+    }
+
+    // Keys shaped as the V3 Viberti steps build them: N candidates with the cost in the high
+    // word and the candidate index at the top of the low word, the remaining threads padded
+    // with a cost of 0xffffffff. The second form ties costs, leaving the index to order them.
+    const int idxShift = (is32Lane) ? 27 : 26;
+    const uint32_t stateMask = (1u << (idxShift - 1)) - 1u;
+    for(int N = 1; N <= lanes; N++)
+    {
+        addSet("viberti keys", [rand, N, idxShift, stateMask](int i) {
+            const uint32_t hi = (i < N) ? (rand->randomUInt32() >> 1) : 0xffffffffu;
+            const uint32_t lo = (static_cast<uint32_t>(i) << idxShift) | (rand->randomUInt32() & stateMask);
+            return (static_cast<uint64_t>(hi) << 32) | lo;
+        });
+        addSet("viberti keys with tied costs", [rand, N, idxShift, stateMask](int i) {
+            const uint32_t hi = (i < N) ? (rand->randomUInt32() & 0x3) : 0xffffffffu;
+            const uint32_t lo = (static_cast<uint32_t>(i) << idxShift) | (rand->randomUInt32() & stateMask);
+            return (static_cast<uint64_t>(hi) << 32) | lo;
+        });
+    }
+
+    // Unconstrained random keys.
+    for(int n = 0; n < 2000; n++)
+    {
+        addSet("random", [rand](int) { return rand->randomUInt64(); });
+    }
+
+    const int noSets = static_cast<int>(names.size());
+    ASSERT_EQ(keys.size(), static_cast<size_t>(noSets) * lanes);
+
+    std::vector<uint64_t> sorted(keys);
+    ASSERT_TRUE(testSDMTrellisBitonicSort(sorted.data(), noSets, is32Lane));
+
+    int noFailedSets = 0;
+    for(int s = 0; s < noSets && noFailedSets < 10; s++)
+    {
+        const size_t base = static_cast<size_t>(s) * lanes;
+        std::vector<uint64_t> expected(keys.begin() + base, keys.begin() + base + lanes);
+        std::sort(expected.begin(), expected.end());
+
+        for(int r = 0; r < lanes; r++)
+        {
+            if(sorted[base + r] != expected[r])
+            {
+                ADD_FAILURE() << "set " << s << " (" << names[s] << "): thread " << r << " holds 0x"
+                              << std::hex << sorted[base + r] << ", expected 0x" << expected[r];
+                noFailedSets++;
+                break;
+            }
+        }
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, bitonicSort32)
+{
+    testSDMTrellisBitonicSortKeys(true);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, bitonicSort64)
+{
+    testSDMTrellisBitonicSortKeys(false);
+}
+
+//-------------------------------------------------------------------------------------------
+
 void testSDMTrellisFindNoCandidates(bool is32Lane)
 {
     SDMTrellisDataCUDA trellisCPU;

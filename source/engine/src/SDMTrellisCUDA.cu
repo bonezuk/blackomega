@@ -2668,6 +2668,63 @@ bool testSMDTrellisRankSortCosts_V2_32Lane(SDMTrellisDataCUDA *pTrellis, uint32_
 
 //-------------------------------------------------------------------------------------------
 
+// Bitonic sort test kernels: one independent sort per block. Block b sorts the 32 (or 64)
+// keys starting at keys[b * noThreads] in place, thread r writing back the key of rank r.
+//-------------------------------------------------------------------------------------------
+
+__global__ void kSDMTrellisTestBitonicSort32(unsigned long long *keys)
+{
+    unsigned long long *pKey = &keys[(blockIdx.x << 5) + threadIdx.x];
+    *pKey = kSDMTrellisBitonicSort32(*pKey);
+}
+
+//-------------------------------------------------------------------------------------------
+
+__global__ void kSDMTrellisTestBitonicSort64(unsigned long long *keys)
+{
+    __shared__ __align__(16) unsigned long long sortBuf[64];
+    unsigned long long *pKey = &keys[(blockIdx.x << 6) + threadIdx.x];
+    *pKey = kSDMTrellisBitonicSort64(*pKey, sortBuf);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool testSDMTrellisBitonicSort(uint64_t *keys, int noSets, bool is32Lane)
+{
+    if(keys == nullptr || noSets <= 0)
+        return false;
+
+    const int noThreads = (is32Lane) ? 32 : 64;
+    const size_t noBytes = static_cast<size_t>(noSets) * noThreads * sizeof(unsigned long long);
+
+    unsigned long long *keysGPU = nullptr;
+    if(cudaMalloc(&keysGPU, noBytes) != cudaSuccess)
+        return false;
+    bool res = false;
+    if(cudaMemcpy(keysGPU, keys, noBytes, cudaMemcpyHostToDevice) == cudaSuccess)
+    {
+        if(is32Lane)
+        {
+            kSDMTrellisTestBitonicSort32<<<noSets, noThreads>>>(keysGPU);
+        }
+        else
+        {
+            kSDMTrellisTestBitonicSort64<<<noSets, noThreads>>>(keysGPU);
+        }
+        if(cudaDeviceSynchronize() == cudaSuccess)
+        {
+            if(cudaMemcpy(keys, keysGPU, noBytes, cudaMemcpyDeviceToHost) == cudaSuccess)
+            {
+                res = true;
+            }
+        }
+    }
+    cudaFree(keysGPU);
+    return res;
+}
+
+//-------------------------------------------------------------------------------------------
+
 void testSDMTrellisCalcStateAndCostCUDAFP32(SDMTrellisDataCUDA *pTrellis, float xSample, bool is32Lane)
 {
     if(is32Lane)
