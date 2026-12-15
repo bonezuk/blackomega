@@ -338,26 +338,31 @@ template <typename T> class SDMTrellis
 		void stepCalc4Lanes(T sample);
 		void stepCalc8Lanes(T sample);
 		void stepCalcNoLanes(T sample);
-		void calc(T sample);
+		// calc and vibertiStep are the two halves of one sample step, called in that order by
+		// process and processBits. They are virtual so that a derived modulator can replace
+		// the step; the helpers they call are per candidate and are deliberately not virtual.
+		virtual void calc(T sample);
 		
 		T stepMinCostAndResetHash(int& minIdx);
 		
 		T costOfCand(int idx) const;
 		int insertIndex(const T *data, const uint32_t *indices, int N, T value) const;
 		
-		int vibertiStep();
-		
+		virtual int vibertiStep();
+
 		void copyStates(T minCost);
-		
+
+		// The following four are virtual so that a derived modulator holding trellis state of
+		// its own can keep it in step when SDMTrellisBlock restarts, joins and hands over blocks.
 		// Reset the trellis back to its initial state as given directly after init.
-		void resetTrellis();
+		virtual void resetTrellis();
 		// As resetTrellis but with the first loop filter integrator started at the given value.
-		void resetTrellis(T firstIntegrator);
+		virtual void resetTrellis(T firstIntegrator);
 		// Loop filter invariant J whose value mod 2 depends only on the input (see definition).
-		double integratorInvariant() const;
+		virtual double integratorInvariant() const;
 		// Copy the complete trellis (survivor paths, costs and filter states) from another
 		// instance initialised with the same parameters so that processing continues seamlessly.
-		void copyTrellisFrom(const SDMTrellis<T>& other);
+		virtual void copyTrellisFrom(const SDMTrellis<T>& other);
 		// Run the trellis over the given samples writing one output bit per byte (0 or 1).
 		template <typename S> void processBits(const S *pcm, int noSamples, uint8_t *bits);
 		

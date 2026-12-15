@@ -103,7 +103,11 @@ template <typename T> class SDMTrellisBlock : public SDMTrellis<T>
 		//                  0 = 64 * dsdRate.
 		// minBlockLength - Smallest block size. 0 = 4 * (warmUp + overlap). Fewer blocks than
 		//                  noThreads are used when the input is too short to fill them all.
-		bool init(int dsdRate, int trellisOrder, int latency, int noThreads = 0,
+		// init, reset and process are virtual so that a derived block modulator can be used
+		// through a SDMTrellisBlock pointer. A derived class that replaces the trellis step
+		// (SDMTrellis::calc / vibertiStep) must also override init to put workers of its own
+		// type into m_workers, as block 0 runs on this object and the others on the workers.
+		virtual bool init(int dsdRate, int trellisOrder, int latency, int noThreads = 0,
 			int warmUp = 0, int overlap = 0, int minBlockLength = 0);
 
 		int noThreads() const;
@@ -112,10 +116,10 @@ template <typename T> class SDMTrellisBlock : public SDMTrellis<T>
 		int minBlockLength() const;
 
 		// Restart the modulator from its initial (silent) state.
-		void reset();
+		virtual void reset();
 
-		int process(const float *pcm, int noSamples, uint8_t *dsd, int noDSDBytes, bool isLSB);
-		int process(const double *pcm, int noSamples, uint8_t *dsd, int noDSDBytes, bool isLSB);
+		virtual int process(const float *pcm, int noSamples, uint8_t *dsd, int noDSDBytes, bool isLSB);
+		virtual int process(const double *pcm, int noSamples, uint8_t *dsd, int noDSDBytes, bool isLSB);
 
 		// Number of blocks used by the most recent call to process.
 		int lastNoBlocks() const;
@@ -164,9 +168,10 @@ template <typename T> class SDMTrellisBlock : public SDMTrellis<T>
 		template <typename S> void calcFirstIntegrator(const S *pcm, std::vector<BlockJob>& jobs, int noBlocks);
 		template <typename S> void runVibertiTrellis(const S *pcm, std::vector<BlockJob>& jobs, int noBlocks);
 
-		void runFindSplice();
-		int findSplice(const BlockJob& a, const BlockJob& b, int from, int to, double& minEnergy) const;
-		void pack(int N, uint8_t *dsd, int noDSDBytes, bool isLSB);
+		// Virtual so that a derived class can replace the splice search and the bit packing.
+		virtual void runFindSplice();
+		virtual int findSplice(const BlockJob& a, const BlockJob& b, int from, int to, double& minEnergy) const;
+		virtual void pack(int N, uint8_t *dsd, int noDSDBytes, bool isLSB);
 };
 
 //-------------------------------------------------------------------------------------------
