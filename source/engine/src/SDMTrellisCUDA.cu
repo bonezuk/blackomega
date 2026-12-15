@@ -2543,6 +2543,41 @@ __global__ void kSDMTrellisTestVibertiStep_64Lane(SDMTrellisDataCUDA *pTrellis)
 
 //-------------------------------------------------------------------------------------------
 
+__global__ void kSDMTrellisTestVibertiStep_V3_64Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *ind)
+{
+    const int i = threadIdx.x;
+    __shared__ uint32_t cPath[32], nPath[64];
+    __shared__ float nCost[64];
+    __shared__ uint32_t indices[64];
+    if(i < 32)
+    {
+        cPath[i] = pTrellis->path[i];
+    }
+    nCost[i] = pTrellis->cost[i];
+    int N = pTrellis->noCandidates << 1;
+    uint32_t trellisMask = (1 << pTrellis->order) - 1;
+    __syncthreads();
+
+    uint32_t outputBit;
+    N = kSDMTrellisVibertiStep_V3_64Lane(nPath, N, cPath, nCost, indices, trellisMask, outputBit);
+    if(ind != nullptr)
+    {
+        ind[i] = indices[i];
+    }
+    if(i < N)
+    {
+        int sIdx = indices[i];
+        pTrellis->cost[i] = nCost[sIdx];
+        pTrellis->path[i] = nPath[sIdx] & trellisMask;
+    }
+    if(!i)
+    {
+        pTrellis->noCandidates = N;
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+
 __global__ void kSDMTrellisTestIntegratorInvariant(SDMTrellisDataCUDA *pTrellis)
 {
     pTrellis->cost[threadIdx.x] = kSDMTrellisIntegratorInvariant(pTrellis);
@@ -2811,6 +2846,27 @@ bool testSDMTrellisVibertiStep_V3(SDMTrellisDataCUDA *pTrellis, uint32_t *indice
     if(res && indices != nullptr)
     {
         res = (cudaMemcpy(indices, indGPU, 32 * sizeof(uint32_t), cudaMemcpyDeviceToHost) == cudaSuccess);
+    }
+    if(indGPU != nullptr)
+    {
+        cudaFree(indGPU);
+    }
+    return res;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool testSDMTrellisVibertiStep_V3_64Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *indices)
+{
+    uint32_t *indGPU = nullptr;
+    if(indices != nullptr && cudaMalloc(&indGPU, 64 * sizeof(uint32_t)) != cudaSuccess)
+        return false;
+
+    kSDMTrellisTestVibertiStep_V3_64Lane<<<1, 64>>>(pTrellis, indGPU);
+    bool res = (cudaDeviceSynchronize() == cudaSuccess);
+    if(res && indices != nullptr)
+    {
+        res = (cudaMemcpy(indices, indGPU, 64 * sizeof(uint32_t), cudaMemcpyDeviceToHost) == cudaSuccess);
     }
     if(indGPU != nullptr)
     {

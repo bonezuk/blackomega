@@ -170,6 +170,8 @@ ENGINE_EXPORT bool testSMDTrellisRankSortCosts_V2_32Lane(SDMTrellisDataCUDA *pTr
 ENGINE_EXPORT bool testSDMTrellisPruneStatePairs_V2(SDMTrellisDataCUDA *pTrellis, int order);
 ENGINE_EXPORT bool testSDMTrellisVibertiStep_V2(SDMTrellisDataCUDA *pTrellis, int order);
 ENGINE_EXPORT bool testSDMTrellisVibertiStep_V3(SDMTrellisDataCUDA *pTrellis, uint32_t *indices);
+// 64-thread V3 step; indices, when not null, receives all 64 entries of the sorted index list.
+ENGINE_EXPORT bool testSDMTrellisVibertiStep_V3_64Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *indices);
 // Sorts noSets independent sets of 32 (is32Lane) or 64 keys in place, one set per CUDA block.
 ENGINE_EXPORT bool testSDMTrellisBitonicSort(uint64_t *keys, int noSets, bool is32Lane);
 
