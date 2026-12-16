@@ -29,6 +29,16 @@ if (${OMEGA_LINUX})
 	set(TIGER_LINUX_DISTRO TRUE CACHE BOOL "Use distro's install paths bin, lib instead of UTILs dir")
 endif (${OMEGA_LINUX})
 
+# TIGER_DEBUG_BUILD overrides CMAKE_BUILD_TYPE below. Warn when a build type was asked for
+# that disagrees with it, so a "Release" folder cannot silently build -O0.
+if (CMAKE_BUILD_TYPE)
+	if (TIGER_DEBUG_BUILD AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+		message(WARNING "CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} is ignored: TIGER_DEBUG_BUILD is ON, so this is a Debug (-O0) build. Set -DTIGER_DEBUG_BUILD=OFF for an optimised build.")
+	elseif (NOT TIGER_DEBUG_BUILD AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+		message(WARNING "CMAKE_BUILD_TYPE=Debug is ignored: TIGER_DEBUG_BUILD is OFF, so this is a Release build. Set -DTIGER_DEBUG_BUILD=ON for a Debug build.")
+	endif ()
+endif (CMAKE_BUILD_TYPE)
+
 if (TIGER_DEBUG_BUILD)
 	set(CMAKE_BUILD_TYPE "Debug")
 	add_definitions(-DOMEGA_DEBUG)

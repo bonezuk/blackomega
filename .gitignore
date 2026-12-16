@@ -28,3 +28,6 @@ Qt_6_9_1*/*
 source/.qtcreator/*
 source/build/Qt_6_9_1_for_iOS-Debug/*
 .vscode/*
+# Per-machine agent and CMake settings
+AGENTS.local.md
+CMakeUserPresets.json

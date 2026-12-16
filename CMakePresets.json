@@ -1,0 +1,27 @@
+{
+	"version": 3,
+	"configurePresets": [
+		{
+			"name": "omega-debug",
+			"hidden": true,
+			"displayName": "Debug (TIGER_DEBUG_BUILD=ON: -O0, OMEGA_DEBUG)",
+			"generator": "Ninja",
+			"binaryDir": "${sourceDir}/build/${presetName}",
+			"cacheVariables": {
+				"TIGER_DEBUG_BUILD": { "type": "BOOL", "value": "ON" },
+				"CMAKE_BUILD_TYPE": "Debug"
+			}
+		},
+		{
+			"name": "omega-release",
+			"hidden": true,
+			"displayName": "Release (TIGER_DEBUG_BUILD=OFF: optimised)",
+			"generator": "Ninja",
+			"binaryDir": "${sourceDir}/build/${presetName}",
+			"cacheVariables": {
+				"TIGER_DEBUG_BUILD": { "type": "BOOL", "value": "OFF" },
+				"CMAKE_BUILD_TYPE": "Release"
+			}
+		}
+	]
+}

@@ -1,0 +1,53 @@
+# AGENTS.md - rules for all agentic work in this repository
+
+These rules apply to every task, on every machine. A task spec may add rules, but may not
+relax these. Keep this file short: it is loaded into every session.
+
+## This machine: AGENTS.local.md
+
+Everything that differs between machines is in AGENTS.local.md at the repository root: the OS,
+the CPU, the agent's context window, the build folders, the exact configure / build / test
+commands and the optimised-build check. It is not in git; each machine has its own.
+opencode loads it automatically (see opencode.json); any other agent must read it now.
+If it is missing, stop and ask for it. Never put machine-specific facts in tracked files.
+
+## Portability
+
+- The code builds on Windows (MSVC), macOS (Clang) and Linux (GCC). Nothing may be specific
+  to one of them without a fallback for the others: no compiler builtins or __attribute__
+  without a portable fallback, no POSIX-only headers such as <unistd.h>.
+- Indentation is tabs. Do not reformat existing code.
+
+## Builds
+
+- Each machine has a Debug and a Release build, configured from CMake presets: shared ones in
+  CMakePresets.json, that machine's own in CMakeUserPresets.json (not in git). Their names
+  are in AGENTS.local.md.
+- TIGER_DEBUG_BUILD decides the build type: source/build/cmake/OmegaEnviroment.cmake sets
+  CMAKE_BUILD_TYPE from it, so -DCMAKE_BUILD_TYPE on its own is IGNORED. ON means -O0 and
+  OMEGA_DEBUG defined, whatever the folder is called. A Release build must have it OFF.
+- With the Ninja generator, Debug and Release BOTH write their binaries to Build/Omega/bin,
+  so building one overwrites the other's binaries.
+- Never time anything on a Debug build: timings at -O0 are meaningless, and SIMD code looks
+  slower than scalar there because Highway ops are not inlined. Before ANY timing, run the
+  optimised-build check in AGENTS.local.md. If it fails, stop and report.
+- Always run the unit tests with a --gtest_filter that names only the suites of your task.
+  The full unit test program takes a very long time.
+
+## Context budget
+
+Assume a small context window (the size for this machine is in AGENTS.local.md).
+- Never print a whole large file. Find what you need with grep -n first, then read
+  line ranges (sed -n 'A,Bp' or the read tool with offset/limit), at most ~150 lines at once.
+- Pipe build and test output through a filter, for example:
+      ... 2>&1 | grep -E 'error|warning: unused|FAILED|PASSED|BENCH|TARGET' | head -60
+  On a build error, show only the first error and ~20 lines after it.
+- Keep notes and logs terse. The log file, not your memory, is the record of past work.
+
+## Git
+
+- Work only on the branch the task spec names. If it is not the current branch, stop and say so.
+- Stage files by name. Never "git add -A" or "git add .".
+- Never push, reset, rebase, force, amend, stash, or switch/create branches.
+- To look at code on another branch, use "git show <commit>:<path>"; never check it out.
+- Commit only when the task spec says to, with the message format it gives.
