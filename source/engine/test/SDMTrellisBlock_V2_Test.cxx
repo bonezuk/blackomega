@@ -13,10 +13,10 @@
 
 #include "engine/inc/SDMTrellis.h"
 #include "engine/inc/SDMTrellisBlock.h"
-#include "engine/inc/SDMTrellisBlock_V4.h"
 #include "engine/inc/SDMTrellisBlock_V5.h"
 #include "engine/inc/SDMTrellisBlock_V8.h"
 #include "engine/inc/SDMTrellisBlock_V10.h"
+#include "engine/inc/SDMTrellisBlock_V11.h"
 #include "engine/test/SDMTestUtils.h"
 
 using namespace omega;
@@ -124,44 +124,6 @@ void compareGate(const char *name, const std::vector<uint8_t>& expectPacked, con
 }
 
  //-------------------------------------------------------------------------------------------
-
- //-------------------------------------------------------------------------------------------
-// Gate a / gate b for V4 (iteration 3), mirrors of the V3 gates above.
-
-void gateVsSDMTrellisV4(int rate, int N)
-{
-	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
-
-	SDMTrellis<float> ref;
-	ASSERT_TRUE(ref.init(rate, c_order, c_latency));
-	SDMTrellisBlock_V4 v4;
-	ASSERT_TRUE(v4.init(rate, c_order, c_latency, 1));
-
-	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls);
-	const std::vector<uint8_t> v4Bits = modulatePacked(v4, x, c_benchmarkNoCalls);
-
-	char name[64];
-	snprintf(name, sizeof(name), "V4 vs SDMTrellis DSD%d", rate);
-	compareGate(name, refBits, v4Bits, N, rate);
-}
-
-void gateVsSDMTrellisBlockV4(int rate, int N)
-{
-	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
-
-	SDMTrellisBlock<float> ref;
-	ASSERT_TRUE(ref.init(rate, c_order, c_latency, 4));
-	SDMTrellisBlock_V4 v4;
-	ASSERT_TRUE(v4.init(rate, c_order, c_latency, 4));
-	EXPECT_GE(N / c_benchmarkNoCalls, 4 * v4.minBlockLength());
-
-	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls, 4);
-	const std::vector<uint8_t> v4Bits = modulatePacked(v4, x, c_benchmarkNoCalls, 4);
-
-	char name[64];
-	snprintf(name, sizeof(name), "V4 vs SDMTrellisBlock DSD%d", rate);
-	compareGate(name, refBits, v4Bits, N, rate);
-}
 
   //-------------------------------------------------------------------------------------------
 // Gate a / gate b for V5 (iteration 4), mirrors of the V4 gates above.
@@ -277,44 +239,50 @@ void gateVsSDMTrellisBlockV10(int rate, int N)
 	compareGate(name, refBits, v10Bits, N, rate);
 }
 
+// Gate a / gate b for V11 (iteration 10), mirrors of the V10 gates above. V11 fuses the
+// base's copyStates into the kernel's walk; the kept set, the values and their positions
+// are unchanged, so the gates should report the same figures as the V10 gates.
+
+void gateVsSDMTrellisV11(int rate, int N)
+{
+	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
+
+	SDMTrellis<float> ref;
+	ASSERT_TRUE(ref.init(rate, c_order, c_latency));
+	SDMTrellisBlock_V11 v11;
+	ASSERT_TRUE(v11.init(rate, c_order, c_latency, 1));
+
+	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls);
+	const std::vector<uint8_t> v11Bits = modulatePacked(v11, x, c_benchmarkNoCalls);
+
+	char name[64];
+	snprintf(name, sizeof(name), "V11 vs SDMTrellis DSD%d", rate);
+	compareGate(name, refBits, v11Bits, N, rate);
+}
+
+void gateVsSDMTrellisBlockV11(int rate, int N)
+{
+	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
+
+	SDMTrellisBlock<float> ref;
+	ASSERT_TRUE(ref.init(rate, c_order, c_latency, 4));
+	SDMTrellisBlock_V11 v11;
+	ASSERT_TRUE(v11.init(rate, c_order, c_latency, 4));
+	EXPECT_GE(N / c_benchmarkNoCalls, 4 * v11.minBlockLength());
+
+	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls, 4);
+	const std::vector<uint8_t> v11Bits = modulatePacked(v11, x, c_benchmarkNoCalls, 4);
+
+	char name[64];
+	snprintf(name, sizeof(name), "V11 vs SDMTrellisBlock DSD%d", rate);
+	compareGate(name, refBits, v11Bits, N, rate);
+}
+
 } // namespace
 
 //-------------------------------------------------------------------------------------------
 // Correctness gate (the filter SDMTrellisBlock_V2_Test.*Match* selects these). Same signal,
 // order 8 and latency 31 as SDMTrellisBlockTest.cxx; the same audio length at every rate.
-
-//-------------------------------------------------------------------------------------------
-// The V4 gates (iteration 3), same mirrors of the V3 gates.
-
-TEST(SDMTrellisBlock_V2_Test, V4MatchesSDMTrellisDSD64)
-{
-	gateVsSDMTrellisV4(c_dsdRate, 1 << 20);
-}
-
-TEST(SDMTrellisBlock_V2_Test, V4MatchesSDMTrellisDSD128)
-{
-	gateVsSDMTrellisV4(128, 1 << 21);
-}
-
-TEST(SDMTrellisBlock_V2_Test, V4MatchesSDMTrellisDSD256)
-{
-	gateVsSDMTrellisV4(256, 1 << 22);
-}
-
-TEST(SDMTrellisBlock_V2_Test, V4BlockMatchesSDMTrellisBlockDSD64)
-{
-	gateVsSDMTrellisBlockV4(c_dsdRate, 1 << 20);
-}
-
-TEST(SDMTrellisBlock_V2_Test, V4BlockMatchesSDMTrellisBlockDSD128)
-{
-	gateVsSDMTrellisBlockV4(128, 1 << 21);
-}
-
-TEST(SDMTrellisBlock_V2_Test, V4BlockMatchesSDMTrellisBlockDSD256)
-{
-	gateVsSDMTrellisBlockV4(256, 1 << 22);
-}
 
  //-------------------------------------------------------------------------------------------
 // The V5 gates (iteration 4), same mirrors of the V4 gates.
@@ -416,6 +384,40 @@ TEST(SDMTrellisBlock_V2_Test, V10BlockMatchesSDMTrellisBlockDSD256)
 	gateVsSDMTrellisBlockV10(256, 1 << 22);
 }
 
+// The V11 gates (iteration 10), same mirrors of the V10 gates. V11 fuses the base's
+// copyStates into the walk: the output is bit-identical, figures should equal the
+// V10 gates'.
+
+TEST(SDMTrellisBlock_V2_Test, V11MatchesSDMTrellisDSD64)
+{
+	gateVsSDMTrellisV11(c_dsdRate, 1 << 20);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V11MatchesSDMTrellisDSD128)
+{
+	gateVsSDMTrellisV11(128, 1 << 21);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V11MatchesSDMTrellisDSD256)
+{
+	gateVsSDMTrellisV11(256, 1 << 22);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V11BlockMatchesSDMTrellisBlockDSD64)
+{
+	gateVsSDMTrellisBlockV11(c_dsdRate, 1 << 20);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V11BlockMatchesSDMTrellisBlockDSD128)
+{
+	gateVsSDMTrellisBlockV11(128, 1 << 21);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V11BlockMatchesSDMTrellisBlockDSD256)
+{
+	gateVsSDMTrellisBlockV11(256, 1 << 22);
+}
+
 //-------------------------------------------------------------------------------------------
 // Speed benchmarks. DSD64, the correctness-test signal, c_benchmarkSampleCount samples in
 // c_benchmarkNoCalls process() calls. Primary noThreads = 1, secondary noThreads = 4. One
@@ -470,11 +472,6 @@ TEST(SDMTrellisBlock_V2_Test, speed_Baseline)
 	runSpeedBench<SDMTrellisBlock<float>>("Baseline");
 }
 
-TEST(SDMTrellisBlock_V2_Test, speed_V4)
-{
-	runSpeedBench<SDMTrellisBlock_V4>("V4");
-}
-
 TEST(SDMTrellisBlock_V2_Test, speed_V5)
 {
 	runSpeedBench<SDMTrellisBlock_V5>("V5");
@@ -488,4 +485,9 @@ TEST(SDMTrellisBlock_V2_Test, speed_V8)
 TEST(SDMTrellisBlock_V2_Test, speed_V10)
 {
 	runSpeedBench<SDMTrellisBlock_V10>("V10");
+}
+
+TEST(SDMTrellisBlock_V2_Test, speed_V11)
+{
+	runSpeedBench<SDMTrellisBlock_V11>("V11");
 }
