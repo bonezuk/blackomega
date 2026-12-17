@@ -6,33 +6,55 @@
 - c_benchmarkSampleCount: 1900000 (pinned on iteration 1; never change). noCalls: 4.
 - Split (iteration 1, threads=4): step 99.6%, splice-search 0.0%, pack 0.3% → splice
   search is under 5% and is NOT overridden by any version.
-- Current best version: V4 — threads=1 889966, threads=4 2836768 dsd_per_sec (ratio 3.19).
+- Current best version: V5 — threads=1 1030751, threads=4 3275828 dsd_per_sec (ratio 3.18).
 - Kept versions (latest BENCH threads=1 / threads=4):
-  - V4: 889966 / 2836768, +96.5% vs V2 and +90.4% vs Baseline threads=1. Bitonic sorting
-    network selection in the kernel. Gate passed but NOT bit-identical: exact cost ties
-    occur at a low rate and the comparator collapses a tied payload (spec allows a
-    different tie handling); worst gate difference -91.8 dB vs the -90 threshold.
+  - V5: 1030751 / 3275828, +15.8% vs V4 threads=1. Packed-key bitonic sort (slot in the
+    six low mantissa bits of the cost), 16 live vectors, 3-op comparators, stable
+    same-bucket fixup. Gate 6/6 BIT-IDENTICAL (-300.0 dB) — tie handling exact, unlike V4.
+  - V4: 889966 / 2836768, +96.5% vs V2. (cost, slot) bitonic network; gate passed but
+    NOT bit-identical (tie collapse), worst -91.8 dB vs -90.
   - V2: 452841 / 1506168, -3.1% vs Baseline threads=1 467516 (noise 1.3%, real: V2 slower).
   - V3: 356155 / 1167764, -21.4% vs V2 threads=1. Rank-by-counting; slowest idea so far.
 - Baseline (reference class, not a campaign version): 467516 / 1542616 (best of two runs).
-- Streak: 0 of 3 (V4 beat the best and reset it; the next version that fails to beat
-  889966 by >2%, i.e. stays below ~907765, starts a streak).
+- Streak: 0 of 3 (V5 beat the best by >2% and reset it; the next version that fails to
+  beat 1030751 by >2%, i.e. stays below ~1051366, starts a streak).
 - Tried:
-  - V2 fused Highway step kernel (one 4-lane call per sample replaces the base's hash
-    table + binary-search insertion-sort selection): kept, -3%.
-  - V3 rank-by-counting selection in the kernel (16x16x4 broadcast compares per step):
-    FAILED, -21.4%. Broadcast-heavy unrolled loops are slow on this machine.
-  - V4 bitonic sorting network over 64 (costBits, slot) keys + dedup walk in the kernel:
-    kept, +96.5%. 21 stages / 672 comparators of independent vector ops beat both the
-    scalar select (76% of the step) and the 1024-term counting ranks.
-- V4 step estimate (threads=1, ticks/step): V2 total 7983 with select 6077; V4 runs 1.97x
-  faster → ~4060 total, so sort+walk ≈ 3000 ticks vs 6077 for the scalar select.
+  - V2 fused Highway step kernel: kept, -3%.
+  - V3 rank-by-counting selection: FAILED, -21.4%. Broadcast-heavy loops are slow here.
+  - V4 bitonic (cost, slot) network + dedup walk: kept, +96.5%.
+  - V5 packed-key bitonic network + same-bucket fixup: kept, +15.8%, bit-identical.
+- V5 step estimate (threads=1, ticks/step): total ≈ 2900 (A-D ≈1140, E2 sort ≈850-950
+  incl. the key store-back, E3 fixup+walk ≈200, copyStates ≈617). Sort is still the
+  largest single term but no longer dominant; A-D and copyStates are ~60% combined.
 - Facts that guide the next iterations:
-  - Exact cost ties DO occur (V4 is not bit-identical; V2/V3 were). A tie-exact comparator
-    (total order on (costBits, slot), ~3 extra ops per comparator) would restore
-    bit-identity at unknown speed cost — iteration candidate.
-  - threads=4 ratio 3.19 (V2: 3.33, Baseline: 3.30): ~17% parallel overhead remains.
-  - perf stat unusable (perf_event_paranoid=4); counter instrumentation is the fallback.
+  - copyStates (≈617 ticks) is scalar: candidate slots are arbitrary → gather needed,
+    SSE4 has none, layout fixed by read-only SDMTrellis.h. Hard target.
+  - The network's 16 store-backs + E1 key build + fixup cost ~200K dsd/s of the gain the
+    costs-only sink experiment predicted (1234485); E1/E3 are not free.
+  - threads=4 ratio 3.18: ~17% parallel overhead, independent of the step algorithm.
+  - perf stat unusable (perf_event_paranoid=4); rdtsc counter instrumentation is the fallback.
+
+## Iteration 4 — V5: packed-key bitonic sort
+
+Idea: rdtsc instrumentation of V4 showed the (cost, slot) network is 45% of the step and
+spill-bound (32 live vectors vs 16 XMM registers; 925 xmm memory ops in the function).
+V5 packs the slot into the six low mantissa bits of the cost (key = (costBits &
+0xFFFFFFC0) | slot), so the network sorts 16 packed uint32 vectors: 16 live vectors,
+3-op cross comparators (Lt+Min+Max), 4-op intra comparators, no payload vectors. A
+costs-only experiment (no payloads, Or-fold sink) measured E2 1760 → ~800 ticks and the
+whole step at 1234485 dsd/s, validating the direction. Quantisation can only reorder
+costs inside one 64-ULP bucket; a stable insertion-sort fixup over the raw cost bits
+restores exact (cost, slot) order inside every bucket run, and distinct keys mean no
+tie collapse. Python simulation (20k trials vs a faithful baseline transcription):
+set-identical in the distributed-cost regime; tie-mode diffs are cap-boundary artifacts
+of the class V4 passed on. Standalone Highway test: 200k trials strictly ascending +
+permutation. Gate: 6/6 V5 gates pass FIRST attempt and are BIT-IDENTICAL (-300.0 dB) —
+better correctness than V4.
+
+Speed (two separate program runs, best time):
+  run1: V5 t1=1030751 t4=3256757 | run2: V5 t1=1021018 t4=3275828. TARGET SSE4.
+Kept; NEW BEST: +15.8% vs V4 threads=1 (889966 → 1030751), +15.5% threads=4. Streak
+reset to 0 of 3.
 
 ## Iteration 3 — V4: bitonic sorting network selection in the kernel
 
