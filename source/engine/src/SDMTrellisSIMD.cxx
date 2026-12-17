@@ -253,6 +253,123 @@ bool is8LanesDoubleSupported_Impl()
 }
 
 //-------------------------------------------------------------------------------------------
+// V2 Viberti step (SDMTrellisBlock_V2_SPEC.md): the whole step in one fused 4 lane kernel.
+//
+//   A. calc: the filter state and cost update, the sdmCalcTrellisFilterBlock template
+//      above, for groups of 4 parent candidates.
+//   B. Path history: dest->path[child] = ((src->path[parent] << 1) & pathMask) + newBit,
+//      the two children of a parent at slots ((parent >> 3) << 4) + (parent & 7) and + 8.
+//   C. Selection: the min cost candidate over the valid slots, scanned in the base order
+//      (slot (i >> 3) << 4 + (i & 7), then + 8, i < noCandidates) so that ties break
+//      exactly as in the base scalar step; the output bit is bit (latency - 1) of the
+//      winning candidate's parent path.
+//   D. Prune and compact: a slot survives when its parent is a current candidate and its
+//      output bit equals the winner's; survivors are compacted into dest->cand in slot
+//      order with hn::CompressStore. Duplicate next states are left to the caller's hash
+//      pass, and a survivor count above the trellis maximum is also the caller's to fall
+//      back on (the base handles that cap with its insertion sort).
+//
+// Returns false when this target has no 128 bit vectors (the caller then runs the base
+// scalar step); true otherwise, with *oBitOut, *minCostOut and *writtenOut set.
+
+bool sdmTrellisVibertiStep_V2_Impl(const SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+    const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, uint32_t pathMask,
+    uint32_t trellisMask, uint32_t latencyMask, int *oBitOut, float *minCostOut, int *writtenOut)
+{
+#if HWY_MAX_BYTES >= 16
+    const hn::FixedTag<float, 4> d;
+    const hn::FixedTag<uint32_t, 4> du;
+    using VU = hn::Vec<decltype(du)>;
+    using MU = hn::Mask<decltype(du)>;
+
+    const VU pathMaskV = hn::Set(du, pathMask);
+    const VU trellisMaskV = hn::Set(du, trellisMask);
+    const VU latencyMaskV = hn::Set(du, latencyMask);
+
+    // A. calc, groups of 4 parents. The lanes of invalid parents (>= noCandidates) write
+    // stale slots that phases C and D mask out by parent < noCandidates.
+    const int noGroups = (noCandidates + 3) >> 2;
+    for(int g = 0; g < noGroups; g++)
+    {
+        sdmCalcTrellisFilterBlock(d, src, dest, filter, x, g << 2);
+    }
+
+    // B. Path history. For parents p = 4g + j (j = 0..3), with d = g >> 1 and
+    // r = 4 * (g & 1) + j, the two children are at slots ((d << 4) + r) and + 8. The
+    // invalid lanes of the last group write invalid slots, masked out below.
+    const VU one = hn::Set(du, 1u);
+    for(int g = 0; g < noGroups; g++)
+    {
+        const VU p = hn::Load(du, &src->path[g << 2]);
+        const VU pathA = hn::And(hn::Add(p, p), pathMaskV);
+        const VU pathB = hn::Add(pathA, one);
+        const int base = ((g >> 1) << 4) + (4 * (g & 1));
+        hn::Store(pathA, du, &dest->path[base]);
+        hn::Store(pathB, du, &dest->path[base + 8]);
+    }
+
+    // C. Min cost candidate in the base scan order, so the output bit matches the base
+    // scalar step on ties as well. Costs are sums of squares minus the running minimum,
+    // hence never negative; the first scanned slot seeds the minimum.
+    float minCost = dest->cost[0];
+    int minIdx = 0;
+    {
+        bool first = true;
+        for(int i = 0; i < noCandidates; i++)
+        {
+            const int base = ((i >> 3) << 4) + (i & 7);
+            for(int j = 0; j < 2; j++)
+            {
+                const int idx = base + (j << 3);
+                if(first || dest->cost[idx] < minCost)
+                {
+                    first = false;
+                    minCost = dest->cost[idx];
+                    minIdx = idx;
+                }
+            }
+        }
+    }
+    const int minParent = ((minIdx >> 4) << 3) + (minIdx & 7);
+    const int oBit = (src->path[minParent] & latencyMask) ? 1 : 0;
+
+    // D. Prune and compact. Slot s = 4m + j belongs to parent (8 * (m >> 2) + 4 * (m & 1)) + j,
+    // so a slot group whose first parent is past the candidate list is fully invalid.
+    // Before group m at most 4 * m slots are written, so the 4 lanes CompressStore stores
+    // always stay inside dest->cand[2 * c_maxNoSDMTrellisPaths].
+    int written = 0;
+    const VU oBitTarget = hn::Set(du, (oBit != 0) ? latencyMask : 0u);
+    for(int m = 0; m < 16; m++)
+    {
+        const int baseP = (8 * (m >> 2)) + (4 * (m & 1));
+        if(baseP >= noCandidates)
+        {
+            continue;
+        }
+        const int baseS = m << 2;
+
+        const VU parents = hn::Iota(du, static_cast<uint32_t>(baseP));
+        const MU valid = hn::Lt(parents, hn::Set(du, static_cast<uint32_t>(noCandidates)));
+        const VU outVec = hn::And(hn::Load(du, &src->path[baseP]), latencyMaskV);
+        MU keep = hn::Eq(outVec, oBitTarget);
+        keep = hn::And(keep, valid);
+
+        const VU slots = hn::Iota(du, static_cast<uint32_t>(baseS));
+        written += static_cast<int>(hn::CompressStore(slots, keep, du, &dest->cand[written]));
+    }
+
+    *oBitOut = oBit;
+    *minCostOut = minCost;
+    *writtenOut = written;
+    return true;
+#else
+    (void)src; (void)dest; (void)filter; (void)x; (void)noCandidates; (void)pathMask;
+    (void)trellisMask; (void)latencyMask; (void)oBitOut; (void)minCostOut; (void)writtenOut;
+    return false;
+#endif
+}
+
+//-------------------------------------------------------------------------------------------
 } // namespace HWY_NAMESPACE
 } // namespace engine
 } // namespace omega
@@ -447,6 +564,20 @@ const char *sdmTrellisTargetName(int64_t target)
 void sdmTrellisSetTarget(int64_t target)
 {
     hwy::SetSupportedTargetsForTest(target);
+}
+
+//-------------------------------------------------------------------------------------------
+
+HWY_EXPORT(sdmTrellisVibertiStep_V2_Impl);
+
+//-------------------------------------------------------------------------------------------
+
+bool sdmTrellisVibertiStep_V2(const SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+    const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, uint32_t pathMask,
+    uint32_t trellisMask, uint32_t latencyMask, int *oBitOut, float *minCostOut, int *writtenOut)
+{
+    return HWY_DYNAMIC_DISPATCH(sdmTrellisVibertiStep_V2_Impl)(src, dest, filter, x, noCandidates,
+        pathMask, trellisMask, latencyMask, oBitOut, minCostOut, writtenOut);
 }
 
 //-------------------------------------------------------------------------------------------
