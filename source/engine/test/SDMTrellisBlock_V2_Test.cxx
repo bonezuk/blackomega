@@ -14,9 +14,9 @@
 #include "engine/inc/SDMTrellis.h"
 #include "engine/inc/SDMTrellisBlock.h"
 #include "engine/inc/SDMTrellisBlock_V2.h"
-#include "engine/inc/SDMTrellisBlock_V3.h"
 #include "engine/inc/SDMTrellisBlock_V4.h"
 #include "engine/inc/SDMTrellisBlock_V5.h"
+#include "engine/inc/SDMTrellisBlock_V8.h"
 #include "engine/test/SDMTestUtils.h"
 
 using namespace omega;
@@ -166,42 +166,6 @@ void gateVsSDMTrellisBlock(int rate, int N)
 }
 
  //-------------------------------------------------------------------------------------------
-// Gate a / gate b for V3 (iteration 2), mirrors of the V2 gates above.
-
-void gateVsSDMTrellisV3(int rate, int N)
-{
-	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
-
-	SDMTrellis<float> ref;
-	ASSERT_TRUE(ref.init(rate, c_order, c_latency));
-	SDMTrellisBlock_V3 v3;
-	ASSERT_TRUE(v3.init(rate, c_order, c_latency, 1));
-
-	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls);
-	const std::vector<uint8_t> v3Bits = modulatePacked(v3, x, c_benchmarkNoCalls);
-
-	char name[64];
-	snprintf(name, sizeof(name), "V3 vs SDMTrellis DSD%d", rate);
-	compareGate(name, refBits, v3Bits, N, rate);
-}
-
-void gateVsSDMTrellisBlockV3(int rate, int N)
-{
-	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
-
-	SDMTrellisBlock<float> ref;
-	ASSERT_TRUE(ref.init(rate, c_order, c_latency, 4));
-	SDMTrellisBlock_V3 v3;
-	ASSERT_TRUE(v3.init(rate, c_order, c_latency, 4));
-	EXPECT_GE(N / c_benchmarkNoCalls, 4 * v3.minBlockLength());
-
-	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls, 4);
-	const std::vector<uint8_t> v3Bits = modulatePacked(v3, x, c_benchmarkNoCalls, 4);
-
-	char name[64];
-	snprintf(name, sizeof(name), "V3 vs SDMTrellisBlock DSD%d", rate);
-	compareGate(name, refBits, v3Bits, N, rate);
-}
 
  //-------------------------------------------------------------------------------------------
 // Gate a / gate b for V4 (iteration 3), mirrors of the V3 gates above.
@@ -279,6 +243,43 @@ void gateVsSDMTrellisBlockV5(int rate, int N)
 	compareGate(name, refBits, v5Bits, N, rate);
 }
 
+// Gate a / gate b for V8 (iteration 7), mirrors of the V5 gates above.
+
+void gateVsSDMTrellisV8(int rate, int N)
+{
+	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
+
+	SDMTrellis<float> ref;
+	ASSERT_TRUE(ref.init(rate, c_order, c_latency));
+	SDMTrellisBlock_V8 v8;
+	ASSERT_TRUE(v8.init(rate, c_order, c_latency, 1));
+
+	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls);
+	const std::vector<uint8_t> v8Bits = modulatePacked(v8, x, c_benchmarkNoCalls);
+
+	char name[64];
+	snprintf(name, sizeof(name), "V8 vs SDMTrellis DSD%d", rate);
+	compareGate(name, refBits, v8Bits, N, rate);
+}
+
+void gateVsSDMTrellisBlockV8(int rate, int N)
+{
+	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
+
+	SDMTrellisBlock<float> ref;
+	ASSERT_TRUE(ref.init(rate, c_order, c_latency, 4));
+	SDMTrellisBlock_V8 v8;
+	ASSERT_TRUE(v8.init(rate, c_order, c_latency, 4));
+	EXPECT_GE(N / c_benchmarkNoCalls, 4 * v8.minBlockLength());
+
+	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls, 4);
+	const std::vector<uint8_t> v8Bits = modulatePacked(v8, x, c_benchmarkNoCalls, 4);
+
+	char name[64];
+	snprintf(name, sizeof(name), "V8 vs SDMTrellisBlock DSD%d", rate);
+	compareGate(name, refBits, v8Bits, N, rate);
+}
+
 } // namespace
 
 //-------------------------------------------------------------------------------------------
@@ -313,36 +314,6 @@ TEST(SDMTrellisBlock_V2_Test, V2BlockMatchesSDMTrellisBlockDSD128)
 TEST(SDMTrellisBlock_V2_Test, V2BlockMatchesSDMTrellisBlockDSD256)
 {
 	gateVsSDMTrellisBlock(256, 1 << 22);
-}
-
-TEST(SDMTrellisBlock_V2_Test, V3MatchesSDMTrellisDSD64)
-{
-	gateVsSDMTrellisV3(c_dsdRate, 1 << 20);
-}
-
-TEST(SDMTrellisBlock_V2_Test, V3MatchesSDMTrellisDSD128)
-{
-	gateVsSDMTrellisV3(128, 1 << 21);
-}
-
-TEST(SDMTrellisBlock_V2_Test, V3MatchesSDMTrellisDSD256)
-{
-	gateVsSDMTrellisV3(256, 1 << 22);
-}
-
-TEST(SDMTrellisBlock_V2_Test, V3BlockMatchesSDMTrellisBlockDSD64)
-{
-	gateVsSDMTrellisBlockV3(c_dsdRate, 1 << 20);
-}
-
-TEST(SDMTrellisBlock_V2_Test, V3BlockMatchesSDMTrellisBlockDSD128)
-{
-	gateVsSDMTrellisBlockV3(128, 1 << 21);
-}
-
-TEST(SDMTrellisBlock_V2_Test, V3BlockMatchesSDMTrellisBlockDSD256)
-{
-	gateVsSDMTrellisBlockV3(256, 1 << 22);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -409,6 +380,39 @@ TEST(SDMTrellisBlock_V2_Test, V5BlockMatchesSDMTrellisBlockDSD128)
 TEST(SDMTrellisBlock_V2_Test, V5BlockMatchesSDMTrellisBlockDSD256)
 {
 	gateVsSDMTrellisBlockV5(256, 1 << 22);
+}
+
+// The V8 gates (iteration 7), same mirrors of the V5 gates. V8 drops V5's same-bucket
+// fixup, so the gates check the threshold, not bit-identity.
+
+TEST(SDMTrellisBlock_V2_Test, V8MatchesSDMTrellisDSD64)
+{
+	gateVsSDMTrellisV8(c_dsdRate, 1 << 20);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V8MatchesSDMTrellisDSD128)
+{
+	gateVsSDMTrellisV8(128, 1 << 21);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V8MatchesSDMTrellisDSD256)
+{
+	gateVsSDMTrellisV8(256, 1 << 22);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V8BlockMatchesSDMTrellisBlockDSD64)
+{
+	gateVsSDMTrellisBlockV8(c_dsdRate, 1 << 20);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V8BlockMatchesSDMTrellisBlockDSD128)
+{
+	gateVsSDMTrellisBlockV8(128, 1 << 21);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V8BlockMatchesSDMTrellisBlockDSD256)
+{
+	gateVsSDMTrellisBlockV8(256, 1 << 22);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -532,11 +536,6 @@ TEST(SDMTrellisBlock_V2_Test, speed_V2)
 	runSpeedBench<SDMTrellisBlock_V2>("V2");
 }
 
-TEST(SDMTrellisBlock_V2_Test, speed_V3)
-{
-	runSpeedBench<SDMTrellisBlock_V3>("V3");
-}
-
 TEST(SDMTrellisBlock_V2_Test, speed_V4)
 {
 	runSpeedBench<SDMTrellisBlock_V4>("V4");
@@ -545,4 +544,9 @@ TEST(SDMTrellisBlock_V2_Test, speed_V4)
 TEST(SDMTrellisBlock_V2_Test, speed_V5)
 {
 	runSpeedBench<SDMTrellisBlock_V5>("V5");
+}
+
+TEST(SDMTrellisBlock_V2_Test, speed_V8)
+{
+	runSpeedBench<SDMTrellisBlock_V8>("V8");
 }

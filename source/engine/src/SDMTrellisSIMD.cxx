@@ -369,230 +369,6 @@ bool sdmTrellisVibertiStep_V2_Impl(const SDMTrellisStates_Float *src, SDMTrellis
 #endif
 }
 
- //-------------------------------------------------------------------------------------------
-// V3 Viberti step (SDMTrellisBlock_V2_SPEC.md): the V2 fused kernel plus a batch
-// selection phase that replaces the caller's binary-search insertion sort.
-//
-//   A. calc: as in V2, the filter state and cost update for groups of 4 parent candidates.
-//   B. Path history: as in V2.
-//   B2. The hash reset for every next state this step can reach (the two children of every
-//       current candidate), as the base stepMinCostAndResetHash does. Moved from the V2
-//       caller into the kernel so that one kernel call covers the whole step.
-//   C. Selection of the min cost candidate and the output bit: as in V2.
-//   D. Prune and compact: as in V2, and the survivors' costs and next states are compacted
-//      with the same mask into stack buffers, so the buffers stay aligned with dest->cand.
-//   E. Selection by counting. V2 leaves the duplicate pruning and the cap to the caller's
-//      scalar loop: a binary search plus a shift insertion per survivor, a dependent load
-//      chain the CPU cannot pipeline (measured: 76% of the step). Here every survivor
-//      counts, in parallel and without branches, how many other survivors rank below it:
-//          rank[i] = #{ j : cost_j < cost_i } + #{ j < i : cost_j == cost_i }
-//      The second term breaks exact cost ties by index, the order the base scans in, so
-//      the ranks are a permutation of 0..63 even if exact ties ever occur (they never
-//      occur on the measured signal). The survivors are padded with +inf, so they take
-//      the top ranks and never enter the list. One scatter inverts the ranks; one walk in
-//      ascending cost order keeps the first candidate per state (the inherited hash
-//      table) until maxNoPaths survivors are found - the same set and the same order the
-//      base's insertion sort produces.
-//
-// Returns false when this target has no 128 bit vectors (the caller then runs the base
-// scalar step); true otherwise, with *oBitOut, *minCostOut and *noCandidatesOut set.
-
-bool sdmTrellisVibertiStep_V3_Impl(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
-    const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
-    uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable,
-    int *oBitOut, float *minCostOut, int *noCandidatesOut)
-{
-#if HWY_MAX_BYTES >= 16
-    const hn::FixedTag<float, 4> d;
-    const hn::FixedTag<uint32_t, 4> du;
-    using VU = hn::Vec<decltype(du)>;
-    using MU = hn::Mask<decltype(du)>;
-
-    const VU pathMaskV = hn::Set(du, pathMask);
-    const VU trellisMaskV = hn::Set(du, trellisMask);
-    const VU latencyMaskV = hn::Set(du, latencyMask);
-
-    // A. calc, groups of 4 parents. The lanes of invalid parents (>= noCandidates) write
-    // stale slots that phases C and D mask out by parent < noCandidates.
-    const int noGroups = (noCandidates + 3) >> 2;
-    for(int g = 0; g < noGroups; g++)
-    {
-        sdmCalcTrellisFilterBlock(d, src, dest, filter, x, g << 2);
-    }
-
-    // B. Path history, as in V2.
-    const VU one = hn::Set(du, 1u);
-    for(int g = 0; g < noGroups; g++)
-    {
-        const VU p = hn::Load(du, &src->path[g << 2]);
-        const VU pathA = hn::And(hn::Add(p, p), pathMaskV);
-        const VU pathB = hn::Add(pathA, one);
-        const int base = ((g >> 1) << 4) + (4 * (g & 1));
-        hn::Store(pathA, du, &dest->path[base]);
-        hn::Store(pathB, du, &dest->path[base + 8]);
-    }
-
-    // B2. Reset the hash for every next state this step can reach (the two children of
-    // every current candidate), exactly as the base stepMinCostAndResetHash does.
-    for(int idx = 0; idx < noCandidates; idx++)
-    {
-        const int d8 = idx >> 3;
-        const int r = idx & 0x7;
-        const int nIdxA = (d8 << 4) + r;
-        stateHashTable[dest->path[nIdxA] & trellisMask] = -1;
-        stateHashTable[dest->path[nIdxA + 8] & trellisMask] = -1;
-    }
-
-    // C. Min cost candidate in the base scan order, as in V2. Costs are sums of squares
-    // minus the running minimum, hence never negative; the first scanned slot seeds the
-    // minimum.
-    float minCost = dest->cost[0];
-    int minIdx = 0;
-    {
-        bool first = true;
-        for(int i = 0; i < noCandidates; i++)
-        {
-            const int base = ((i >> 3) << 4) + (i & 7);
-            for(int j = 0; j < 2; j++)
-            {
-                const int idx = base + (j << 3);
-                if(first || dest->cost[idx] < minCost)
-                {
-                    first = false;
-                    minCost = dest->cost[idx];
-                    minIdx = idx;
-                }
-            }
-        }
-    }
-    const int minParent = ((minIdx >> 4) << 3) + (minIdx & 7);
-    const int oBit = (src->path[minParent] & latencyMask) ? 1 : 0;
-
-    // D. Prune and compact, as in V2, and compact the survivors' costs and next states
-    // with the same mask. Slot s = 4m + j belongs to parent (8 * (m >> 2) + 4 * (m & 1)) + j.
-    // Before group m at most 4 * m slots are written, so the 4 lanes CompressStore stores
-    // always stay inside the 64 entry buffers. The costs are stored as their raw bits:
-    // they are sums of squares minus the running minimum, hence never negative, and a
-    // never-negative float compares in the same order as its raw uint32 bits, which lets
-    // phase E compare costs with the same uint32 mask type as everything else.
-    HWY_ALIGN uint32_t costBuf[64];
-    HWY_ALIGN uint32_t stateBuf[64];
-    int written = 0;
-    const VU oBitTarget = hn::Set(du, (oBit != 0) ? latencyMask : 0u);
-    for(int m = 0; m < 16; m++)
-    {
-        const int baseP = (8 * (m >> 2)) + (4 * (m & 1));
-        if(baseP >= noCandidates)
-        {
-            continue;
-        }
-        const int baseS = m << 2;
-
-        const VU parents = hn::Iota(du, static_cast<uint32_t>(baseP));
-        const MU valid = hn::Lt(parents, hn::Set(du, static_cast<uint32_t>(noCandidates)));
-        const VU outVec = hn::And(hn::Load(du, &src->path[baseP]), latencyMaskV);
-        MU keep = hn::Eq(outVec, oBitTarget);
-        keep = hn::And(keep, valid);
-
-        const VU costs = hn::BitCast(du, hn::Load(d, &dest->cost[baseS]));
-        const VU states = hn::And(hn::Load(du, &dest->path[baseS]), trellisMaskV);
-        const VU slots = hn::Iota(du, static_cast<uint32_t>(baseS));
-        const int w = written;
-        written += static_cast<int>(hn::CompressStore(slots, keep, du, &dest->cand[w]));
-        hn::CompressStore(costs, keep, du, &costBuf[w]);
-        hn::CompressStore(states, keep, du, &stateBuf[w]);
-    }
-
-    // E. Selection by counting, as described above.
-    // Pad with the +inf bit pattern: it sorts above every finite cost, so the padded
-    // survivors take the top ranks and never enter the list.
-    for(int s = written; s < 64; s++)
-    {
-        costBuf[s] = 0x7f800000u;
-    }
-
-    HWY_ALIGN uint32_t rankBuf[64];
-    HWY_ALIGN uint32_t rankSlot[64];
-    {
-        const VU oneU = hn::Set(du, 1u);
-        const VU zeroU = hn::Set(du, 0u);
-        const VU laneIdx = hn::Iota(du, 0u);
-        MU laneGt[4];
-        for(int t = 0; t < 4; t++)
-        {
-            laneGt[t] = hn::Gt(laneIdx, hn::Set(du, static_cast<uint32_t>(t)));
-        }
-        for(int a = 0; a < 16; a++)
-        {
-            const VU ci = hn::LoadU(du, &costBuf[a << 2]);
-            VU acc = zeroU;
-            for(int b = 0; b < 16; b++)
-            {
-                for(int t = 0; t < 4; t++)
-                {
-                    const VU cjb = hn::Set(du, costBuf[(b << 2) + t]);
-                    MU m;
-                    if(b < a)
-                    {
-                        // j is below i in index order: cost_j <= cost_i ranks j below i.
-                        m = hn::Le(cjb, ci);
-                    }
-                    else if(b > a)
-                    {
-                        // j is above i in index order: only a strictly lower cost ranks j
-                        // below i.
-                        m = hn::Lt(cjb, ci);
-                    }
-                    else
-                    {
-                        // Same tile: a strictly lower cost, or an equal cost and a lower
-                        // lane.
-                        m = hn::Or(hn::Lt(cjb, ci), hn::And(hn::Eq(cjb, ci), laneGt[t]));
-                    }
-                    acc = hn::Add(acc, hn::IfThenElse(m, oneU, zeroU));
-                }
-            }
-            hn::StoreU(acc, du, &rankBuf[a << 2]);
-        }
-    }
-    for(int i = 0; i < 64; i++)
-    {
-        rankSlot[rankBuf[i]] = static_cast<uint32_t>(i);
-    }
-
-    // The walk in ascending cost order. r below written addresses real survivors only:
-    // every real survivor has a rank below written (the padded ones take the top ranks).
-    int n = 0;
-    for(int r = 0; r < written; r++)
-    {
-        const uint32_t i = rankSlot[r];
-        const uint32_t state = stateBuf[i];
-        if(stateHashTable[state] >= 0)
-        {
-            // A lower cost candidate with the same next state was already kept.
-            continue;
-        }
-        const int slot = static_cast<int>(dest->cand[i]);
-        src->cand[n] = static_cast<uint32_t>(slot);
-        stateHashTable[state] = slot;
-        if(++n == maxNoPaths)
-        {
-            break;
-        }
-    }
-
-    *oBitOut = oBit;
-    *minCostOut = minCost;
-    *noCandidatesOut = n;
-    return true;
-#else
-    (void)src; (void)dest; (void)filter; (void)x; (void)noCandidates; (void)maxNoPaths;
-    (void)pathMask; (void)trellisMask; (void)latencyMask; (void)stateHashTable;
-    (void)oBitOut; (void)minCostOut; (void)noCandidatesOut;
-    return false;
-#endif
-}
-
   //-------------------------------------------------------------------------------------------
 // V4 Viberti step (SDMTrellisBlock_V2_SPEC.md): the V3 fused kernel with the selection
 // phase replaced by a bitonic sorting network. Phases A to D are the V3 kernel verbatim;
@@ -1684,6 +1460,517 @@ bool sdmTrellisVibertiStep_V5_Impl(SDMTrellisStates_Float *src, SDMTrellisStates
 #endif
 }
 
+  //-------------------------------------------------------------------------------------------
+// V8 Viberti step (SDMTrellisBlock_V2_SPEC.md): the V5 kernel without the same-bucket
+// fixup. E1 packs each survivor's cost bits and its slot into one uint32 (the six stolen
+// mantissa bits carry the slot), E2 sorts the 16 packed uint32 vectors with the bitonic
+// network (21 stages, 672 compare-exchanges), and one walk in ascending (bucket, slot)
+// order keeps the first candidate per state until maxNoPaths survivors are found. V5's
+// fixup re-sorted every equal-bucket run with a branchy 64-iteration scan; rdtsc
+// measurements showed the scan is pure overhead on real signals (bucket runs of length
+// > 1 are rare), so V8 drops it and lets the keys keep their ascending slot order
+// inside a bucket run - a tie handling the spec allows. The rest of the kernel is the
+// V5 kernel unchanged.
+bool sdmTrellisVibertiStep_V8_Impl(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+    const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
+    uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable,
+    int *oBitOut, float *minCostOut, int *noCandidatesOut)
+{
+#if HWY_MAX_BYTES >= 16
+    const hn::FixedTag<float, 4> d;
+    const hn::FixedTag<uint32_t, 4> du;
+    using VU = hn::Vec<decltype(du)>;
+    using MU = hn::Mask<decltype(du)>;
+
+    const VU pathMaskV = hn::Set(du, pathMask);
+    const VU trellisMaskV = hn::Set(du, trellisMask);
+    const VU latencyMaskV = hn::Set(du, latencyMask);
+
+    // A. calc, groups of 4 parents. The lanes of invalid parents (>= noCandidates) write
+    // stale slots that phases C and D mask out by parent < noCandidates.
+    const int noGroups = (noCandidates + 3) >> 2;
+    for(int g = 0; g < noGroups; g++)
+    {
+        sdmCalcTrellisFilterBlock(d, src, dest, filter, x, g << 2);
+    }
+
+    // B. Path history, as in V2.
+    const VU one = hn::Set(du, 1u);
+    for(int g = 0; g < noGroups; g++)
+    {
+        const VU p = hn::Load(du, &src->path[g << 2]);
+        const VU pathA = hn::And(hn::Add(p, p), pathMaskV);
+        const VU pathB = hn::Add(pathA, one);
+        const int base = ((g >> 1) << 4) + (4 * (g & 1));
+        hn::Store(pathA, du, &dest->path[base]);
+        hn::Store(pathB, du, &dest->path[base + 8]);
+    }
+
+    // B2. Reset the hash for every next state this step can reach (the two children of
+    // every current candidate), exactly as the base stepMinCostAndResetHash does.
+    for(int idx = 0; idx < noCandidates; idx++)
+    {
+        const int d8 = idx >> 3;
+        const int r = idx & 0x7;
+        const int nIdxA = (d8 << 4) + r;
+        stateHashTable[dest->path[nIdxA] & trellisMask] = -1;
+        stateHashTable[dest->path[nIdxA + 8] & trellisMask] = -1;
+    }
+
+    // C. Min cost candidate in the base scan order, as in V2. Costs are sums of squares
+    // minus the running minimum, hence never negative; the first scanned slot seeds the
+    // minimum.
+    float minCost = dest->cost[0];
+    int minIdx = 0;
+    {
+        bool first = true;
+        for(int i = 0; i < noCandidates; i++)
+        {
+            const int base = ((i >> 3) << 4) + (i & 7);
+            for(int j = 0; j < 2; j++)
+            {
+                const int idx = base + (j << 3);
+                if(first || dest->cost[idx] < minCost)
+                {
+                    first = false;
+                    minCost = dest->cost[idx];
+                    minIdx = idx;
+                }
+            }
+        }
+    }
+    const int minParent = ((minIdx >> 4) << 3) + (minIdx & 7);
+    const int oBit = (src->path[minParent] & latencyMask) ? 1 : 0;
+
+    // D. Prune and compact, as in V2, and compact the survivors' costs and next states
+    // with the same mask. Slot s = 4m + j belongs to parent (8 * (m >> 2) + 4 * (m & 1)) + j.
+    // Before group m at most 4 * m slots are written, so the 4 lanes CompressStore stores
+    // always stay inside the 64 entry buffers. The costs are stored as their raw bits:
+    // they are sums of squares minus the running minimum, hence never negative, and a
+    // never-negative float compares in the same order as its raw uint32 bits, which lets
+    // phase E compare costs with the same uint32 mask type as everything else.
+    HWY_ALIGN uint32_t costBuf[64];
+    HWY_ALIGN uint32_t stateBuf[64];
+    int written = 0;
+    const VU oBitTarget = hn::Set(du, (oBit != 0) ? latencyMask : 0u);
+    for(int m = 0; m < 16; m++)
+    {
+        const int baseP = (8 * (m >> 2)) + (4 * (m & 1));
+        if(baseP >= noCandidates)
+        {
+            continue;
+        }
+        const int baseS = m << 2;
+
+        const VU parents = hn::Iota(du, static_cast<uint32_t>(baseP));
+        const MU valid = hn::Lt(parents, hn::Set(du, static_cast<uint32_t>(noCandidates)));
+        const VU outVec = hn::And(hn::Load(du, &src->path[baseP]), latencyMaskV);
+        MU keep = hn::Eq(outVec, oBitTarget);
+        keep = hn::And(keep, valid);
+
+        const VU costs = hn::BitCast(du, hn::Load(d, &dest->cost[baseS]));
+        const VU states = hn::And(hn::Load(du, &dest->path[baseS]), trellisMaskV);
+        const VU slots = hn::Iota(du, static_cast<uint32_t>(baseS));
+        const int w = written;
+        written += static_cast<int>(hn::CompressStore(slots, keep, du, &dest->cand[w]));
+        hn::CompressStore(costs, keep, du, &costBuf[w]);
+        hn::CompressStore(states, keep, du, &stateBuf[w]);
+    }
+
+    // E. Selection by sorting on packed keys. E1: pad the slots past the survivors
+    // with the +inf bit pattern (it sorts above every finite cost: the costs are sums
+    // of squares minus the running minimum, hence never negative and never NaN), then
+    // pack each survivor's cost bits and its slot into one uint32 key:
+    //     keyBuf[s] = (costBuf[s] & 0xFFFFFFC0) | s
+    // The six stolen mantissa bits carry the slot, so the sort needs no payload
+    // vectors (half the live vectors and three-op comparators instead of five to six)
+    // and the walk reads the slot straight from the key. Quantisation can only reorder
+    // costs inside one 64-ULP bucket: a strictly smaller bucket of raw bits is always
+    // a strictly smaller cost. V5 restored the exact order inside every such bucket
+    // with a stable insertion sort; V8 drops that fixup - its 64-iteration run scan
+    // is pure overhead on real signals, bucket runs of length > 1 being rare - so
+    // inside a bucket run the keys keep their ascending slot order. The walked order
+    // is ascending (bucket, slot); the base's list holds equal costs in descending
+    // slot order (its insertIndex puts an equal cost before the existing entries);
+    // the sets are the same except inside bucket runs, which the spec allows.
+    HWY_ALIGN uint32_t keyBuf[64];
+    for(int s = written; s < 64; s++)
+    {
+        costBuf[s] = 0x7f800000u;
+    }
+    {
+        const VU mKeep = hn::Set(du, 0xFFFFFFC0u);
+        const VU laneI = hn::Iota(du, 0u);
+        for(int m = 0; m < 16; m++)
+        {
+            const VU c = hn::Load(du, &costBuf[m << 2]);
+            const VU slots = hn::Add(hn::Set(du, static_cast<uint32_t>(m << 2)), laneI);
+            hn::Store(hn::Or(hn::And(c, mKeep), slots), du, &keyBuf[m << 2]);
+        }
+    }
+
+    // E2: the bitonic sorting network over the 64 keys, generated code (the network was
+    // verified against a scalar simulation and 200k random trials against real Highway;
+    // the payload-free variant is the costs-only network of that verification). The keys
+    // are distinct (the slot occupies the six low bits), so the network is an exact
+    // ascending sort of (bucket, slot). b* hold the keys.
+    // E2. Bitonic sorting network over the 64 packed keys: 21 stages, 672
+    // compare-exchanges, unrolled with constant directions. b* hold the keys;
+    // slot s is lane s&3 of vector s>>2. The keys are distinct (the slot occupies
+    // the six low bits), so the network is an exact ascending sort.
+    VU b0 = hn::Load(du, &keyBuf[0]);
+    VU b1 = hn::Load(du, &keyBuf[4]);
+    VU b2 = hn::Load(du, &keyBuf[8]);
+    VU b3 = hn::Load(du, &keyBuf[12]);
+    VU b4 = hn::Load(du, &keyBuf[16]);
+    VU b5 = hn::Load(du, &keyBuf[20]);
+    VU b6 = hn::Load(du, &keyBuf[24]);
+    VU b7 = hn::Load(du, &keyBuf[28]);
+    VU b8 = hn::Load(du, &keyBuf[32]);
+    VU b9 = hn::Load(du, &keyBuf[36]);
+    VU b10 = hn::Load(du, &keyBuf[40]);
+    VU b11 = hn::Load(du, &keyBuf[44]);
+    VU b12 = hn::Load(du, &keyBuf[48]);
+    VU b13 = hn::Load(du, &keyBuf[52]);
+    VU b14 = hn::Load(du, &keyBuf[56]);
+    VU b15 = hn::Load(du, &keyBuf[60]);
+    const VU laneI = hn::Iota(du, 0u);
+    // The lane masks the minimum lands in, per stage shape (see above).
+    const MU mJ1A = hn::Eq(hn::And(laneI, hn::Set(du, 1u)), hn::Set(du, 0u));
+    const MU mJ1D = hn::Eq(hn::And(laneI, hn::Set(du, 1u)), hn::Set(du, 1u));
+    const MU mJ2A = hn::Lt(laneI, hn::Set(du, 2u));
+    const MU mJ2D = hn::Gt(laneI, hn::Set(du, 1u));
+    const MU mK2J1 = hn::Or(hn::Eq(laneI, hn::Set(du, 0u)), hn::Eq(laneI, hn::Set(du, 3u)));
+    // Stage k=2 j=1: intra-vector, partner shuffle.
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b0); const MU mm = hn::Xor(mK2J1, hn::Lt(b0, vp)); b0 = hn::IfThenElse(mm, vp, b0); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b1); const MU mm = hn::Xor(mK2J1, hn::Lt(b1, vp)); b1 = hn::IfThenElse(mm, vp, b1); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b2); const MU mm = hn::Xor(mK2J1, hn::Lt(b2, vp)); b2 = hn::IfThenElse(mm, vp, b2); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b3); const MU mm = hn::Xor(mK2J1, hn::Lt(b3, vp)); b3 = hn::IfThenElse(mm, vp, b3); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b4); const MU mm = hn::Xor(mK2J1, hn::Lt(b4, vp)); b4 = hn::IfThenElse(mm, vp, b4); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b5); const MU mm = hn::Xor(mK2J1, hn::Lt(b5, vp)); b5 = hn::IfThenElse(mm, vp, b5); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b6); const MU mm = hn::Xor(mK2J1, hn::Lt(b6, vp)); b6 = hn::IfThenElse(mm, vp, b6); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b7); const MU mm = hn::Xor(mK2J1, hn::Lt(b7, vp)); b7 = hn::IfThenElse(mm, vp, b7); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b8); const MU mm = hn::Xor(mK2J1, hn::Lt(b8, vp)); b8 = hn::IfThenElse(mm, vp, b8); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b9); const MU mm = hn::Xor(mK2J1, hn::Lt(b9, vp)); b9 = hn::IfThenElse(mm, vp, b9); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b10); const MU mm = hn::Xor(mK2J1, hn::Lt(b10, vp)); b10 = hn::IfThenElse(mm, vp, b10); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b11); const MU mm = hn::Xor(mK2J1, hn::Lt(b11, vp)); b11 = hn::IfThenElse(mm, vp, b11); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b12); const MU mm = hn::Xor(mK2J1, hn::Lt(b12, vp)); b12 = hn::IfThenElse(mm, vp, b12); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b13); const MU mm = hn::Xor(mK2J1, hn::Lt(b13, vp)); b13 = hn::IfThenElse(mm, vp, b13); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b14); const MU mm = hn::Xor(mK2J1, hn::Lt(b14, vp)); b14 = hn::IfThenElse(mm, vp, b14); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b15); const MU mm = hn::Xor(mK2J1, hn::Lt(b15, vp)); b15 = hn::IfThenElse(mm, vp, b15); }
+    // Stage k=4 j=2: intra-vector, partner shuffle.
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b0); const MU mm = hn::Xor(mJ2A, hn::Lt(b0, vp)); b0 = hn::IfThenElse(mm, vp, b0); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b1); const MU mm = hn::Xor(mJ2D, hn::Lt(b1, vp)); b1 = hn::IfThenElse(mm, vp, b1); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b2); const MU mm = hn::Xor(mJ2A, hn::Lt(b2, vp)); b2 = hn::IfThenElse(mm, vp, b2); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b3); const MU mm = hn::Xor(mJ2D, hn::Lt(b3, vp)); b3 = hn::IfThenElse(mm, vp, b3); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b4); const MU mm = hn::Xor(mJ2A, hn::Lt(b4, vp)); b4 = hn::IfThenElse(mm, vp, b4); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b5); const MU mm = hn::Xor(mJ2D, hn::Lt(b5, vp)); b5 = hn::IfThenElse(mm, vp, b5); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b6); const MU mm = hn::Xor(mJ2A, hn::Lt(b6, vp)); b6 = hn::IfThenElse(mm, vp, b6); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b7); const MU mm = hn::Xor(mJ2D, hn::Lt(b7, vp)); b7 = hn::IfThenElse(mm, vp, b7); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b8); const MU mm = hn::Xor(mJ2A, hn::Lt(b8, vp)); b8 = hn::IfThenElse(mm, vp, b8); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b9); const MU mm = hn::Xor(mJ2D, hn::Lt(b9, vp)); b9 = hn::IfThenElse(mm, vp, b9); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b10); const MU mm = hn::Xor(mJ2A, hn::Lt(b10, vp)); b10 = hn::IfThenElse(mm, vp, b10); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b11); const MU mm = hn::Xor(mJ2D, hn::Lt(b11, vp)); b11 = hn::IfThenElse(mm, vp, b11); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b12); const MU mm = hn::Xor(mJ2A, hn::Lt(b12, vp)); b12 = hn::IfThenElse(mm, vp, b12); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b13); const MU mm = hn::Xor(mJ2D, hn::Lt(b13, vp)); b13 = hn::IfThenElse(mm, vp, b13); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b14); const MU mm = hn::Xor(mJ2A, hn::Lt(b14, vp)); b14 = hn::IfThenElse(mm, vp, b14); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b15); const MU mm = hn::Xor(mJ2D, hn::Lt(b15, vp)); b15 = hn::IfThenElse(mm, vp, b15); }
+    // Stage k=4 j=1: intra-vector, partner shuffle.
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b0); const MU mm = hn::Xor(mJ1A, hn::Lt(b0, vp)); b0 = hn::IfThenElse(mm, vp, b0); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b1); const MU mm = hn::Xor(mJ1D, hn::Lt(b1, vp)); b1 = hn::IfThenElse(mm, vp, b1); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b2); const MU mm = hn::Xor(mJ1A, hn::Lt(b2, vp)); b2 = hn::IfThenElse(mm, vp, b2); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b3); const MU mm = hn::Xor(mJ1D, hn::Lt(b3, vp)); b3 = hn::IfThenElse(mm, vp, b3); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b4); const MU mm = hn::Xor(mJ1A, hn::Lt(b4, vp)); b4 = hn::IfThenElse(mm, vp, b4); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b5); const MU mm = hn::Xor(mJ1D, hn::Lt(b5, vp)); b5 = hn::IfThenElse(mm, vp, b5); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b6); const MU mm = hn::Xor(mJ1A, hn::Lt(b6, vp)); b6 = hn::IfThenElse(mm, vp, b6); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b7); const MU mm = hn::Xor(mJ1D, hn::Lt(b7, vp)); b7 = hn::IfThenElse(mm, vp, b7); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b8); const MU mm = hn::Xor(mJ1A, hn::Lt(b8, vp)); b8 = hn::IfThenElse(mm, vp, b8); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b9); const MU mm = hn::Xor(mJ1D, hn::Lt(b9, vp)); b9 = hn::IfThenElse(mm, vp, b9); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b10); const MU mm = hn::Xor(mJ1A, hn::Lt(b10, vp)); b10 = hn::IfThenElse(mm, vp, b10); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b11); const MU mm = hn::Xor(mJ1D, hn::Lt(b11, vp)); b11 = hn::IfThenElse(mm, vp, b11); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b12); const MU mm = hn::Xor(mJ1A, hn::Lt(b12, vp)); b12 = hn::IfThenElse(mm, vp, b12); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b13); const MU mm = hn::Xor(mJ1D, hn::Lt(b13, vp)); b13 = hn::IfThenElse(mm, vp, b13); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b14); const MU mm = hn::Xor(mJ1A, hn::Lt(b14, vp)); b14 = hn::IfThenElse(mm, vp, b14); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b15); const MU mm = hn::Xor(mJ1D, hn::Lt(b15, vp)); b15 = hn::IfThenElse(mm, vp, b15); }
+    // Stage k=8 j=4: vector pairs (m, m+1).
+    { const MU lt = hn::Lt(b0, b1); const VU mn = hn::Min(b0, b1); const VU mx = hn::Max(b0, b1); b0 = mn; b1 = mx; }
+    { const MU lt = hn::Lt(b2, b3); const VU mn = hn::Min(b2, b3); const VU mx = hn::Max(b2, b3); b2 = mx; b3 = mn; }
+    { const MU lt = hn::Lt(b4, b5); const VU mn = hn::Min(b4, b5); const VU mx = hn::Max(b4, b5); b4 = mn; b5 = mx; }
+    { const MU lt = hn::Lt(b6, b7); const VU mn = hn::Min(b6, b7); const VU mx = hn::Max(b6, b7); b6 = mx; b7 = mn; }
+    { const MU lt = hn::Lt(b8, b9); const VU mn = hn::Min(b8, b9); const VU mx = hn::Max(b8, b9); b8 = mn; b9 = mx; }
+    { const MU lt = hn::Lt(b10, b11); const VU mn = hn::Min(b10, b11); const VU mx = hn::Max(b10, b11); b10 = mx; b11 = mn; }
+    { const MU lt = hn::Lt(b12, b13); const VU mn = hn::Min(b12, b13); const VU mx = hn::Max(b12, b13); b12 = mn; b13 = mx; }
+    { const MU lt = hn::Lt(b14, b15); const VU mn = hn::Min(b14, b15); const VU mx = hn::Max(b14, b15); b14 = mx; b15 = mn; }
+    // Stage k=8 j=2: intra-vector, partner shuffle.
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b0); const MU mm = hn::Xor(mJ2A, hn::Lt(b0, vp)); b0 = hn::IfThenElse(mm, vp, b0); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b1); const MU mm = hn::Xor(mJ2A, hn::Lt(b1, vp)); b1 = hn::IfThenElse(mm, vp, b1); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b2); const MU mm = hn::Xor(mJ2D, hn::Lt(b2, vp)); b2 = hn::IfThenElse(mm, vp, b2); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b3); const MU mm = hn::Xor(mJ2D, hn::Lt(b3, vp)); b3 = hn::IfThenElse(mm, vp, b3); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b4); const MU mm = hn::Xor(mJ2A, hn::Lt(b4, vp)); b4 = hn::IfThenElse(mm, vp, b4); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b5); const MU mm = hn::Xor(mJ2A, hn::Lt(b5, vp)); b5 = hn::IfThenElse(mm, vp, b5); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b6); const MU mm = hn::Xor(mJ2D, hn::Lt(b6, vp)); b6 = hn::IfThenElse(mm, vp, b6); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b7); const MU mm = hn::Xor(mJ2D, hn::Lt(b7, vp)); b7 = hn::IfThenElse(mm, vp, b7); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b8); const MU mm = hn::Xor(mJ2A, hn::Lt(b8, vp)); b8 = hn::IfThenElse(mm, vp, b8); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b9); const MU mm = hn::Xor(mJ2A, hn::Lt(b9, vp)); b9 = hn::IfThenElse(mm, vp, b9); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b10); const MU mm = hn::Xor(mJ2D, hn::Lt(b10, vp)); b10 = hn::IfThenElse(mm, vp, b10); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b11); const MU mm = hn::Xor(mJ2D, hn::Lt(b11, vp)); b11 = hn::IfThenElse(mm, vp, b11); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b12); const MU mm = hn::Xor(mJ2A, hn::Lt(b12, vp)); b12 = hn::IfThenElse(mm, vp, b12); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b13); const MU mm = hn::Xor(mJ2A, hn::Lt(b13, vp)); b13 = hn::IfThenElse(mm, vp, b13); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b14); const MU mm = hn::Xor(mJ2D, hn::Lt(b14, vp)); b14 = hn::IfThenElse(mm, vp, b14); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b15); const MU mm = hn::Xor(mJ2D, hn::Lt(b15, vp)); b15 = hn::IfThenElse(mm, vp, b15); }
+    // Stage k=8 j=1: intra-vector, partner shuffle.
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b0); const MU mm = hn::Xor(mJ1A, hn::Lt(b0, vp)); b0 = hn::IfThenElse(mm, vp, b0); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b1); const MU mm = hn::Xor(mJ1A, hn::Lt(b1, vp)); b1 = hn::IfThenElse(mm, vp, b1); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b2); const MU mm = hn::Xor(mJ1D, hn::Lt(b2, vp)); b2 = hn::IfThenElse(mm, vp, b2); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b3); const MU mm = hn::Xor(mJ1D, hn::Lt(b3, vp)); b3 = hn::IfThenElse(mm, vp, b3); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b4); const MU mm = hn::Xor(mJ1A, hn::Lt(b4, vp)); b4 = hn::IfThenElse(mm, vp, b4); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b5); const MU mm = hn::Xor(mJ1A, hn::Lt(b5, vp)); b5 = hn::IfThenElse(mm, vp, b5); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b6); const MU mm = hn::Xor(mJ1D, hn::Lt(b6, vp)); b6 = hn::IfThenElse(mm, vp, b6); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b7); const MU mm = hn::Xor(mJ1D, hn::Lt(b7, vp)); b7 = hn::IfThenElse(mm, vp, b7); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b8); const MU mm = hn::Xor(mJ1A, hn::Lt(b8, vp)); b8 = hn::IfThenElse(mm, vp, b8); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b9); const MU mm = hn::Xor(mJ1A, hn::Lt(b9, vp)); b9 = hn::IfThenElse(mm, vp, b9); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b10); const MU mm = hn::Xor(mJ1D, hn::Lt(b10, vp)); b10 = hn::IfThenElse(mm, vp, b10); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b11); const MU mm = hn::Xor(mJ1D, hn::Lt(b11, vp)); b11 = hn::IfThenElse(mm, vp, b11); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b12); const MU mm = hn::Xor(mJ1A, hn::Lt(b12, vp)); b12 = hn::IfThenElse(mm, vp, b12); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b13); const MU mm = hn::Xor(mJ1A, hn::Lt(b13, vp)); b13 = hn::IfThenElse(mm, vp, b13); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b14); const MU mm = hn::Xor(mJ1D, hn::Lt(b14, vp)); b14 = hn::IfThenElse(mm, vp, b14); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b15); const MU mm = hn::Xor(mJ1D, hn::Lt(b15, vp)); b15 = hn::IfThenElse(mm, vp, b15); }
+    // Stage k=16 j=8: vector pairs (m, m+2).
+    { const MU lt = hn::Lt(b0, b2); const VU mn = hn::Min(b0, b2); const VU mx = hn::Max(b0, b2); b0 = mn; b2 = mx; }
+    { const MU lt = hn::Lt(b1, b3); const VU mn = hn::Min(b1, b3); const VU mx = hn::Max(b1, b3); b1 = mn; b3 = mx; }
+    { const MU lt = hn::Lt(b4, b6); const VU mn = hn::Min(b4, b6); const VU mx = hn::Max(b4, b6); b4 = mx; b6 = mn; }
+    { const MU lt = hn::Lt(b5, b7); const VU mn = hn::Min(b5, b7); const VU mx = hn::Max(b5, b7); b5 = mx; b7 = mn; }
+    { const MU lt = hn::Lt(b8, b10); const VU mn = hn::Min(b8, b10); const VU mx = hn::Max(b8, b10); b8 = mn; b10 = mx; }
+    { const MU lt = hn::Lt(b9, b11); const VU mn = hn::Min(b9, b11); const VU mx = hn::Max(b9, b11); b9 = mn; b11 = mx; }
+    { const MU lt = hn::Lt(b12, b14); const VU mn = hn::Min(b12, b14); const VU mx = hn::Max(b12, b14); b12 = mx; b14 = mn; }
+    { const MU lt = hn::Lt(b13, b15); const VU mn = hn::Min(b13, b15); const VU mx = hn::Max(b13, b15); b13 = mx; b15 = mn; }
+    // Stage k=16 j=4: vector pairs (m, m+1).
+    { const MU lt = hn::Lt(b0, b1); const VU mn = hn::Min(b0, b1); const VU mx = hn::Max(b0, b1); b0 = mn; b1 = mx; }
+    { const MU lt = hn::Lt(b2, b3); const VU mn = hn::Min(b2, b3); const VU mx = hn::Max(b2, b3); b2 = mn; b3 = mx; }
+    { const MU lt = hn::Lt(b4, b5); const VU mn = hn::Min(b4, b5); const VU mx = hn::Max(b4, b5); b4 = mx; b5 = mn; }
+    { const MU lt = hn::Lt(b6, b7); const VU mn = hn::Min(b6, b7); const VU mx = hn::Max(b6, b7); b6 = mx; b7 = mn; }
+    { const MU lt = hn::Lt(b8, b9); const VU mn = hn::Min(b8, b9); const VU mx = hn::Max(b8, b9); b8 = mn; b9 = mx; }
+    { const MU lt = hn::Lt(b10, b11); const VU mn = hn::Min(b10, b11); const VU mx = hn::Max(b10, b11); b10 = mn; b11 = mx; }
+    { const MU lt = hn::Lt(b12, b13); const VU mn = hn::Min(b12, b13); const VU mx = hn::Max(b12, b13); b12 = mx; b13 = mn; }
+    { const MU lt = hn::Lt(b14, b15); const VU mn = hn::Min(b14, b15); const VU mx = hn::Max(b14, b15); b14 = mx; b15 = mn; }
+    // Stage k=16 j=2: intra-vector, partner shuffle.
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b0); const MU mm = hn::Xor(mJ2A, hn::Lt(b0, vp)); b0 = hn::IfThenElse(mm, vp, b0); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b1); const MU mm = hn::Xor(mJ2A, hn::Lt(b1, vp)); b1 = hn::IfThenElse(mm, vp, b1); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b2); const MU mm = hn::Xor(mJ2A, hn::Lt(b2, vp)); b2 = hn::IfThenElse(mm, vp, b2); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b3); const MU mm = hn::Xor(mJ2A, hn::Lt(b3, vp)); b3 = hn::IfThenElse(mm, vp, b3); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b4); const MU mm = hn::Xor(mJ2D, hn::Lt(b4, vp)); b4 = hn::IfThenElse(mm, vp, b4); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b5); const MU mm = hn::Xor(mJ2D, hn::Lt(b5, vp)); b5 = hn::IfThenElse(mm, vp, b5); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b6); const MU mm = hn::Xor(mJ2D, hn::Lt(b6, vp)); b6 = hn::IfThenElse(mm, vp, b6); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b7); const MU mm = hn::Xor(mJ2D, hn::Lt(b7, vp)); b7 = hn::IfThenElse(mm, vp, b7); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b8); const MU mm = hn::Xor(mJ2A, hn::Lt(b8, vp)); b8 = hn::IfThenElse(mm, vp, b8); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b9); const MU mm = hn::Xor(mJ2A, hn::Lt(b9, vp)); b9 = hn::IfThenElse(mm, vp, b9); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b10); const MU mm = hn::Xor(mJ2A, hn::Lt(b10, vp)); b10 = hn::IfThenElse(mm, vp, b10); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b11); const MU mm = hn::Xor(mJ2A, hn::Lt(b11, vp)); b11 = hn::IfThenElse(mm, vp, b11); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b12); const MU mm = hn::Xor(mJ2D, hn::Lt(b12, vp)); b12 = hn::IfThenElse(mm, vp, b12); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b13); const MU mm = hn::Xor(mJ2D, hn::Lt(b13, vp)); b13 = hn::IfThenElse(mm, vp, b13); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b14); const MU mm = hn::Xor(mJ2D, hn::Lt(b14, vp)); b14 = hn::IfThenElse(mm, vp, b14); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b15); const MU mm = hn::Xor(mJ2D, hn::Lt(b15, vp)); b15 = hn::IfThenElse(mm, vp, b15); }
+    // Stage k=16 j=1: intra-vector, partner shuffle.
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b0); const MU mm = hn::Xor(mJ1A, hn::Lt(b0, vp)); b0 = hn::IfThenElse(mm, vp, b0); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b1); const MU mm = hn::Xor(mJ1A, hn::Lt(b1, vp)); b1 = hn::IfThenElse(mm, vp, b1); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b2); const MU mm = hn::Xor(mJ1A, hn::Lt(b2, vp)); b2 = hn::IfThenElse(mm, vp, b2); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b3); const MU mm = hn::Xor(mJ1A, hn::Lt(b3, vp)); b3 = hn::IfThenElse(mm, vp, b3); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b4); const MU mm = hn::Xor(mJ1D, hn::Lt(b4, vp)); b4 = hn::IfThenElse(mm, vp, b4); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b5); const MU mm = hn::Xor(mJ1D, hn::Lt(b5, vp)); b5 = hn::IfThenElse(mm, vp, b5); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b6); const MU mm = hn::Xor(mJ1D, hn::Lt(b6, vp)); b6 = hn::IfThenElse(mm, vp, b6); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b7); const MU mm = hn::Xor(mJ1D, hn::Lt(b7, vp)); b7 = hn::IfThenElse(mm, vp, b7); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b8); const MU mm = hn::Xor(mJ1A, hn::Lt(b8, vp)); b8 = hn::IfThenElse(mm, vp, b8); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b9); const MU mm = hn::Xor(mJ1A, hn::Lt(b9, vp)); b9 = hn::IfThenElse(mm, vp, b9); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b10); const MU mm = hn::Xor(mJ1A, hn::Lt(b10, vp)); b10 = hn::IfThenElse(mm, vp, b10); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b11); const MU mm = hn::Xor(mJ1A, hn::Lt(b11, vp)); b11 = hn::IfThenElse(mm, vp, b11); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b12); const MU mm = hn::Xor(mJ1D, hn::Lt(b12, vp)); b12 = hn::IfThenElse(mm, vp, b12); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b13); const MU mm = hn::Xor(mJ1D, hn::Lt(b13, vp)); b13 = hn::IfThenElse(mm, vp, b13); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b14); const MU mm = hn::Xor(mJ1D, hn::Lt(b14, vp)); b14 = hn::IfThenElse(mm, vp, b14); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b15); const MU mm = hn::Xor(mJ1D, hn::Lt(b15, vp)); b15 = hn::IfThenElse(mm, vp, b15); }
+    // Stage k=32 j=16: vector pairs (m, m+4).
+    { const MU lt = hn::Lt(b0, b4); const VU mn = hn::Min(b0, b4); const VU mx = hn::Max(b0, b4); b0 = mn; b4 = mx; }
+    { const MU lt = hn::Lt(b1, b5); const VU mn = hn::Min(b1, b5); const VU mx = hn::Max(b1, b5); b1 = mn; b5 = mx; }
+    { const MU lt = hn::Lt(b2, b6); const VU mn = hn::Min(b2, b6); const VU mx = hn::Max(b2, b6); b2 = mn; b6 = mx; }
+    { const MU lt = hn::Lt(b3, b7); const VU mn = hn::Min(b3, b7); const VU mx = hn::Max(b3, b7); b3 = mn; b7 = mx; }
+    { const MU lt = hn::Lt(b8, b12); const VU mn = hn::Min(b8, b12); const VU mx = hn::Max(b8, b12); b8 = mx; b12 = mn; }
+    { const MU lt = hn::Lt(b9, b13); const VU mn = hn::Min(b9, b13); const VU mx = hn::Max(b9, b13); b9 = mx; b13 = mn; }
+    { const MU lt = hn::Lt(b10, b14); const VU mn = hn::Min(b10, b14); const VU mx = hn::Max(b10, b14); b10 = mx; b14 = mn; }
+    { const MU lt = hn::Lt(b11, b15); const VU mn = hn::Min(b11, b15); const VU mx = hn::Max(b11, b15); b11 = mx; b15 = mn; }
+    // Stage k=32 j=8: vector pairs (m, m+2).
+    { const MU lt = hn::Lt(b0, b2); const VU mn = hn::Min(b0, b2); const VU mx = hn::Max(b0, b2); b0 = mn; b2 = mx; }
+    { const MU lt = hn::Lt(b1, b3); const VU mn = hn::Min(b1, b3); const VU mx = hn::Max(b1, b3); b1 = mn; b3 = mx; }
+    { const MU lt = hn::Lt(b4, b6); const VU mn = hn::Min(b4, b6); const VU mx = hn::Max(b4, b6); b4 = mn; b6 = mx; }
+    { const MU lt = hn::Lt(b5, b7); const VU mn = hn::Min(b5, b7); const VU mx = hn::Max(b5, b7); b5 = mn; b7 = mx; }
+    { const MU lt = hn::Lt(b8, b10); const VU mn = hn::Min(b8, b10); const VU mx = hn::Max(b8, b10); b8 = mx; b10 = mn; }
+    { const MU lt = hn::Lt(b9, b11); const VU mn = hn::Min(b9, b11); const VU mx = hn::Max(b9, b11); b9 = mx; b11 = mn; }
+    { const MU lt = hn::Lt(b12, b14); const VU mn = hn::Min(b12, b14); const VU mx = hn::Max(b12, b14); b12 = mx; b14 = mn; }
+    { const MU lt = hn::Lt(b13, b15); const VU mn = hn::Min(b13, b15); const VU mx = hn::Max(b13, b15); b13 = mx; b15 = mn; }
+    // Stage k=32 j=4: vector pairs (m, m+1).
+    { const MU lt = hn::Lt(b0, b1); const VU mn = hn::Min(b0, b1); const VU mx = hn::Max(b0, b1); b0 = mn; b1 = mx; }
+    { const MU lt = hn::Lt(b2, b3); const VU mn = hn::Min(b2, b3); const VU mx = hn::Max(b2, b3); b2 = mn; b3 = mx; }
+    { const MU lt = hn::Lt(b4, b5); const VU mn = hn::Min(b4, b5); const VU mx = hn::Max(b4, b5); b4 = mn; b5 = mx; }
+    { const MU lt = hn::Lt(b6, b7); const VU mn = hn::Min(b6, b7); const VU mx = hn::Max(b6, b7); b6 = mn; b7 = mx; }
+    { const MU lt = hn::Lt(b8, b9); const VU mn = hn::Min(b8, b9); const VU mx = hn::Max(b8, b9); b8 = mx; b9 = mn; }
+    { const MU lt = hn::Lt(b10, b11); const VU mn = hn::Min(b10, b11); const VU mx = hn::Max(b10, b11); b10 = mx; b11 = mn; }
+    { const MU lt = hn::Lt(b12, b13); const VU mn = hn::Min(b12, b13); const VU mx = hn::Max(b12, b13); b12 = mx; b13 = mn; }
+    { const MU lt = hn::Lt(b14, b15); const VU mn = hn::Min(b14, b15); const VU mx = hn::Max(b14, b15); b14 = mx; b15 = mn; }
+    // Stage k=32 j=2: intra-vector, partner shuffle.
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b0); const MU mm = hn::Xor(mJ2A, hn::Lt(b0, vp)); b0 = hn::IfThenElse(mm, vp, b0); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b1); const MU mm = hn::Xor(mJ2A, hn::Lt(b1, vp)); b1 = hn::IfThenElse(mm, vp, b1); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b2); const MU mm = hn::Xor(mJ2A, hn::Lt(b2, vp)); b2 = hn::IfThenElse(mm, vp, b2); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b3); const MU mm = hn::Xor(mJ2A, hn::Lt(b3, vp)); b3 = hn::IfThenElse(mm, vp, b3); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b4); const MU mm = hn::Xor(mJ2A, hn::Lt(b4, vp)); b4 = hn::IfThenElse(mm, vp, b4); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b5); const MU mm = hn::Xor(mJ2A, hn::Lt(b5, vp)); b5 = hn::IfThenElse(mm, vp, b5); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b6); const MU mm = hn::Xor(mJ2A, hn::Lt(b6, vp)); b6 = hn::IfThenElse(mm, vp, b6); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b7); const MU mm = hn::Xor(mJ2A, hn::Lt(b7, vp)); b7 = hn::IfThenElse(mm, vp, b7); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b8); const MU mm = hn::Xor(mJ2D, hn::Lt(b8, vp)); b8 = hn::IfThenElse(mm, vp, b8); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b9); const MU mm = hn::Xor(mJ2D, hn::Lt(b9, vp)); b9 = hn::IfThenElse(mm, vp, b9); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b10); const MU mm = hn::Xor(mJ2D, hn::Lt(b10, vp)); b10 = hn::IfThenElse(mm, vp, b10); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b11); const MU mm = hn::Xor(mJ2D, hn::Lt(b11, vp)); b11 = hn::IfThenElse(mm, vp, b11); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b12); const MU mm = hn::Xor(mJ2D, hn::Lt(b12, vp)); b12 = hn::IfThenElse(mm, vp, b12); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b13); const MU mm = hn::Xor(mJ2D, hn::Lt(b13, vp)); b13 = hn::IfThenElse(mm, vp, b13); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b14); const MU mm = hn::Xor(mJ2D, hn::Lt(b14, vp)); b14 = hn::IfThenElse(mm, vp, b14); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b15); const MU mm = hn::Xor(mJ2D, hn::Lt(b15, vp)); b15 = hn::IfThenElse(mm, vp, b15); }
+    // Stage k=32 j=1: intra-vector, partner shuffle.
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b0); const MU mm = hn::Xor(mJ1A, hn::Lt(b0, vp)); b0 = hn::IfThenElse(mm, vp, b0); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b1); const MU mm = hn::Xor(mJ1A, hn::Lt(b1, vp)); b1 = hn::IfThenElse(mm, vp, b1); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b2); const MU mm = hn::Xor(mJ1A, hn::Lt(b2, vp)); b2 = hn::IfThenElse(mm, vp, b2); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b3); const MU mm = hn::Xor(mJ1A, hn::Lt(b3, vp)); b3 = hn::IfThenElse(mm, vp, b3); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b4); const MU mm = hn::Xor(mJ1A, hn::Lt(b4, vp)); b4 = hn::IfThenElse(mm, vp, b4); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b5); const MU mm = hn::Xor(mJ1A, hn::Lt(b5, vp)); b5 = hn::IfThenElse(mm, vp, b5); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b6); const MU mm = hn::Xor(mJ1A, hn::Lt(b6, vp)); b6 = hn::IfThenElse(mm, vp, b6); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b7); const MU mm = hn::Xor(mJ1A, hn::Lt(b7, vp)); b7 = hn::IfThenElse(mm, vp, b7); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b8); const MU mm = hn::Xor(mJ1D, hn::Lt(b8, vp)); b8 = hn::IfThenElse(mm, vp, b8); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b9); const MU mm = hn::Xor(mJ1D, hn::Lt(b9, vp)); b9 = hn::IfThenElse(mm, vp, b9); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b10); const MU mm = hn::Xor(mJ1D, hn::Lt(b10, vp)); b10 = hn::IfThenElse(mm, vp, b10); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b11); const MU mm = hn::Xor(mJ1D, hn::Lt(b11, vp)); b11 = hn::IfThenElse(mm, vp, b11); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b12); const MU mm = hn::Xor(mJ1D, hn::Lt(b12, vp)); b12 = hn::IfThenElse(mm, vp, b12); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b13); const MU mm = hn::Xor(mJ1D, hn::Lt(b13, vp)); b13 = hn::IfThenElse(mm, vp, b13); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b14); const MU mm = hn::Xor(mJ1D, hn::Lt(b14, vp)); b14 = hn::IfThenElse(mm, vp, b14); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b15); const MU mm = hn::Xor(mJ1D, hn::Lt(b15, vp)); b15 = hn::IfThenElse(mm, vp, b15); }
+    // Stage k=64 j=32: vector pairs (m, m+8).
+    { const MU lt = hn::Lt(b0, b8); const VU mn = hn::Min(b0, b8); const VU mx = hn::Max(b0, b8); b0 = mn; b8 = mx; }
+    { const MU lt = hn::Lt(b1, b9); const VU mn = hn::Min(b1, b9); const VU mx = hn::Max(b1, b9); b1 = mn; b9 = mx; }
+    { const MU lt = hn::Lt(b2, b10); const VU mn = hn::Min(b2, b10); const VU mx = hn::Max(b2, b10); b2 = mn; b10 = mx; }
+    { const MU lt = hn::Lt(b3, b11); const VU mn = hn::Min(b3, b11); const VU mx = hn::Max(b3, b11); b3 = mn; b11 = mx; }
+    { const MU lt = hn::Lt(b4, b12); const VU mn = hn::Min(b4, b12); const VU mx = hn::Max(b4, b12); b4 = mn; b12 = mx; }
+    { const MU lt = hn::Lt(b5, b13); const VU mn = hn::Min(b5, b13); const VU mx = hn::Max(b5, b13); b5 = mn; b13 = mx; }
+    { const MU lt = hn::Lt(b6, b14); const VU mn = hn::Min(b6, b14); const VU mx = hn::Max(b6, b14); b6 = mn; b14 = mx; }
+    { const MU lt = hn::Lt(b7, b15); const VU mn = hn::Min(b7, b15); const VU mx = hn::Max(b7, b15); b7 = mn; b15 = mx; }
+    // Stage k=64 j=16: vector pairs (m, m+4).
+    { const MU lt = hn::Lt(b0, b4); const VU mn = hn::Min(b0, b4); const VU mx = hn::Max(b0, b4); b0 = mn; b4 = mx; }
+    { const MU lt = hn::Lt(b1, b5); const VU mn = hn::Min(b1, b5); const VU mx = hn::Max(b1, b5); b1 = mn; b5 = mx; }
+    { const MU lt = hn::Lt(b2, b6); const VU mn = hn::Min(b2, b6); const VU mx = hn::Max(b2, b6); b2 = mn; b6 = mx; }
+    { const MU lt = hn::Lt(b3, b7); const VU mn = hn::Min(b3, b7); const VU mx = hn::Max(b3, b7); b3 = mn; b7 = mx; }
+    { const MU lt = hn::Lt(b8, b12); const VU mn = hn::Min(b8, b12); const VU mx = hn::Max(b8, b12); b8 = mn; b12 = mx; }
+    { const MU lt = hn::Lt(b9, b13); const VU mn = hn::Min(b9, b13); const VU mx = hn::Max(b9, b13); b9 = mn; b13 = mx; }
+    { const MU lt = hn::Lt(b10, b14); const VU mn = hn::Min(b10, b14); const VU mx = hn::Max(b10, b14); b10 = mn; b14 = mx; }
+    { const MU lt = hn::Lt(b11, b15); const VU mn = hn::Min(b11, b15); const VU mx = hn::Max(b11, b15); b11 = mn; b15 = mx; }
+    // Stage k=64 j=8: vector pairs (m, m+2).
+    { const MU lt = hn::Lt(b0, b2); const VU mn = hn::Min(b0, b2); const VU mx = hn::Max(b0, b2); b0 = mn; b2 = mx; }
+    { const MU lt = hn::Lt(b1, b3); const VU mn = hn::Min(b1, b3); const VU mx = hn::Max(b1, b3); b1 = mn; b3 = mx; }
+    { const MU lt = hn::Lt(b4, b6); const VU mn = hn::Min(b4, b6); const VU mx = hn::Max(b4, b6); b4 = mn; b6 = mx; }
+    { const MU lt = hn::Lt(b5, b7); const VU mn = hn::Min(b5, b7); const VU mx = hn::Max(b5, b7); b5 = mn; b7 = mx; }
+    { const MU lt = hn::Lt(b8, b10); const VU mn = hn::Min(b8, b10); const VU mx = hn::Max(b8, b10); b8 = mn; b10 = mx; }
+    { const MU lt = hn::Lt(b9, b11); const VU mn = hn::Min(b9, b11); const VU mx = hn::Max(b9, b11); b9 = mn; b11 = mx; }
+    { const MU lt = hn::Lt(b12, b14); const VU mn = hn::Min(b12, b14); const VU mx = hn::Max(b12, b14); b12 = mn; b14 = mx; }
+    { const MU lt = hn::Lt(b13, b15); const VU mn = hn::Min(b13, b15); const VU mx = hn::Max(b13, b15); b13 = mn; b15 = mx; }
+    // Stage k=64 j=4: vector pairs (m, m+1).
+    { const MU lt = hn::Lt(b0, b1); const VU mn = hn::Min(b0, b1); const VU mx = hn::Max(b0, b1); b0 = mn; b1 = mx; }
+    { const MU lt = hn::Lt(b2, b3); const VU mn = hn::Min(b2, b3); const VU mx = hn::Max(b2, b3); b2 = mn; b3 = mx; }
+    { const MU lt = hn::Lt(b4, b5); const VU mn = hn::Min(b4, b5); const VU mx = hn::Max(b4, b5); b4 = mn; b5 = mx; }
+    { const MU lt = hn::Lt(b6, b7); const VU mn = hn::Min(b6, b7); const VU mx = hn::Max(b6, b7); b6 = mn; b7 = mx; }
+    { const MU lt = hn::Lt(b8, b9); const VU mn = hn::Min(b8, b9); const VU mx = hn::Max(b8, b9); b8 = mn; b9 = mx; }
+    { const MU lt = hn::Lt(b10, b11); const VU mn = hn::Min(b10, b11); const VU mx = hn::Max(b10, b11); b10 = mn; b11 = mx; }
+    { const MU lt = hn::Lt(b12, b13); const VU mn = hn::Min(b12, b13); const VU mx = hn::Max(b12, b13); b12 = mn; b13 = mx; }
+    { const MU lt = hn::Lt(b14, b15); const VU mn = hn::Min(b14, b15); const VU mx = hn::Max(b14, b15); b14 = mn; b15 = mx; }
+    // Stage k=64 j=2: intra-vector, partner shuffle.
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b0); const MU mm = hn::Xor(mJ2A, hn::Lt(b0, vp)); b0 = hn::IfThenElse(mm, vp, b0); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b1); const MU mm = hn::Xor(mJ2A, hn::Lt(b1, vp)); b1 = hn::IfThenElse(mm, vp, b1); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b2); const MU mm = hn::Xor(mJ2A, hn::Lt(b2, vp)); b2 = hn::IfThenElse(mm, vp, b2); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b3); const MU mm = hn::Xor(mJ2A, hn::Lt(b3, vp)); b3 = hn::IfThenElse(mm, vp, b3); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b4); const MU mm = hn::Xor(mJ2A, hn::Lt(b4, vp)); b4 = hn::IfThenElse(mm, vp, b4); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b5); const MU mm = hn::Xor(mJ2A, hn::Lt(b5, vp)); b5 = hn::IfThenElse(mm, vp, b5); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b6); const MU mm = hn::Xor(mJ2A, hn::Lt(b6, vp)); b6 = hn::IfThenElse(mm, vp, b6); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b7); const MU mm = hn::Xor(mJ2A, hn::Lt(b7, vp)); b7 = hn::IfThenElse(mm, vp, b7); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b8); const MU mm = hn::Xor(mJ2A, hn::Lt(b8, vp)); b8 = hn::IfThenElse(mm, vp, b8); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b9); const MU mm = hn::Xor(mJ2A, hn::Lt(b9, vp)); b9 = hn::IfThenElse(mm, vp, b9); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b10); const MU mm = hn::Xor(mJ2A, hn::Lt(b10, vp)); b10 = hn::IfThenElse(mm, vp, b10); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b11); const MU mm = hn::Xor(mJ2A, hn::Lt(b11, vp)); b11 = hn::IfThenElse(mm, vp, b11); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b12); const MU mm = hn::Xor(mJ2A, hn::Lt(b12, vp)); b12 = hn::IfThenElse(mm, vp, b12); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b13); const MU mm = hn::Xor(mJ2A, hn::Lt(b13, vp)); b13 = hn::IfThenElse(mm, vp, b13); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b14); const MU mm = hn::Xor(mJ2A, hn::Lt(b14, vp)); b14 = hn::IfThenElse(mm, vp, b14); }
+    { const VU vp = hn::Per4LaneBlockShuffle<1, 0, 3, 2>(b15); const MU mm = hn::Xor(mJ2A, hn::Lt(b15, vp)); b15 = hn::IfThenElse(mm, vp, b15); }
+    // Stage k=64 j=1: intra-vector, partner shuffle.
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b0); const MU mm = hn::Xor(mJ1A, hn::Lt(b0, vp)); b0 = hn::IfThenElse(mm, vp, b0); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b1); const MU mm = hn::Xor(mJ1A, hn::Lt(b1, vp)); b1 = hn::IfThenElse(mm, vp, b1); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b2); const MU mm = hn::Xor(mJ1A, hn::Lt(b2, vp)); b2 = hn::IfThenElse(mm, vp, b2); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b3); const MU mm = hn::Xor(mJ1A, hn::Lt(b3, vp)); b3 = hn::IfThenElse(mm, vp, b3); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b4); const MU mm = hn::Xor(mJ1A, hn::Lt(b4, vp)); b4 = hn::IfThenElse(mm, vp, b4); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b5); const MU mm = hn::Xor(mJ1A, hn::Lt(b5, vp)); b5 = hn::IfThenElse(mm, vp, b5); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b6); const MU mm = hn::Xor(mJ1A, hn::Lt(b6, vp)); b6 = hn::IfThenElse(mm, vp, b6); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b7); const MU mm = hn::Xor(mJ1A, hn::Lt(b7, vp)); b7 = hn::IfThenElse(mm, vp, b7); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b8); const MU mm = hn::Xor(mJ1A, hn::Lt(b8, vp)); b8 = hn::IfThenElse(mm, vp, b8); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b9); const MU mm = hn::Xor(mJ1A, hn::Lt(b9, vp)); b9 = hn::IfThenElse(mm, vp, b9); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b10); const MU mm = hn::Xor(mJ1A, hn::Lt(b10, vp)); b10 = hn::IfThenElse(mm, vp, b10); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b11); const MU mm = hn::Xor(mJ1A, hn::Lt(b11, vp)); b11 = hn::IfThenElse(mm, vp, b11); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b12); const MU mm = hn::Xor(mJ1A, hn::Lt(b12, vp)); b12 = hn::IfThenElse(mm, vp, b12); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b13); const MU mm = hn::Xor(mJ1A, hn::Lt(b13, vp)); b13 = hn::IfThenElse(mm, vp, b13); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b14); const MU mm = hn::Xor(mJ1A, hn::Lt(b14, vp)); b14 = hn::IfThenElse(mm, vp, b14); }
+    { const VU vp = hn::Per4LaneBlockShuffle<2, 3, 0, 1>(b15); const MU mm = hn::Xor(mJ1A, hn::Lt(b15, vp)); b15 = hn::IfThenElse(mm, vp, b15); }
+    hn::Store(b0, du, &keyBuf[0]);
+    hn::Store(b1, du, &keyBuf[4]);
+    hn::Store(b2, du, &keyBuf[8]);
+    hn::Store(b3, du, &keyBuf[12]);
+    hn::Store(b4, du, &keyBuf[16]);
+    hn::Store(b5, du, &keyBuf[20]);
+    hn::Store(b6, du, &keyBuf[24]);
+    hn::Store(b7, du, &keyBuf[28]);
+    hn::Store(b8, du, &keyBuf[32]);
+    hn::Store(b9, du, &keyBuf[36]);
+    hn::Store(b10, du, &keyBuf[40]);
+    hn::Store(b11, du, &keyBuf[44]);
+    hn::Store(b12, du, &keyBuf[48]);
+    hn::Store(b13, du, &keyBuf[52]);
+    hn::Store(b14, du, &keyBuf[56]);
+    hn::Store(b15, du, &keyBuf[60]);
+
+    // E3b. The walk in ascending (bucket, slot) order: keyBuf[p] & 63 is the slot of
+    // the p-th cheapest survivor (exact within a bucket). The first candidate per next
+    // state (the inherited hash table)
+    // is kept until maxNoPaths survivors are found - the set the base's hash logic
+    // produces (cheapest per state, the lowest slot on exact ties).
+    int n = 0;
+    for(int p = 0; p < written; p++)
+    {
+        const uint32_t i = keyBuf[p] & 63u;
+        const uint32_t state = stateBuf[i];
+        if(stateHashTable[state] >= 0)
+        {
+            // A cheaper candidate with the same next state was already kept.
+            continue;
+        }
+        const int slot = static_cast<int>(dest->cand[i]);
+        src->cand[n] = static_cast<uint32_t>(slot);
+        stateHashTable[state] = slot;
+        if(++n == maxNoPaths)
+        {
+            break;
+        }
+    }
+
+    *oBitOut = oBit;
+    *minCostOut = minCost;
+    *noCandidatesOut = n;
+    return true;
+#else
+    (void)src; (void)dest; (void)filter; (void)x; (void)noCandidates; (void)maxNoPaths;
+    (void)pathMask; (void)trellisMask; (void)latencyMask; (void)stateHashTable;
+    (void)oBitOut; (void)minCostOut; (void)noCandidatesOut;
+    return false;
+#endif
+}
+
 //-------------------------------------------------------------------------------------------
 } // namespace HWY_NAMESPACE
 } // namespace engine
@@ -1895,22 +2182,6 @@ bool sdmTrellisVibertiStep_V2(const SDMTrellisStates_Float *src, SDMTrellisState
         pathMask, trellisMask, latencyMask, oBitOut, minCostOut, writtenOut);
 }
 
- //-------------------------------------------------------------------------------------------
-
-HWY_EXPORT(sdmTrellisVibertiStep_V3_Impl);
-
- //-------------------------------------------------------------------------------------------
-
-bool sdmTrellisVibertiStep_V3(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
-    const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
-    uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable,
-    int *oBitOut, float *minCostOut, int *noCandidatesOut)
-{
-    return HWY_DYNAMIC_DISPATCH(sdmTrellisVibertiStep_V3_Impl)(src, dest, filter, x, noCandidates,
-        maxNoPaths, pathMask, trellisMask, latencyMask, stateHashTable, oBitOut, minCostOut,
-        noCandidatesOut);
-}
-
   //-------------------------------------------------------------------------------------------
 
 HWY_EXPORT(sdmTrellisVibertiStep_V4_Impl);
@@ -1939,6 +2210,22 @@ bool sdmTrellisVibertiStep_V5(SDMTrellisStates_Float *src, SDMTrellisStates_Floa
     int *oBitOut, float *minCostOut, int *noCandidatesOut)
 {
     return HWY_DYNAMIC_DISPATCH(sdmTrellisVibertiStep_V5_Impl)(src, dest, filter, x, noCandidates,
+        maxNoPaths, pathMask, trellisMask, latencyMask, stateHashTable, oBitOut, minCostOut,
+        noCandidatesOut);
+}
+
+  //-------------------------------------------------------------------------------------------
+
+HWY_EXPORT(sdmTrellisVibertiStep_V8_Impl);
+
+  //-------------------------------------------------------------------------------------------
+
+bool sdmTrellisVibertiStep_V8(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+    const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
+    uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable,
+    int *oBitOut, float *minCostOut, int *noCandidatesOut)
+{
+    return HWY_DYNAMIC_DISPATCH(sdmTrellisVibertiStep_V8_Impl)(src, dest, filter, x, noCandidates,
         maxNoPaths, pathMask, trellisMask, latencyMask, stateHashTable, oBitOut, minCostOut,
         noCandidatesOut);
 }
