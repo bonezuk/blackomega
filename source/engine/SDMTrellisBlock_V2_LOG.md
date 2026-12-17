@@ -5,15 +5,15 @@
 - Machine: linux-i7-2600K. Highway target: SSE4 (printed once per speed test).
 - c_benchmarkSampleCount: 1900000 (pinned on iteration 1; never change). noCalls: 4.
 - Split (iteration 1, threads=4): step 99.6%; splice search <5%, NOT overridden.
-- Current best: V12 — latest BENCH 1419144 / 4302387 (iteration 12 best-of-2).
-  Kept versions (same best-of-2, iteration 12 session):
-  - V12: signed-view E2 intra comparators (bare pcmpgtd, −352 pxor), bit-identical; 1419144 / 4302387.
-  - V11: copyStates fused into the walk. 1312090 / 4105551.
-  - V10: generation-tagged hash table, B2 reset gone. 1251264 / 3900175.
-  - V8: dropped V5's same-bucket fixup (E3a). 1229036 / 3686532.
+- Current best: V12 — latest BENCH 1424563 / 4207138 (iteration 13 best-of-2).
+  Kept versions (same best-of-2, iteration 13 session):
+  - V12: signed-view E2 intra comparators (bare pcmpgtd, −352 pxor), bit-identical; 1424563 / 4207138.
+  - V11: copyStates fused into the walk. 1325181 / 4062648.
+  - V10: generation-tagged hash table, B2 reset gone. 1212600 / 3929255.
+  - V8: dropped V5's same-bucket fixup (E3a). 1241631 / 3733946.
 - V5 deleted by the four-version rule (iteration 11). Suite: 29 tests.
-- Baseline: 474906 / 1546996; iteration 12 noise 2.45% (463256/474906).
-- Streak: 1 of 3 (V13 lost). Win = beat incumbent's same-session best by > max(2%, noise); full filter twice WITH challenger.
+- Baseline: 478486 / 1539712; iteration 13 noise 0.96% (473886/478486).
+- Streak: 2 of 3 (V13, V14 lost). Win = beat incumbent's best by > max(2%, noise); one more loss → STOP.
 - Tried:
   - V2 fused Highway step kernel: kept -3%; deleted by the four-version rule.
   - V3 rank-by-counting selection: FAILED, -21.4%; deleted.
@@ -27,19 +27,35 @@
   - V11 fuse copyStates into the walk (V10 base): kept, +3.0% (V9's idea, re-picked).
   - V12 signed-view E2 intra comparators (Highway codegen): kept, +2.9%, new best.
   - V13 branchless two-phase walk (probe + copy passes): FAILED, -4.0% t1; deleted.
+  - V14 manual unroll of the walk's 8 state copies: TIE (+1.89% t1 < 2%); deleted.
 - V12 split (iteration 12 rdtsc, threads=1, ticks/step, ~22 overhead/phase):
   A ≈340, B ≈58, C ≈353, D ≈280, E1 ≈77, E2 ≈612 (23%), E3b walk+copy ≈922 (35%).
 - Facts:
   - Highway 1.4.0 SSE4: unsigned uint32 Lt = pxor sign-flip trick (2 extra pxors);
     signed int32 Lt = bare pcmpgtd; cross Min/Max = pminud/pmaxud. All E2 keys
     < 0x80000000: orders agree. The fused single-pass walk beats a branchless
-    probe/copy split: OOO overlaps probe loads with copy stores, and the duplicate
-    branch is predictable enough. Do not retry splitting it.
-  - Odd-even merge sort (543 vs 672 comparators) is DEAD: the cross comparator is a
-    full-lane op, so cross sets must be lane-closed 4-groups; OE needs unaligned
-    pairs (7-groups). Do not revisit.
-  - Phase C ≈353 ticks: min scan branchless (minss+cmovbe) — near floor; an
-    index-table idea is weak (est. 2-4%). Partial networks change the kept set.
+    probe/copy split: OOO overlaps probe loads with copy stores. Do not retry.
+  - GCC at -O2 keeps short loops rolled: V14's unrolled state copies cut the loop
+    from 40 to 16 uops but gained only +1.89% t1 — under the tie margin; re-layer
+    the unroll on a future base. Phase A issues 8 real calls/step (filter template
+    not inlined at -O2): next codegen target. OE merge sort DEAD (lane-closure).
+    Phase C near floor. Partial networks change the kept set.
+
+## Iteration 13 — V14: manual unroll of the walk copy (TIE, deleted)
+
+Idea: objdump of V12 showed GCC at -O2 keeping the walk's 8-state copy row loop
+rolled: 40 uops per kept survivor for 16 memory ops. V14 wrote the eight copies
+out explicitly — portable, no pragmas — and codegen confirmed the state copies
+dropped to 16 uops with the cost subtraction folded into the store. Gate: 6/6
+first attempt, BIT-IDENTICAL to V12 (same stores in the same order). Speed
+(best-of-2, noise 0.96%): V14 1451474 / 4457767 (t4/t1 3.07) vs V12 1424563 /
+4207138 (2.95) = +1.89% t1, under the 2% margin → TIE, keep V12; V14 led run 1
+(+6.4%) but trailed run 2 (-1.8%), distributions overlap. V14's t4 was the
+session's best, but ranking is by t1. Deleted completely; streak 2 of 3. Lesson:
+the codegen win was real but below the tie margin — the unrolled copy can be
+re-layered on a future base. Next codegen target: phase A issues 8 real calls per
+step (the filter template is not inlined at -O2). Suite 29/29 PASSED after
+deletion; tree round-tripped clean.
 
 ## Iteration 12 — V13: branchless two-phase walk (FAILED, deleted)
 
