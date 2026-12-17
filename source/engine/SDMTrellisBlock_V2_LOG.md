@@ -16,23 +16,48 @@
   - V2: 452841 / 1506168, -3.1% vs Baseline threads=1 467516 (noise 1.3%, real: V2 slower).
   - V3: 356155 / 1167764, -21.4% vs V2 threads=1. Rank-by-counting; slowest idea so far.
 - Baseline (reference class, not a campaign version): 467516 / 1542616 (best of two runs).
-- Streak: 0 of 3 (V5 beat the best by >2% and reset it; the next version that fails to
-  beat 1030751 by >2%, i.e. stays below ~1051366, starts a streak).
+- Streak: 1 of 3 (V6 failed to beat 1030751 by >2%: +0.3% threads=1, inside the 1.3%
+  noise). Next failure starts 2 of 3; three in a row → STOP. Beat threshold ~1051366 to reset.
 - Tried:
   - V2 fused Highway step kernel: kept, -3%.
   - V3 rank-by-counting selection: FAILED, -21.4%. Broadcast-heavy loops are slow here.
   - V4 bitonic (cost, slot) network + dedup walk: kept, +96.5%.
   - V5 packed-key bitonic network + same-bucket fixup: kept, +15.8%, bit-identical.
-- V5 step estimate (threads=1, ticks/step): total ≈ 2900 (A-D ≈1140, E2 sort ≈850-950
-  incl. the key store-back, E3 fixup+walk ≈200, copyStates ≈617). Sort is still the
-  largest single term but no longer dominant; A-D and copyStates are ~60% combined.
+  - V6 skip-the-fixup via a vectorised adjacent-bucket collision test: FAILED, +0.3%
+    (noise). The test costs ~what the branchy scalar scan does; collisions are frequent
+    enough that the fixup usually runs anyway, and the branch mispredicts. Deleted.
+- V5 step split (iteration 5 rdtsc, threads=1, ticks/step): A-D ≈1150 (33%), E1 key
+  build ≈77, E2 network ≈765 (22%), E3a fixup ≈445 (13%), E3b walk ≈408 (12%),
+  copyStates ≈630 (18%). The fixup's cost is the 64-iteration branchy run scan, not the
+  insertion sorts inside runs.
 - Facts that guide the next iterations:
   - copyStates (≈617 ticks) is scalar: candidate slots are arbitrary → gather needed,
     SSE4 has none, layout fixed by read-only SDMTrellis.h. Hard target.
-  - The network's 16 store-backs + E1 key build + fixup cost ~200K dsd/s of the gain the
-    costs-only sink experiment predicted (1234485); E1/E3 are not free.
+  - Bucket collisions are COMMON (V6's skip rarely paid): quantisation to 64 ULPs puts
+    many costs in one bucket on real signals; the fixup's run scan runs ~every step.
   - threads=4 ratio 3.18: ~17% parallel overhead, independent of the step algorithm.
   - perf stat unusable (perf_event_paranoid=4); rdtsc counter instrumentation is the fallback.
+
+## Iteration 5 — V6: skip the fixup on a vectorised collision test
+
+Idea: V5's fine rdtsc split showed the scalar same-bucket fixup (E3a) costs ≈445
+ticks/step (13%) — its cost is the branchy 64-iteration run scan, since collisions
+inside runs are the exception. V6 adds a vectorised test over all 63 adjacent pairs
+(shifted-load bucket compare, fold into one mask, ~110 ops) and runs the scalar fixup
+only when a collision is found; the skip is exact because a length-one run is what the
+fixup leaves untouched. First gate attempt FAILED: the loop missed the adjacent pairs
+inside the first vector (pairs 0-1, 1-2, 2-3), so a collision between the two cheapest
+survivors skipped a needed fixup (4 of 6 gates showed diffs). Fixed by an explicit
+vector-0 comparison (lane 0 masked, no predecessor); gate then 6/6 BIT-IDENTICAL,
+one fix attempt used.
+
+Speed (two separate program runs, best time):
+  run1: V6 t1=1033535 t4=3270498 | run2: V6 t1=1011573 t4=3246134. TARGET SSE4.
+Best 1033535 / 3270498: +0.3% threads=1 (inside 1.3% noise), -0.2% threads=4 vs V5.
+FAILED to beat the best by >2%. Lesson: bucket collisions are common on real signals
+(64-ULP quantisation), so the fixup usually runs anyway and the test's branch
+mispredicts; the scalar scan's cost is bookkeeping the vector test cannot beat by
+enough. Deleted (files removed, V5 restored). Streak: 1 of 3.
 
 ## Iteration 4 — V5: packed-key bitonic sort
 
