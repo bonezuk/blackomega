@@ -4,39 +4,61 @@
 
 - Machine: linux-i7-2600K. Highway target: SSE4 (printed once per speed test).
 - c_benchmarkSampleCount: 1900000 (pinned on iteration 1; never change). noCalls: 4.
-- Split (iteration 1, threads=4): step 99.6%, splice-search 0.0%, pack 0.3% → splice
-  search is under 5% and is NOT overridden by any version.
+- Split (iteration 1, threads=4): step 99.6%; splice search <5%, NOT overridden.
 - Current best version: V5 — threads=1 1030751, threads=4 3275828 dsd_per_sec (ratio 3.18).
 - Kept versions (latest BENCH threads=1 / threads=4):
-  - V5: 1030751 / 3275828, +15.8% vs V4 threads=1. Packed-key bitonic sort (slot in the
-    six low mantissa bits of the cost), 16 live vectors, 3-op comparators, stable
-    same-bucket fixup. Gate 6/6 BIT-IDENTICAL (-300.0 dB) — tie handling exact, unlike V4.
+  - V5: 1030751 / 3275828, +15.8% vs V4 t1. Packed-key bitonic sort (slot in the six low
+    mantissa bits), 16 live vectors, 3-op comparators, stable same-bucket fixup. Gate
+    6/6 BIT-IDENTICAL (-300.0 dB) — tie handling exact, unlike V4.
   - V4: 889966 / 2836768, +96.5% vs V2. (cost, slot) bitonic network; gate passed but
     NOT bit-identical (tie collapse), worst -91.8 dB vs -90.
   - V2: 452841 / 1506168, -3.1% vs Baseline threads=1 467516 (noise 1.3%, real: V2 slower).
   - V3: 356155 / 1167764, -21.4% vs V2 threads=1. Rank-by-counting; slowest idea so far.
 - Baseline (reference class, not a campaign version): 467516 / 1542616 (best of two runs).
-- Streak: 1 of 3 (V6 failed to beat 1030751 by >2%: +0.3% threads=1, inside the 1.3%
-  noise). Next failure starts 2 of 3; three in a row → STOP. Beat threshold ~1051366 to reset.
+- Streak: 2 of 3 (V6 +0.3% and V7 +1.29%, both inside the 2% tie margin). The next
+  failure makes it 3 of 3 → STOP. Beat threshold ~1051366 (V5 + >2%) to reset.
 - Tried:
   - V2 fused Highway step kernel: kept, -3%.
   - V3 rank-by-counting selection: FAILED, -21.4%. Broadcast-heavy loops are slow here.
   - V4 bitonic (cost, slot) network + dedup walk: kept, +96.5%.
   - V5 packed-key bitonic network + same-bucket fixup: kept, +15.8%, bit-identical.
-  - V6 skip-the-fixup via a vectorised adjacent-bucket collision test: FAILED, +0.3%
-    (noise). The test costs ~what the branchy scalar scan does; collisions are frequent
-    enough that the fixup usually runs anyway, and the branch mispredicts. Deleted.
-- V5 step split (iteration 5 rdtsc, threads=1, ticks/step): A-D ≈1150 (33%), E1 key
-  build ≈77, E2 network ≈765 (22%), E3a fixup ≈445 (13%), E3b walk ≈408 (12%),
-  copyStates ≈630 (18%). The fixup's cost is the 64-iteration branchy run scan, not the
-  insertion sorts inside runs.
+  - V6 skip-the-fixup collision test: FAILED, +0.3% (noise); collisions are frequent,
+    the fixup usually runs anyway. Deleted.
+  - V7 vectorised phase-C min scan (pair-min of (cost bits, scan position)): deleted,
+    +1.29% tie, BIT-IDENTICAL; the vector loop saves only ~45 ticks. Deleted.
+- V5 step split (iteration 5 rdtsc, threads=1, ticks/step): A-D ≈1150 (33%), E1 ≈77,
+  E2 network ≈765 (22%), E3a fixup ≈445 (13%), E3b walk ≈408 (12%), copyStates ≈630
+  (18%). The fixup's cost is the 64-iteration branchy run scan, not the insertion sorts.
 - Facts that guide the next iterations:
   - copyStates (≈617 ticks) is scalar: candidate slots are arbitrary → gather needed,
     SSE4 has none, layout fixed by read-only SDMTrellis.h. Hard target.
-  - Bucket collisions are COMMON (V6's skip rarely paid): quantisation to 64 ULPs puts
-    many costs in one bucket on real signals; the fixup's run scan runs ~every step.
+  - Bucket collisions are COMMON (64-ULP quantisation): the fixup's run scan runs ~every step.
+  - Scalar min scans over ≤64 slots are near-optimal here (V7): do not vectorise them.
+  - Highway Per4LaneBlockShuffle<a,b,c,d> maps (v0,v1,v2,v3) → (v[d],v[c],v[b],v[a]);
+    verify shuffle conventions empirically before trusting a horizontal reduction.
+  - written > 32 in 98% of steps (measured): a 32-key fast path would almost never fire.
   - threads=4 ratio 3.18: ~17% parallel overhead, independent of the step algorithm.
-  - perf stat unusable (perf_event_paranoid=4); rdtsc counter instrumentation is the fallback.
+  - perf stat unusable (perf_event_paranoid=4); use rdtsc counter instrumentation instead.
+
+## Iteration 6 — V7: vectorised phase-C min scan
+
+Idea: the A-D rdtsc split showed phase C (the scalar min scan, ≈349 of ≈1150 ticks) is
+the largest scalar term of the step. V7 replaces it with a vectorised pair minimum of
+(cost bits, scan position) over all 64 slots in the integer domain — exact cost ties
+break by scan position, matching the base's strict < bit-for-bit: 16 x 4-lane reduction
+plus a two-round horizontal pair minimum. Verified by a standalone Highway test of the
+exact code pattern (200k random trials vs the base scan, incl. heavy ties). Two bugs
+caught pre-gate: a wrong parent-slot expression, and a wrong Per4LaneBlockShuffle
+convention (empirically <a,b,c,d> = (v[d],v[c],v[b],v[a]), the reverse of the assumed
+rotate). Gate: 6/6 BIT-IDENTICAL (-300.0 dB) on the second fix attempt.
+
+Speed (two separate program runs, best time):
+  run1: V7 t1=1028760 t4=3315177 | run2: V7 t1=1044042 t4=3325981. TARGET SSE4.
+Best 1044042 / 3325981: +1.29% threads=1 / +1.53% threads=4 vs V5 — both inside the
+max(2%, noise) = 2% tie margin → TIE, keep the older version. Deleted (files removed,
+V5 restored). Streak: 2 of 3. Lessons: the scalar min scan over ≤64 slots is already
+near-optimal here (~45 ticks saved); written > 32 in 98% of steps, killing any 32-key
+fast path; verify Highway shuffle conventions empirically.
 
 ## Iteration 5 — V6: skip the fixup on a vectorised collision test
 
