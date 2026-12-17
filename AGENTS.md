@@ -34,9 +34,23 @@ If it is missing, stop and ask for it. Never put machine-specific facts in track
 - Always run the unit tests with a --gtest_filter that names only the suites of your task.
   The full unit test program takes a very long time.
 
+## Running commands
+
+- Shell tool timeouts are in MILLISECONDS: "timeout": 300 means 0.3 seconds, not 5 minutes.
+  A command that outlives its timeout is moved to the background. Builds and test runs take
+  minutes, so always pass the timeouts given in AGENTS.local.md and run them in the
+  foreground.
+- If a command is moved to the background anyway, do not start it again and do not poll it.
+  Do other work, or end your turn with a one-line status; its result arrives as a message
+  and resumes you. Never use the question tool to wait.
+
 ## Context budget
 
-Assume a small context window (the size for this machine is in AGENTS.local.md).
+The context window is limited (the size for this machine is in AGENTS.local.md). When it
+fills, the session is compacted: a summary is kept but file contents read so far are lost.
+- Write code to files as soon as it is designed, then refine it with edits, so the work
+  survives a compaction. After a compaction, do not re-read files the summary says are done
+  unless you are about to edit or copy from them.
 - Never print a whole large file. Find what you need with grep -n first, then read
   line ranges (sed -n 'A,Bp' or the read tool with offset/limit), at most ~150 lines at once.
 - Pipe build and test output through a filter, for example:
