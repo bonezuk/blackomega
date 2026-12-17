@@ -14,6 +14,7 @@
 #include "engine/inc/SDMTrellis.h"
 #include "engine/inc/SDMTrellisBlock.h"
 #include "engine/inc/SDMTrellisBlock_V2.h"
+#include "engine/inc/SDMTrellisBlock_V3.h"
 #include "engine/test/SDMTestUtils.h"
 
 using namespace omega;
@@ -162,6 +163,44 @@ void gateVsSDMTrellisBlock(int rate, int N)
 	compareGate(name, refBits, v2Bits, N, rate);
 }
 
+ //-------------------------------------------------------------------------------------------
+// Gate a / gate b for V3 (iteration 2), mirrors of the V2 gates above.
+
+void gateVsSDMTrellisV3(int rate, int N)
+{
+	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
+
+	SDMTrellis<float> ref;
+	ASSERT_TRUE(ref.init(rate, c_order, c_latency));
+	SDMTrellisBlock_V3 v3;
+	ASSERT_TRUE(v3.init(rate, c_order, c_latency, 1));
+
+	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls);
+	const std::vector<uint8_t> v3Bits = modulatePacked(v3, x, c_benchmarkNoCalls);
+
+	char name[64];
+	snprintf(name, sizeof(name), "V3 vs SDMTrellis DSD%d", rate);
+	compareGate(name, refBits, v3Bits, N, rate);
+}
+
+void gateVsSDMTrellisBlockV3(int rate, int N)
+{
+	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
+
+	SDMTrellisBlock<float> ref;
+	ASSERT_TRUE(ref.init(rate, c_order, c_latency, 4));
+	SDMTrellisBlock_V3 v3;
+	ASSERT_TRUE(v3.init(rate, c_order, c_latency, 4));
+	EXPECT_GE(N / c_benchmarkNoCalls, 4 * v3.minBlockLength());
+
+	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls, 4);
+	const std::vector<uint8_t> v3Bits = modulatePacked(v3, x, c_benchmarkNoCalls, 4);
+
+	char name[64];
+	snprintf(name, sizeof(name), "V3 vs SDMTrellisBlock DSD%d", rate);
+	compareGate(name, refBits, v3Bits, N, rate);
+}
+
 } // namespace
 
 //-------------------------------------------------------------------------------------------
@@ -196,6 +235,36 @@ TEST(SDMTrellisBlock_V2_Test, V2BlockMatchesSDMTrellisBlockDSD128)
 TEST(SDMTrellisBlock_V2_Test, V2BlockMatchesSDMTrellisBlockDSD256)
 {
 	gateVsSDMTrellisBlock(256, 1 << 22);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V3MatchesSDMTrellisDSD64)
+{
+	gateVsSDMTrellisV3(c_dsdRate, 1 << 20);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V3MatchesSDMTrellisDSD128)
+{
+	gateVsSDMTrellisV3(128, 1 << 21);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V3MatchesSDMTrellisDSD256)
+{
+	gateVsSDMTrellisV3(256, 1 << 22);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V3BlockMatchesSDMTrellisBlockDSD64)
+{
+	gateVsSDMTrellisBlockV3(c_dsdRate, 1 << 20);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V3BlockMatchesSDMTrellisBlockDSD128)
+{
+	gateVsSDMTrellisBlockV3(128, 1 << 21);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V3BlockMatchesSDMTrellisBlockDSD256)
+{
+	gateVsSDMTrellisBlockV3(256, 1 << 22);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -317,4 +386,9 @@ TEST(SDMTrellisBlock_V2_Test, speed_Baseline)
 TEST(SDMTrellisBlock_V2_Test, speed_V2)
 {
 	runSpeedBench<SDMTrellisBlock_V2>("V2");
+}
+
+TEST(SDMTrellisBlock_V2_Test, speed_V3)
+{
+	runSpeedBench<SDMTrellisBlock_V3>("V3");
 }

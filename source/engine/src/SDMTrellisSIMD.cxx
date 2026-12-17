@@ -369,6 +369,230 @@ bool sdmTrellisVibertiStep_V2_Impl(const SDMTrellisStates_Float *src, SDMTrellis
 #endif
 }
 
+ //-------------------------------------------------------------------------------------------
+// V3 Viberti step (SDMTrellisBlock_V2_SPEC.md): the V2 fused kernel plus a batch
+// selection phase that replaces the caller's binary-search insertion sort.
+//
+//   A. calc: as in V2, the filter state and cost update for groups of 4 parent candidates.
+//   B. Path history: as in V2.
+//   B2. The hash reset for every next state this step can reach (the two children of every
+//       current candidate), as the base stepMinCostAndResetHash does. Moved from the V2
+//       caller into the kernel so that one kernel call covers the whole step.
+//   C. Selection of the min cost candidate and the output bit: as in V2.
+//   D. Prune and compact: as in V2, and the survivors' costs and next states are compacted
+//      with the same mask into stack buffers, so the buffers stay aligned with dest->cand.
+//   E. Selection by counting. V2 leaves the duplicate pruning and the cap to the caller's
+//      scalar loop: a binary search plus a shift insertion per survivor, a dependent load
+//      chain the CPU cannot pipeline (measured: 76% of the step). Here every survivor
+//      counts, in parallel and without branches, how many other survivors rank below it:
+//          rank[i] = #{ j : cost_j < cost_i } + #{ j < i : cost_j == cost_i }
+//      The second term breaks exact cost ties by index, the order the base scans in, so
+//      the ranks are a permutation of 0..63 even if exact ties ever occur (they never
+//      occur on the measured signal). The survivors are padded with +inf, so they take
+//      the top ranks and never enter the list. One scatter inverts the ranks; one walk in
+//      ascending cost order keeps the first candidate per state (the inherited hash
+//      table) until maxNoPaths survivors are found - the same set and the same order the
+//      base's insertion sort produces.
+//
+// Returns false when this target has no 128 bit vectors (the caller then runs the base
+// scalar step); true otherwise, with *oBitOut, *minCostOut and *noCandidatesOut set.
+
+bool sdmTrellisVibertiStep_V3_Impl(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+    const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
+    uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable,
+    int *oBitOut, float *minCostOut, int *noCandidatesOut)
+{
+#if HWY_MAX_BYTES >= 16
+    const hn::FixedTag<float, 4> d;
+    const hn::FixedTag<uint32_t, 4> du;
+    using VU = hn::Vec<decltype(du)>;
+    using MU = hn::Mask<decltype(du)>;
+
+    const VU pathMaskV = hn::Set(du, pathMask);
+    const VU trellisMaskV = hn::Set(du, trellisMask);
+    const VU latencyMaskV = hn::Set(du, latencyMask);
+
+    // A. calc, groups of 4 parents. The lanes of invalid parents (>= noCandidates) write
+    // stale slots that phases C and D mask out by parent < noCandidates.
+    const int noGroups = (noCandidates + 3) >> 2;
+    for(int g = 0; g < noGroups; g++)
+    {
+        sdmCalcTrellisFilterBlock(d, src, dest, filter, x, g << 2);
+    }
+
+    // B. Path history, as in V2.
+    const VU one = hn::Set(du, 1u);
+    for(int g = 0; g < noGroups; g++)
+    {
+        const VU p = hn::Load(du, &src->path[g << 2]);
+        const VU pathA = hn::And(hn::Add(p, p), pathMaskV);
+        const VU pathB = hn::Add(pathA, one);
+        const int base = ((g >> 1) << 4) + (4 * (g & 1));
+        hn::Store(pathA, du, &dest->path[base]);
+        hn::Store(pathB, du, &dest->path[base + 8]);
+    }
+
+    // B2. Reset the hash for every next state this step can reach (the two children of
+    // every current candidate), exactly as the base stepMinCostAndResetHash does.
+    for(int idx = 0; idx < noCandidates; idx++)
+    {
+        const int d8 = idx >> 3;
+        const int r = idx & 0x7;
+        const int nIdxA = (d8 << 4) + r;
+        stateHashTable[dest->path[nIdxA] & trellisMask] = -1;
+        stateHashTable[dest->path[nIdxA + 8] & trellisMask] = -1;
+    }
+
+    // C. Min cost candidate in the base scan order, as in V2. Costs are sums of squares
+    // minus the running minimum, hence never negative; the first scanned slot seeds the
+    // minimum.
+    float minCost = dest->cost[0];
+    int minIdx = 0;
+    {
+        bool first = true;
+        for(int i = 0; i < noCandidates; i++)
+        {
+            const int base = ((i >> 3) << 4) + (i & 7);
+            for(int j = 0; j < 2; j++)
+            {
+                const int idx = base + (j << 3);
+                if(first || dest->cost[idx] < minCost)
+                {
+                    first = false;
+                    minCost = dest->cost[idx];
+                    minIdx = idx;
+                }
+            }
+        }
+    }
+    const int minParent = ((minIdx >> 4) << 3) + (minIdx & 7);
+    const int oBit = (src->path[minParent] & latencyMask) ? 1 : 0;
+
+    // D. Prune and compact, as in V2, and compact the survivors' costs and next states
+    // with the same mask. Slot s = 4m + j belongs to parent (8 * (m >> 2) + 4 * (m & 1)) + j.
+    // Before group m at most 4 * m slots are written, so the 4 lanes CompressStore stores
+    // always stay inside the 64 entry buffers. The costs are stored as their raw bits:
+    // they are sums of squares minus the running minimum, hence never negative, and a
+    // never-negative float compares in the same order as its raw uint32 bits, which lets
+    // phase E compare costs with the same uint32 mask type as everything else.
+    HWY_ALIGN uint32_t costBuf[64];
+    HWY_ALIGN uint32_t stateBuf[64];
+    int written = 0;
+    const VU oBitTarget = hn::Set(du, (oBit != 0) ? latencyMask : 0u);
+    for(int m = 0; m < 16; m++)
+    {
+        const int baseP = (8 * (m >> 2)) + (4 * (m & 1));
+        if(baseP >= noCandidates)
+        {
+            continue;
+        }
+        const int baseS = m << 2;
+
+        const VU parents = hn::Iota(du, static_cast<uint32_t>(baseP));
+        const MU valid = hn::Lt(parents, hn::Set(du, static_cast<uint32_t>(noCandidates)));
+        const VU outVec = hn::And(hn::Load(du, &src->path[baseP]), latencyMaskV);
+        MU keep = hn::Eq(outVec, oBitTarget);
+        keep = hn::And(keep, valid);
+
+        const VU costs = hn::BitCast(du, hn::Load(d, &dest->cost[baseS]));
+        const VU states = hn::And(hn::Load(du, &dest->path[baseS]), trellisMaskV);
+        const VU slots = hn::Iota(du, static_cast<uint32_t>(baseS));
+        const int w = written;
+        written += static_cast<int>(hn::CompressStore(slots, keep, du, &dest->cand[w]));
+        hn::CompressStore(costs, keep, du, &costBuf[w]);
+        hn::CompressStore(states, keep, du, &stateBuf[w]);
+    }
+
+    // E. Selection by counting, as described above.
+    // Pad with the +inf bit pattern: it sorts above every finite cost, so the padded
+    // survivors take the top ranks and never enter the list.
+    for(int s = written; s < 64; s++)
+    {
+        costBuf[s] = 0x7f800000u;
+    }
+
+    HWY_ALIGN uint32_t rankBuf[64];
+    HWY_ALIGN uint32_t rankSlot[64];
+    {
+        const VU oneU = hn::Set(du, 1u);
+        const VU zeroU = hn::Set(du, 0u);
+        const VU laneIdx = hn::Iota(du, 0u);
+        MU laneGt[4];
+        for(int t = 0; t < 4; t++)
+        {
+            laneGt[t] = hn::Gt(laneIdx, hn::Set(du, static_cast<uint32_t>(t)));
+        }
+        for(int a = 0; a < 16; a++)
+        {
+            const VU ci = hn::LoadU(du, &costBuf[a << 2]);
+            VU acc = zeroU;
+            for(int b = 0; b < 16; b++)
+            {
+                for(int t = 0; t < 4; t++)
+                {
+                    const VU cjb = hn::Set(du, costBuf[(b << 2) + t]);
+                    MU m;
+                    if(b < a)
+                    {
+                        // j is below i in index order: cost_j <= cost_i ranks j below i.
+                        m = hn::Le(cjb, ci);
+                    }
+                    else if(b > a)
+                    {
+                        // j is above i in index order: only a strictly lower cost ranks j
+                        // below i.
+                        m = hn::Lt(cjb, ci);
+                    }
+                    else
+                    {
+                        // Same tile: a strictly lower cost, or an equal cost and a lower
+                        // lane.
+                        m = hn::Or(hn::Lt(cjb, ci), hn::And(hn::Eq(cjb, ci), laneGt[t]));
+                    }
+                    acc = hn::Add(acc, hn::IfThenElse(m, oneU, zeroU));
+                }
+            }
+            hn::StoreU(acc, du, &rankBuf[a << 2]);
+        }
+    }
+    for(int i = 0; i < 64; i++)
+    {
+        rankSlot[rankBuf[i]] = static_cast<uint32_t>(i);
+    }
+
+    // The walk in ascending cost order. r below written addresses real survivors only:
+    // every real survivor has a rank below written (the padded ones take the top ranks).
+    int n = 0;
+    for(int r = 0; r < written; r++)
+    {
+        const uint32_t i = rankSlot[r];
+        const uint32_t state = stateBuf[i];
+        if(stateHashTable[state] >= 0)
+        {
+            // A lower cost candidate with the same next state was already kept.
+            continue;
+        }
+        const int slot = static_cast<int>(dest->cand[i]);
+        src->cand[n] = static_cast<uint32_t>(slot);
+        stateHashTable[state] = slot;
+        if(++n == maxNoPaths)
+        {
+            break;
+        }
+    }
+
+    *oBitOut = oBit;
+    *minCostOut = minCost;
+    *noCandidatesOut = n;
+    return true;
+#else
+    (void)src; (void)dest; (void)filter; (void)x; (void)noCandidates; (void)maxNoPaths;
+    (void)pathMask; (void)trellisMask; (void)latencyMask; (void)stateHashTable;
+    (void)oBitOut; (void)minCostOut; (void)noCandidatesOut;
+    return false;
+#endif
+}
+
 //-------------------------------------------------------------------------------------------
 } // namespace HWY_NAMESPACE
 } // namespace engine
@@ -578,6 +802,22 @@ bool sdmTrellisVibertiStep_V2(const SDMTrellisStates_Float *src, SDMTrellisState
 {
     return HWY_DYNAMIC_DISPATCH(sdmTrellisVibertiStep_V2_Impl)(src, dest, filter, x, noCandidates,
         pathMask, trellisMask, latencyMask, oBitOut, minCostOut, writtenOut);
+}
+
+ //-------------------------------------------------------------------------------------------
+
+HWY_EXPORT(sdmTrellisVibertiStep_V3_Impl);
+
+ //-------------------------------------------------------------------------------------------
+
+bool sdmTrellisVibertiStep_V3(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+    const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
+    uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable,
+    int *oBitOut, float *minCostOut, int *noCandidatesOut)
+{
+    return HWY_DYNAMIC_DISPATCH(sdmTrellisVibertiStep_V3_Impl)(src, dest, filter, x, noCandidates,
+        maxNoPaths, pathMask, trellisMask, latencyMask, stateHashTable, oBitOut, minCostOut,
+        noCandidatesOut);
 }
 
 //-------------------------------------------------------------------------------------------
