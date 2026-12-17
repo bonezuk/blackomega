@@ -5,40 +5,60 @@
 - Machine: linux-i7-2600K. Highway target: SSE4 (printed once per speed test).
 - c_benchmarkSampleCount: 1900000 (pinned on iteration 1; never change). noCalls: 4.
 - Split (iteration 1, threads=4): step 99.6%; splice search <5%, NOT overridden.
-- Current best: V11 — latest BENCH 1284028 / 4132350 (iteration 10 best-of-2).
-  Kept versions (same best-of-2, iteration 10 session):
-  - V11: copyStates fused into the walk; the caller runs no second pass. Gate
-    figures identical to V10's. +3.0% t1 / +4.6% t4 vs V10.
-  - V10: generation-tagged hash table, B2 reset gone. 1247175 / 3952024.
-  - V8: dropped V5's same-bucket fixup (E3a). 1167258 / 3719037.
-  - V5: packed-key bitonic sort. 1050261 / 3329199. Gate bit-identical.
-- V4 deleted by the four-version rule (slowest kept: 943150 this session).
-- Baseline: 472023 / 1544669; iteration 10 noise 0.69% (468771/472023).
-- Streak: 0 of 3 (V11 won, reset). Win = beat the incumbent's same-session best
+- Current best: V12 — latest BENCH 1368894 / 4370228 (iteration 11 best-of-2).
+  Kept versions (same best-of-2, iteration 11 session):
+  - V12: E2 intra comparators via a signed BitCast view; bare pcmpgtd replaces
+    unsigned Lt's pxor sign-flip (-352 pxor, -233 movdqa/step). Bit-identical.
+  - V11: copyStates fused into the walk. 1330208 / 4014832.
+  - V10: generation-tagged hash table, B2 reset gone. 1239675 / 3946509.
+  - V8: dropped V5's same-bucket fixup (E3a). 1167667 / 3746188.
+- V5 deleted by the four-version rule (slowest kept: 1031797 this session).
+- Baseline: 474524 / 1542230; iteration 11 noise 1.98% (465105/474524).
+- Streak: 0 of 3 (V12 won, reset). Win = beat the incumbent's same-session best
   by > max(2%, noise); full speed filter twice WITH the challenger (drift ~5%).
 - Tried:
   - V2 fused Highway step kernel: kept -3%; deleted by the four-version rule.
   - V3 rank-by-counting selection: FAILED, -21.4%; deleted.
   - V4 bitonic (cost, slot) network + dedup walk: kept, +96.5%; deleted by rule.
-  - V5 packed-key bitonic network + same-bucket fixup: kept, +15.8%.
+  - V5 packed-key bitonic network + same-bucket fixup: kept, +15.8%; deleted.
   - V6 skip-the-fixup collision test: FAILED, +0.3%. Deleted.
   - V7 vectorised phase-C min scan: deleted, +1.29% tie; saved ~45 ticks.
   - V8 drop V5's same-bucket fixup: kept, +15.2%.
-  - V9 fuse copyStates into the E3b walk: deleted, tie (-1.5%, 2.3%-noise
-    session — verdict noise-dominated, superseded by V11).
+  - V9 fuse copyStates into the E3b walk: deleted, tie (-1.5%, superseded by V11).
   - V10 generation-tagged hash table (B2 reset removed): kept, +4.7%.
-  - V11 fuse copyStates into the walk (V10 base): kept, +3.0%, new best.
-    V9's idea, re-selected by mistake; clean measurement supersedes the tie.
+  - V11 fuse copyStates into the walk (V10 base): kept, +3.0% (V9's idea, re-picked).
+  - V12 signed-view E2 intra comparators (Highway codegen): kept, +2.9%, new best.
 - V10 split (iteration 10 rdtsc, threads=1, ticks/step, ~22 overhead/phase):
   A ≈310, B ≈38, C ≈330, D ≈258, E1 ≈58, E2 ≈768 (27%), E3b ≈393, copy ≈603.
+  V11 fused the copy into the walk; V12 cut E2's op count ~28% (pxor census).
 - Facts:
-  - The fused copy moved ~600 ticks of port-bound traffic into the branch-bound
-    walk and won 3%: overlap beats separation (V9's contrary lesson was noisy).
-  - E2 ≈768 ticks (27%) is the largest block; full 62-key bitonic network —
-    partial networks change the kept set (rejected).
-  - Phase C ≈330 ticks (12%): index arithmetic; V7's vectorisation saved ~45.
-    A compile-time scan-order index table is untried.
-  - Bucket collisions rare (ins/step ~0.00); scalar min scans near-optimal.
+  - Highway 1.4.0 SSE4: unsigned uint32 Lt = pxor sign-flip trick (2 extra pxors);
+    signed int32 Lt = bare pcmpgtd; cross Min/Max already pminud/pmaxud. All E2 keys
+    < 0x80000000 (non-negative cost bits, padding 0x7f800000): orders agree.
+  - Odd-even merge sort (543 vs 672 comparators) is DEAD: the cross comparator is a
+    full-lane op, so cross sets must be lane-closed 4-groups; OE needs unaligned
+    pairs (7-groups). Bitonic's rectangular structure is essential. Do not revisit.
+  - Phase C ≈330 ticks: min scan branchless (minss+cmovbe) — near floor; an
+    index-table idea is weak (est. 2-4%). Partial networks change the kept set.
+
+## Iteration 11 — V12: signed-view E2 intra comparators (Highway codegen)
+
+Idea (found by disassembly): the V11 SSE4 kernel compiled each of E2's 176 intra rows
+to pshufd + 3 pxor + pcmpgtd + pblendvb — Highway 1.4.0 lowers unsigned uint32 Lt to a
+sign-flip trick (two extra pxors); the cross rows' dead `lt` was already DCE'd (their
+Min/Max lower to optimal pminud/pmaxud). Every packed key is < 0x80000000 (cost bits of
+non-negative floats, padding 0x7f800000), so a signed int32 BitCast view orders
+identically: rows became pshufd + pxor + pcmpgtd + pblendvb, verified in a standalone
+codegen check first. Earlier this iteration the odd-even merge-sort idea (543 vs 672
+comparators) was built and verified, then killed by lane-closure analysis (cross
+comparators are full-lane ops; OE's cross set needs unaligned lane pairs) — STATE, do
+not revisit. Gate: 6/6 first attempt, figures BIT-IDENTICAL to V11's (DSD64 −300.0;
+DSD128 −147.4/−105.5; DSD256 −167.6/−109.3). Codegen: pxor 531→179, movdqa 682→449,
+function −26% smaller. Speed (same-session best-of-2, noise 1.98%): V12 1368894 /
+4370228 vs V11 1330208 / 4014832 = +2.9% t1 / +8.9% t4 (t4/t1 ratio 3.19); V12 ahead
+in BOTH t1 runs (distributions disjoint) — outside max(2%, 1.98%), KEPT, new best;
+streak reset to 0 of 3. Four-version rule deleted V5 (1031797, slowest): kernels,
+.h/.cxx, tests (shared sdmCalcTrellisFilterBlock stays). Suite 29/29 PASSED.
 
 ## Iteration 10 — V11: fuse copyStates into the walk (V9's idea, re-measured)
 
