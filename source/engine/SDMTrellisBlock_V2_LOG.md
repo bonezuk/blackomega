@@ -5,40 +5,61 @@
 - Machine: linux-i7-2600K. Highway target: SSE4 (printed once per speed test).
 - c_benchmarkSampleCount: 1900000 (pinned on iteration 1; never change). noCalls: 4.
 - Split (iteration 1, threads=4): step 99.6%; splice search <5%, NOT overridden.
-- Current best: V8 — latest BENCH 1233356 / 3739504 (iteration 8 best-of-2;
-  cross-session range 1173211-1233356). Kept versions (same best-of-2):
-  - V8: dropped V5's same-bucket fixup (E3a); its run scan is pure overhead
-    (runs/step ~62, ins/step ~0). Gate: DSD64 BIT-IDENTICAL, worst -105.5 dB.
-  - V5: 1048195 / 3309735. Packed-key bitonic sort, stable fixup. Gate bit-identical.
-  - V4: 877358 / 2847140. (cost, slot) network; gate passed, NOT bit-identical.
-  - V2: 457313 / 1517418 (-3.9% vs Baseline, real: slower).
-- Baseline (reference class): 475737 / 1556918; iteration 8 noise 2.3% (475737/465035).
-- Streak: 1 of 3 (V9 tied: -1.5% same-session, +0.66% cross-session best-of-2 —
-  both < max(2%, 2.3%)). Win: beat V8's same-session best by > max(2%, noise);
-  always run the full speed filter twice WITH the challenger (cross-session
-  drift is up to ~5%).
+- Current best: V10 — latest BENCH 1227971 / 3949856 (iteration 9 best-of-2).
+  Kept versions (same best-of-2, iteration 9 session):
+  - V10: generation-tagged hash table, B2 reset gone; walk keeps iff the mark's
+    gen matches. Gate figures identical to V8's. +4.7% t1 / +6.3% t4 vs V8.
+  - V8: dropped V5's same-bucket fixup (E3a). 1172716 / 3716023 this session.
+    Gate: DSD64 BIT-IDENTICAL, worst -105.5 dB.
+  - V5: 1036506 / 3303552. Packed-key bitonic sort. Gate bit-identical.
+  - V4: 892386 / 2856180. (cost, slot) network; gate passed, NOT bit-identical.
+- V2 deleted by the four-version rule (slowest kept: 456980, -3% vs Baseline).
+- Baseline (reference class): 477088 / 1561376; iteration 9 noise 1.1% (471875/477088).
+- Streak: 0 of 3 (V10 won, reset). Win: beat the incumbent's same-session best by >
+  max(2%, noise); always run the full speed filter twice WITH the challenger
+  (cross-session drift is up to ~5%).
 - Tried:
-  - V2 fused Highway step kernel: kept, -3%.
-  - V3 rank-by-counting selection: FAILED, -21.4%; deleted by the four-version rule.
+  - V2 fused Highway step kernel: kept -3%; deleted by the four-version rule.
+  - V3 rank-by-counting selection: FAILED, -21.4%; deleted.
   - V4 bitonic (cost, slot) network + dedup walk: kept, +96.5%.
   - V5 packed-key bitonic network + same-bucket fixup: kept, +15.8%.
-  - V6 skip-the-fixup collision test: FAILED, +0.3%; the test cost ~ the scan. Deleted.
+  - V6 skip-the-fixup collision test: FAILED, +0.3%. Deleted.
   - V7 vectorised phase-C min scan: deleted, +1.29% tie; saved ~45 ticks.
-  - V8 drop V5's same-bucket fixup: kept, +15.2%, new best.
+  - V8 drop V5's same-bucket fixup: kept, +15.2%.
   - V9 fuse copyStates into the E3b walk: deleted, tie; the copy is memory-bound.
-- V8 step split (iteration 5 rdtsc, threads=1, ticks/step): A-D ≈1150 (37%), E1 ≈77,
-  E2 network ≈765 (24%), E3b walk ≈408 (13%), copyStates ≈630 (20%).
+  - V10 generation-tagged hash table (B2 reset removed): kept, +4.7%, new best.
+- V8 step split (iteration 5 rdtsc, threads=1, ticks/step): A-D ≈1150 (37%), of
+  which B2 ≈190-250 (gone in V10); E1 ≈77, E2 network ≈765 (24%), E3b walk ≈408
+  (13%), copyStates ≈630 (20%).
 - Facts that guide the next iterations:
   - copyStates (≈630 ticks, ~21 memory ops per survivor) is at its scalar floor;
-    SSE4 has no gather, and vector stores need lane inserts that cost as much as
-    they save. Hard target.
-  - B2 (hash reset, scalar random stores ≈190-250 ticks): the kernel's walk never
-    reads a mark's VALUE, only whether a state is marked this step — a generation
-    counter could replace the reset entirely. Top candidate.
-  - Bucket collisions are rare (ins/step ~0.00) but the fixup scan iterated ~62
-    times/step with unpredictable branches — removing it won 13%.
-  - written > 32 in 98% of steps: a 32-key fast path would almost never fire.
-  - Scalar min scans over ≤64 slots are near-optimal (V7): do not vectorise them.
+    SSE4 has no gather. Hard target.
+  - E2 network ≈765 ticks (24%) is now the largest single block; the sort is a
+    full 62-key bitonic network — partial networks change the kept set (rejected).
+  - Generation tagging works: marks are (gen << 6) | slot, noCandidates ≤ 32 so
+    slots < 64; wrap guard zeroes the table at 2^24 steps; base fallback safe.
+  - Bucket collisions are rare (ins/step ~0.00). Scalar min scans over ≤64 slots
+    are near-optimal (V7): do not vectorise them.
+
+## Iteration 9 — V10: generation-tagged hash table, B2 reset removed
+
+Idea: the base step's first act (stepMinCostAndResetHash) resets every reachable hash
+entry to -1 before reading it — B2, ≈190-250 ticks/step of random scalar stores. The
+kernel's walk never reads a mark's VALUE, only whether the state is marked THIS step.
+V10 tags each mark with a step generation: mark = (gen << 6) | slot (slots < 64 since
+noCandidates ≤ 32 caps the walk), and the walk keeps a state iff mark >> 6 == gen.
+findSplice never touches the table, and the base fallback resets every entry it reads
+first, so the non-SSE4 path is safe; the glue zeroes the table at init, bumps gen per
+step, and wraps at 2^24 steps (zeroing, then restarting gen). Semantically transparent:
+kept set and order identical to V8, so the gate had to equal V8's — and it did, 6/6 on
+the first attempt (DSD64 identical=1, worst -105.5 dB, every difference position equal).
+
+Speed (same-session best-of-2, noise 1.1%): V10 1227971 / 3949856 vs V8 1172716 /
+3716023 = +4.7% t1 / +6.3% t4 — outside max(2%, 1.1%), KEPT, new best; streak reset
+to 0 of 3. Five kept → the four-version rule deleted V2 (456980, slowest): kernels,
+.h/.cxx, tests, and the stepSpliceSplit diagnostic that instantiated it. Lesson:
+removing work that was pure overhead (random stores whose values nobody reads) is
+worth ~4.7% — the same class of win as V8's fixup removal.
 
 ## Iteration 8 — V9: fuse copyStates into the E3b walk
 
