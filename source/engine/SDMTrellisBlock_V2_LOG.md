@@ -2,44 +2,60 @@
 
 ## STATE
 
+STOP
+
 - Machine: linux-i7-2600K. Highway target: SSE4 (printed once per speed test).
 - c_benchmarkSampleCount: 1900000 (pinned on iteration 1; never change). noCalls: 4.
 - Split (iteration 1, threads=4): step 99.6%; splice search <5%, NOT overridden.
-- Current best: V12 — latest BENCH 1424563 / 4207138 (iteration 13 best-of-2).
-  Kept versions (same best-of-2, iteration 13 session):
-  - V12: signed-view E2 intra comparators (bare pcmpgtd, −352 pxor), bit-identical; 1424563 / 4207138.
-  - V11: copyStates fused into the walk. 1325181 / 4062648.
-  - V10: generation-tagged hash table, B2 reset gone. 1212600 / 3929255.
-  - V8: dropped V5's same-bucket fixup (E3a). 1241631 / 3733946.
-- V5 deleted by the four-version rule (iteration 11). Suite: 29 tests.
-- Baseline: 478486 / 1539712; iteration 13 noise 0.96% (473886/478486).
-- Streak: 2 of 3 (V13, V14 lost). Win = beat incumbent's best by > max(2%, noise); one more loss → STOP.
+- Current best: V12 — 1391689 / 4377060 (iteration 14 best-of-2, t1/t4). Final best.
+  Kept versions (same session, best-of-2 t1/t4): V11 1320575/4090747,
+  V10 1260349/3922965, V8 1189793/3693084. Suite: 29 tests.
+- Baseline: 471351 / 1537467; iteration 14 noise 0.53% (468869/471351).
+- Streak: 3 of 3 (V13 -4.0%, V14 +1.89% tie, V15 +0.66% tie) — stop rule fired.
 - Tried:
   - V2 fused Highway step kernel: kept -3%; deleted by the four-version rule.
-  - V3 rank-by-counting selection: FAILED, -21.4%; deleted.
+  - V3 rank-by-counting selection: failed, -21.4%; deleted.
   - V4 bitonic (cost, slot) network + dedup walk: kept, +96.5%; deleted by rule.
   - V5 packed-key bitonic network + same-bucket fixup: kept, +15.8%; deleted.
-  - V6 skip-the-fixup collision test: FAILED, +0.3%. Deleted.
+  - V6 skip-the-fixup collision test: failed, +0.3%. Deleted.
   - V7 vectorised phase-C min scan: deleted, +1.29% tie; saved ~45 ticks.
   - V8 drop V5's same-bucket fixup: kept, +15.2%.
   - V9 fuse copyStates into the E3b walk: deleted, tie (-1.5%, superseded by V11).
   - V10 generation-tagged hash table (B2 reset removed): kept, +4.7%.
   - V11 fuse copyStates into the walk (V10 base): kept, +3.0% (V9's idea, re-picked).
   - V12 signed-view E2 intra comparators (Highway codegen): kept, +2.9%, new best.
-  - V13 branchless two-phase walk (probe + copy passes): FAILED, -4.0% t1; deleted.
-  - V14 manual unroll of the walk's 8 state copies: TIE (+1.89% t1 < 2%); deleted.
+  - V13 branchless two-phase walk (probe + copy passes): failed, -4.0% t1; deleted.
+  - V14 manual unroll of the walk's 8 state copies: tie (+1.89% t1 < 2%); deleted.
+  - V15 inline phase-A filter computation (HWY_INLINE copy): tie (+0.66%); deleted.
 - V12 split (iteration 12 rdtsc, threads=1, ticks/step, ~22 overhead/phase):
   A ≈340, B ≈58, C ≈353, D ≈280, E1 ≈77, E2 ≈612 (23%), E3b walk+copy ≈922 (35%).
-- Facts:
-  - Highway 1.4.0 SSE4: unsigned uint32 Lt = pxor sign-flip trick (2 extra pxors);
-    signed int32 Lt = bare pcmpgtd; cross Min/Max = pminud/pmaxud. All E2 keys
-    < 0x80000000: orders agree. The fused single-pass walk beats a branchless
-    probe/copy split: OOO overlaps probe loads with copy stores. Do not retry.
-  - GCC at -O2 keeps short loops rolled: V14's unrolled state copies cut the loop
-    from 40 to 16 uops but gained only +1.89% t1 — under the tie margin; re-layer
-    the unroll on a future base. Phase A issues 8 real calls/step (filter template
-    not inlined at -O2): next codegen target. OE merge sort DEAD (lane-closure).
-    Phase C near floor. Partial networks change the kept set.
+- Facts (dead ends, do not retry):
+  - Fused single-pass walk beats a branchless probe/copy split (OOO overlaps probe
+    loads with copy stores; the duplicate branch is predictable enough).
+  - Odd-even merge sort DEAD: cross comparator is full-lane, needs lane-closed
+    4-groups; OE needs unaligned 7-groups. Partial networks change the kept set.
+  - Phase C near floor (branchless minss+cmovbe). Highway unsigned uint32 Lt =
+    pxor sign-flip; signed int32 Lt = bare pcmpgtd (V12's win).
+  - GCC at -O2 keeps short loops rolled and the filter template out of line;
+    unrolled/inlined copies (V14, V15) were real codegen wins under 2% — the
+    step's remaining blocks are at their floors on this CPU.
+
+## Iteration 14 — V15: inline phase-A filter computation (TIE, deleted — STOP)
+
+Idea: objdump showed GCC at -O2 kept the shared sdmCalcTrellisFilterBlock template
+out of line — phase A issued 8 real calls per step (~340 ticks, 13% of the step).
+V15 called a verbatim HWY_INLINE copy instead (Highway's portable always-inline;
+the shared template is untouched, so kept versions' codegen is unchanged); codegen
+confirmed the calls gone, body inlined into the rolled phase-A loop. Gate: 6/6
+first attempt, BIT-IDENTICAL to V12 (first difference unchanged: DSD64 none;
+DSD128 1567716 @ -147.4 dB; DSD256 2755629 @ -167.6 dB worst). BENCH run 1:
+V15 1400803/4331025 vs V12 1391644/4214461; run 2: V15 1392733/4207658 vs V12
+1391689/4377060; Baseline t1 471351/468869 (noise 0.53%). Best-of-2: V15 +0.66%
+t1 — under the 2% margin → TIE, keep V12. Streak 3 of 3 → STOP; campaign ends,
+V12 stands as final best (1391689/4377060). Deleted completely; suite 29/29
+PASSED; tree round-tripped clean. Learned: the 8 calls were nearly free under OOO
+(~10 ticks/step) — with walk (922), E2 (612) and C (353) at their floors, no
+codegen idea left beats the tie margin on this CPU.
 
 ## Iteration 13 — V14: manual unroll of the walk copy (TIE, deleted)
 
