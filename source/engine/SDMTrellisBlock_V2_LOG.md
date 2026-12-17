@@ -6,27 +6,55 @@
 - c_benchmarkSampleCount: 1900000 (pinned on iteration 1; never change). noCalls: 4.
 - Split (iteration 1, threads=4): step 99.6%, splice-search 0.0%, pack 0.3% → splice
   search is under 5% and is NOT overridden by any version.
-- Current best version: V2 — threads=1 452841, threads=4 1506168 dsd_per_sec (ratio 3.33).
+- Current best version: V4 — threads=1 889966, threads=4 2836768 dsd_per_sec (ratio 3.19).
 - Kept versions (latest BENCH threads=1 / threads=4):
-  - V2: 452841 / 1506168, i.e. -3.1% vs Baseline threads=1 467516 (noise between the
-    two Baseline runs 1.3%, so a real difference; V2 is slower than Baseline).
-  - V3: 356155 / 1167764 (-21.4% vs V2 threads=1). Rank-by-counting selection kernel;
-    gate passed bit-identical. Kept (<=4 versions), but the slowest idea so far.
+  - V4: 889966 / 2836768, +96.5% vs V2 and +90.4% vs Baseline threads=1. Bitonic sorting
+    network selection in the kernel. Gate passed but NOT bit-identical: exact cost ties
+    occur at a low rate and the comparator collapses a tied payload (spec allows a
+    different tie handling); worst gate difference -91.8 dB vs the -90 threshold.
+  - V2: 452841 / 1506168, -3.1% vs Baseline threads=1 467516 (noise 1.3%, real: V2 slower).
+  - V3: 356155 / 1167764, -21.4% vs V2 threads=1. Rank-by-counting; slowest idea so far.
 - Baseline (reference class, not a campaign version): 467516 / 1542616 (best of two runs).
-- Streak: 1 of 3 (V3 failed to beat V2; V4 must beat 452841 by >2% to reset the streak).
+- Streak: 0 of 3 (V4 beat the best and reset it; the next version that fails to beat
+  889966 by >2%, i.e. stays below ~907765, starts a streak).
 - Tried:
   - V2 fused Highway step kernel (one 4-lane call per sample replaces the base's hash
     table + binary-search insertion-sort selection): kept, -3%.
   - V3 rank-by-counting selection in the kernel (16x16x4 broadcast compares per step):
     FAILED, -21.4%. Broadcast-heavy unrolled loops are slow on this machine.
-- Measured V2 step split (threads=1, ticks/step): kernel 1039 (13%), hash reset 224 (3%),
-  scalar select 6077 (76%), copy 643 (8%), total 7983. Select-loop counters (DSD64, 1T):
-  cand/step 62.13, earlySkip 11.96, hashSkip 5.96, binSearch 44.22 (~4 iters each),
-  shiftIters 319/step, replace 2.27, final list 31.80 (cap 32). Binary search + insertion
-  shift of the sorted survivor list is the dominant term (~4600 of 6077 ticks).
-- Iteration 3 (V4) plan: replace the scalar sorted-list maintenance with a full bitonic
-  sorting network over 64 packed (costBits, idx) keys in the kernel, then a scalar
-  dedup walk (sorted order -> first occurrence of each state is cheapest; cap maxNoPaths).
+  - V4 bitonic sorting network over 64 (costBits, slot) keys + dedup walk in the kernel:
+    kept, +96.5%. 21 stages / 672 comparators of independent vector ops beat both the
+    scalar select (76% of the step) and the 1024-term counting ranks.
+- V4 step estimate (threads=1, ticks/step): V2 total 7983 with select 6077; V4 runs 1.97x
+  faster → ~4060 total, so sort+walk ≈ 3000 ticks vs 6077 for the scalar select.
+- Facts that guide the next iterations:
+  - Exact cost ties DO occur (V4 is not bit-identical; V2/V3 were). A tie-exact comparator
+    (total order on (costBits, slot), ~3 extra ops per comparator) would restore
+    bit-identity at unknown speed cost — iteration candidate.
+  - threads=4 ratio 3.19 (V2: 3.33, Baseline: 3.30): ~17% parallel overhead remains.
+  - perf stat unusable (perf_event_paranoid=4); counter instrumentation is the fallback.
+
+## Iteration 3 — V4: bitonic sorting network selection in the kernel
+
+Idea: replace V3's counting ranks with a full bitonic sorting network over the 64
+(costBits, slot) keys (16 x 4-lane vectors, slot s in vector s>>2 lane s&3), generated
+code: 21 stages, 672 comparators (Min/Max + 2 IfThenElse cross-vector; partner shuffle +
+mask Xor intra-lane), the slot rides along with its cost as the payload; +inf padding
+sorts above every real cost; one dedup walk keeps the first candidate per state until
+maxNoPaths. The network was verified in a scalar simulation and 200k random trials
+against real Highway. Phases A-D are the V3 kernel verbatim. Gate: 18/18 pass, first
+attempt — but NOT bit-identical like V2/V3: exact cost ties occur at a low rate (first
+difference at sample 31; worst gate difference -91.8 dB vs the -90 threshold, DSD64
+4-thread gate): on equal bits the intra-lane comparator collapses the tied payload, a
+different tie handling the spec allows. Not fixed (the gate is the criterion; a tie-exact
+total-order comparator is a later iteration candidate).
+
+Speed (two separate program runs, best time):
+  run1: V4 t1=889966 t4=2793077 | run2: V4 t1=882527 t4=2836768. TARGET SSE4.
+Kept; NEW BEST: +96.5% vs V2 threads=1 (452841 → 889966), +88.3% threads=4. Streak
+reset to 0 of 3. Sort+walk ≈ 3000 ticks/step vs 6077 for the scalar select: independent
+comparator stages pipeline well on this machine, the opposite lesson to V3's broadcast
+ranks.
 
 ## Iteration 2 — V3: rank-by-counting selection kernel
 
