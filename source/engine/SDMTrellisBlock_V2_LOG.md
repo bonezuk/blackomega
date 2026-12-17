@@ -5,17 +5,15 @@
 - Machine: linux-i7-2600K. Highway target: SSE4 (printed once per speed test).
 - c_benchmarkSampleCount: 1900000 (pinned on iteration 1; never change). noCalls: 4.
 - Split (iteration 1, threads=4): step 99.6%; splice search <5%, NOT overridden.
-- Current best: V12 — latest BENCH 1368894 / 4370228 (iteration 11 best-of-2).
-  Kept versions (same best-of-2, iteration 11 session):
-  - V12: E2 intra comparators via a signed BitCast view; bare pcmpgtd replaces
-    unsigned Lt's pxor sign-flip (-352 pxor, -233 movdqa/step). Bit-identical.
-  - V11: copyStates fused into the walk. 1330208 / 4014832.
-  - V10: generation-tagged hash table, B2 reset gone. 1239675 / 3946509.
-  - V8: dropped V5's same-bucket fixup (E3a). 1167667 / 3746188.
-- V5 deleted by the four-version rule (slowest kept: 1031797 this session).
-- Baseline: 474524 / 1542230; iteration 11 noise 1.98% (465105/474524).
-- Streak: 0 of 3 (V12 won, reset). Win = beat the incumbent's same-session best
-  by > max(2%, noise); full speed filter twice WITH the challenger (drift ~5%).
+- Current best: V12 — latest BENCH 1419144 / 4302387 (iteration 12 best-of-2).
+  Kept versions (same best-of-2, iteration 12 session):
+  - V12: signed-view E2 intra comparators (bare pcmpgtd, −352 pxor), bit-identical; 1419144 / 4302387.
+  - V11: copyStates fused into the walk. 1312090 / 4105551.
+  - V10: generation-tagged hash table, B2 reset gone. 1251264 / 3900175.
+  - V8: dropped V5's same-bucket fixup (E3a). 1229036 / 3686532.
+- V5 deleted by the four-version rule (iteration 11). Suite: 29 tests.
+- Baseline: 474906 / 1546996; iteration 12 noise 2.45% (463256/474906).
+- Streak: 1 of 3 (V13 lost). Win = beat incumbent's same-session best by > max(2%, noise); full filter twice WITH challenger.
 - Tried:
   - V2 fused Highway step kernel: kept -3%; deleted by the four-version rule.
   - V3 rank-by-counting selection: FAILED, -21.4%; deleted.
@@ -28,18 +26,38 @@
   - V10 generation-tagged hash table (B2 reset removed): kept, +4.7%.
   - V11 fuse copyStates into the walk (V10 base): kept, +3.0% (V9's idea, re-picked).
   - V12 signed-view E2 intra comparators (Highway codegen): kept, +2.9%, new best.
-- V10 split (iteration 10 rdtsc, threads=1, ticks/step, ~22 overhead/phase):
-  A ≈310, B ≈38, C ≈330, D ≈258, E1 ≈58, E2 ≈768 (27%), E3b ≈393, copy ≈603.
-  V11 fused the copy into the walk; V12 cut E2's op count ~28% (pxor census).
+  - V13 branchless two-phase walk (probe + copy passes): FAILED, -4.0% t1; deleted.
+- V12 split (iteration 12 rdtsc, threads=1, ticks/step, ~22 overhead/phase):
+  A ≈340, B ≈58, C ≈353, D ≈280, E1 ≈77, E2 ≈612 (23%), E3b walk+copy ≈922 (35%).
 - Facts:
   - Highway 1.4.0 SSE4: unsigned uint32 Lt = pxor sign-flip trick (2 extra pxors);
-    signed int32 Lt = bare pcmpgtd; cross Min/Max already pminud/pmaxud. All E2 keys
-    < 0x80000000 (non-negative cost bits, padding 0x7f800000): orders agree.
+    signed int32 Lt = bare pcmpgtd; cross Min/Max = pminud/pmaxud. All E2 keys
+    < 0x80000000: orders agree. The fused single-pass walk beats a branchless
+    probe/copy split: OOO overlaps probe loads with copy stores, and the duplicate
+    branch is predictable enough. Do not retry splitting it.
   - Odd-even merge sort (543 vs 672 comparators) is DEAD: the cross comparator is a
     full-lane op, so cross sets must be lane-closed 4-groups; OE needs unaligned
-    pairs (7-groups). Bitonic's rectangular structure is essential. Do not revisit.
-  - Phase C ≈330 ticks: min scan branchless (minss+cmovbe) — near floor; an
+    pairs (7-groups). Do not revisit.
+  - Phase C ≈353 ticks: min scan branchless (minss+cmovbe) — near floor; an
     index-table idea is weak (est. 2-4%). Partial networks change the kept set.
+
+## Iteration 12 — V13: branchless two-phase walk (FAILED, deleted)
+
+Idea: rdtsc re-profile of V12 put the E3b walk+copy at ≈922 ticks/step (35%), the
+largest block; the walk branched on every duplicate survivor and the duplicate
+pattern varies step to step, so the branch was suspected of mispredicting often.
+V13 split it: pass 1 probes every survivor with no data-dependent branch — an
+unconditional generation mark (the entry's low bits are never read; caller zeroes,
+walk reads high bits only — verified in source), kept[] recording, branchless keep
+count — and pass 2 copies in a pure streaming loop. Gate: 6/6 first attempt,
+BIT-IDENTICAL to V12 (kept set provably unchanged). Speed (best-of-2, noise
+2.45%): V13 1361921 / 4274870 vs V12 1419144 / 4302387 = −4.0% t1, behind in BOTH
+t1 runs (distributions disjoint) — deleted completely; streak 1 of 3. Lesson: the
+fused walk's OOO engine overlaps the probe's dependent loads with the copy's store
+throughput, and splitting serialises that overlap; pass 1's extra per-entry work
+(unconditional hash store + kept[] write on duplicates) outweighs the branch
+savings. The duplicate branch was evidently predictable enough. Suite 29/29 PASSED
+after deletion; tree round-tripped clean.
 
 ## Iteration 11 — V12: signed-view E2 intra comparators (Highway codegen)
 
