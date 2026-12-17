@@ -5,40 +5,60 @@
 - Machine: linux-i7-2600K. Highway target: SSE4 (printed once per speed test).
 - c_benchmarkSampleCount: 1900000 (pinned on iteration 1; never change). noCalls: 4.
 - Split (iteration 1, threads=4): step 99.6%; splice search <5%, NOT overridden.
-- Current best version: V8 — threads=1 1187282, threads=4 3760101 dsd_per_sec (ratio 3.17).
-- Kept versions (latest BENCH threads=1 / threads=4):
-  - V8: 1187282 / 3760101, +15.2% vs V5 t1. V5 without the same-bucket fixup (E3a):
-    rdtsc showed the fixup's run scan is pure overhead (runs/step ~62, ins/step ~0).
-    Gate 6/6: DSD64 BIT-IDENTICAL, worst -105.5 dB vs -90 (tie handling not exact).
-  - V5: 1030751 / 3275828, +15.8% vs V4 t1. Packed-key bitonic sort (slot in the six low
-    mantissa bits), 16 live vectors, 3-op comparators, stable same-bucket fixup. Gate
-    6/6 BIT-IDENTICAL (-300.0 dB).
-  - V4: 889966 / 2836768, +96.5% vs V2. (cost, slot) bitonic network; gate passed but
-    NOT bit-identical (tie collapse), worst -91.8 dB vs -90.
-  - V2: 452841 / 1506168, -3.1% vs Baseline threads=1 467516 (noise 1.3%, real: V2 slower).
-- Baseline (reference class, not a campaign version): 467516 / 1542616 (best of two runs).
-- Streak: 0 of 3 (V8's win reset it). Beat threshold now ~1211028 (V8 + >2%) to keep it.
+- Current best: V8 — latest BENCH 1233356 / 3739504 (iteration 8 best-of-2;
+  cross-session range 1173211-1233356). Kept versions (same best-of-2):
+  - V8: dropped V5's same-bucket fixup (E3a); its run scan is pure overhead
+    (runs/step ~62, ins/step ~0). Gate: DSD64 BIT-IDENTICAL, worst -105.5 dB.
+  - V5: 1048195 / 3309735. Packed-key bitonic sort, stable fixup. Gate bit-identical.
+  - V4: 877358 / 2847140. (cost, slot) network; gate passed, NOT bit-identical.
+  - V2: 457313 / 1517418 (-3.9% vs Baseline, real: slower).
+- Baseline (reference class): 475737 / 1556918; iteration 8 noise 2.3% (475737/465035).
+- Streak: 1 of 3 (V9 tied: -1.5% same-session, +0.66% cross-session best-of-2 —
+  both < max(2%, 2.3%)). Win: beat V8's same-session best by > max(2%, noise);
+  always run the full speed filter twice WITH the challenger (cross-session
+  drift is up to ~5%).
 - Tried:
   - V2 fused Highway step kernel: kept, -3%.
   - V3 rank-by-counting selection: FAILED, -21.4%; deleted by the four-version rule.
   - V4 bitonic (cost, slot) network + dedup walk: kept, +96.5%.
-  - V5 packed-key bitonic network + same-bucket fixup: kept, +15.8%, bit-identical.
-  - V6 skip-the-fixup collision test: FAILED, +0.3% (noise); the test cost ~ the scan. Deleted.
-  - V7 vectorised phase-C min scan: deleted, +1.29% tie, BIT-IDENTICAL; saved only ~45 ticks.
-  - V8 drop V5's same-bucket fixup: kept, +15.2%, new best; gate passed on the first try.
-- V8 step split (V5 split minus E3a ≈445): A-D ≈1150 (37%), E1 ≈77, E2 network ≈765
-  (24%), E3b walk ≈408 (13%), copyStates ≈630 (20%). The network is the largest term left.
+  - V5 packed-key bitonic network + same-bucket fixup: kept, +15.8%.
+  - V6 skip-the-fixup collision test: FAILED, +0.3%; the test cost ~ the scan. Deleted.
+  - V7 vectorised phase-C min scan: deleted, +1.29% tie; saved ~45 ticks.
+  - V8 drop V5's same-bucket fixup: kept, +15.2%, new best.
+  - V9 fuse copyStates into the E3b walk: deleted, tie; the copy is memory-bound.
+- V8 step split (iteration 5 rdtsc, threads=1, ticks/step): A-D ≈1150 (37%), E1 ≈77,
+  E2 network ≈765 (24%), E3b walk ≈408 (13%), copyStates ≈630 (20%).
 - Facts that guide the next iterations:
-  - copyStates (≈617 ticks) is scalar: candidate slots are arbitrary → gather needed,
-    SSE4 has none, layout fixed by read-only SDMTrellis.h. Hard target.
-  - Bucket collisions are RARE (ins/step ~0.00 measured) but the fixup scan iterated ~62
-    times/step with unpredictable branches — removing it won 13% (V6's test paid nothing).
-  - Scalar min scans over ≤64 slots are near-optimal here (V7): do not vectorise them.
-  - Highway Per4LaneBlockShuffle<a,b,c,d> maps (v0,v1,v2,v3) → (v[d],v[c],v[b],v[a]);
-    verify shuffle conventions empirically before trusting a horizontal reduction.
-  - written > 32 in 98% of steps (measured): a 32-key fast path would almost never fire.
-  - threads=4 ratio ~3.17: ~17% parallel overhead, independent of the step algorithm.
-  - perf stat unusable (perf_event_paranoid=4); use rdtsc counter instrumentation instead.
+  - copyStates (≈630 ticks, ~21 memory ops per survivor) is at its scalar floor;
+    SSE4 has no gather, and vector stores need lane inserts that cost as much as
+    they save. Hard target.
+  - B2 (hash reset, scalar random stores ≈190-250 ticks): the kernel's walk never
+    reads a mark's VALUE, only whether a state is marked this step — a generation
+    counter could replace the reset entirely. Top candidate.
+  - Bucket collisions are rare (ins/step ~0.00) but the fixup scan iterated ~62
+    times/step with unpredictable branches — removing it won 13%.
+  - written > 32 in 98% of steps: a 32-key fast path would almost never fire.
+  - Scalar min scans over ≤64 slots are near-optimal (V7): do not vectorise them.
+
+## Iteration 8 — V9: fuse copyStates into the E3b walk
+
+Idea: copyStates (≈630 ticks/step, 20%) re-reads the slots the walk had just written:
+per kept survivor it loads src->cand[i], then copies 8 strided state floats, cost minus
+minCost and the path from dest into src. V9 does that copy inside the walk, on the spot
+— the copies are independent of the walk's hash chain, so they should overlap it — and
+the caller skips copyStates. src->cand is write-only in the kernel flow (phase A reads
+parents by position; findSplice and copyTrellisFrom never read it), verified first. The
+final memory state is identical to V8's, so the gate had to match V8's bit-for-bit —
+and it did, on the first attempt (6/6, DSD64 identical=1, worst -105.5 dB, every
+difference position equal to V8's).
+
+Speed: dedicated runs V9 t1 1241519 / 1176127. The full speed filter then ran twice for
+this iteration's noise (Baseline 475737 vs 465035 = 2.3%): same-session best-of-2
+V8 1233356 vs V9 1214759 = -1.5%; cross-session bests +0.66%. Every aggregation is
+under max(2%, 2.3%) → TIE, keep the older version. Deleted. Lessons: the copy is
+memory-port-bound (~21 memory ops per survivor) — moving it into the walk moves traffic
+but removes none, and the walk's ILP slack did not absorb it; cross-session timings
+drift up to ~5%, so the incumbent must be re-measured in the challenger's session.
 
 ## Iteration 7 — V8: drop the same-bucket fixup
 
