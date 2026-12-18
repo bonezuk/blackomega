@@ -20,6 +20,10 @@ of the log and the last entry only; do not read the whole log.
 
 If the STATE section says "STOP", do nothing and report that the campaign has ended.
 
+Sessions run unattended: nobody is there to answer. Never ask the user anything or wait for
+confirmation; decide from this spec. If you are truly blocked, write "STOP: <the blocker>"
+as the first line of STATE, commit the log, and stop.
+
 ## Goal
 
 Make the trellis sigma-delta modulator (PCM -> 1-bit DSD) faster on this machine using
