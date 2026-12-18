@@ -68,6 +68,21 @@ bool sdmTrellisVibertiStep_V12_8Lanes(SDMTrellisStates_Float *src, SDMTrellisSta
 	int *oBitOut, float *minCostOut, int *noCandidatesOut);
 
 	 //-------------------------------------------------------------------------------------------
+// Low (16 path) 4 lane V12 Viberti step kernel (source/engine/src/SDMTrellisSIMD.cxx): the
+// 4 lane kernel above with 16 paths kept, so every step evaluates 32 candidates instead of
+// 64. Same arguments and results and the same state layout; the buffers and the sorting
+// network hold 32 keys instead of 64. Returns false, having done nothing, when maxNoPaths
+// or noCandidates is above 16 (the caller then runs the base scalar step with the 16 paths
+// init() set) or when the Highway target in use has no 128 bit vectors.
+//
+// Engine internal, as the kernels above.
+
+bool sdmTrellisVibertiStep_V12_Paths16(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+	const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
+	uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable, int gen,
+	int *oBitOut, float *minCostOut, int *noCandidatesOut);
+
+	 //-------------------------------------------------------------------------------------------
 // Version 5 of the parallel block trellis modulator (SDMTrellisBlock_V2_SPEC.md).
 //
 // V2 settled the survivor question with one fused Highway kernel per step, but left the

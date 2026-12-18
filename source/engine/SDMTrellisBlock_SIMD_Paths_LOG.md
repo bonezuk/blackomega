@@ -1,16 +1,15 @@
 ## STATE
 
 - Machine linux-i7-2600K, Highway target SSE4 (4 lanes; no 8 lane float SIMD).
-- Steps done: 1 (API, references, gates). Next: step 2 (4 lane Low kernel).
+- Steps done: 1 (API, references, gates), 2 (4 lane Low kernel). Next: step 3 (8 lane Low kernel).
 - 8 lane Low: not started. The 8 lane tests skip here; step 3 must be verified on an AVX2 machine.
-- Step 1: all 4 lane Paths16 gates identical=1 (Low runs the reference's own scalar step);
-  6 8 lane gates skipped; the High regression filter passes identical=1. No fix attempts.
-- Report (Low vs High, 4 lane, 1 thread): DSD64 firstDifference=1351 differenceDB=-104.5;
-  DSD128 517 / -148.9; DSD256 884 / -170.1. Divergence after the first difference is expected.
-- Tree: run.sh carries a pre-existing mode-only change (+x, task setup); .qtcreator/ is untracked.
-  Leave both alone; stage files by name; never commit them.
-- Styles: test file separators are "//" + 91 dashes (93 chars, no leading space);
-  SDMTrellisBlock_V12.cxx separators are " //" + 91 dashes (94 chars, one leading space).
+- Step 2: six 4 lane Paths16 gates pass (DSD64 identical=1 against both references; DSD128/256
+  over threshold), V12_4LaneSortNetwork32 passes, High regression identical=1. One fix attempt.
+- Tree: .gitignore gains .qtcreator/* and run.sh a mode-only change (+x), both pre-existing
+  and unrelated; leave both alone; stage files by name; never commit them.
+- Styles: test file and SDMTrellis.h separators are "//" + 91 dashes, no leading space;
+  SDMTrellisBlock_V12.h uses tab + " //" + 91 dashes; SDMTrellisSIMD.cxx export section
+  uses "  //" + 91 dashes.
 
 ## Step 1 - API, references and gates (Low on the scalar step)
 
@@ -26,3 +25,19 @@
   both pass identical=1 - High unchanged.
 - Learned: Low on the scalar step is bit identical to the references, so step 1's gates are
   identical=1; steps 2/3 only need the threshold (tie order may differ from the scalar step).
+
+## Step 2 - 4 lane Low kernel
+
+- Built: sdmTrellisSortKeys32_4Lanes_Network / _Impl — the High inline E2 network cut down
+  (b0..b7, stages k=2..k=32, signed dS view kept; 15 stages, 72 intra + 24 pair rows, verified
+  byte identical to the cut) — and sdmTrellisVibertiStep_V12_Paths16_Impl, a High kernel copy
+  with only the >16 guard, 32 entry buffers, E1 to 32 keys and the m < 8 loop changed; plus
+  exports, wrappers, routing, V12_4LaneSortNetwork32, three separator style fixes.
+- Filter "SDMTrellisBlock_V2_Test.V12_4LaneSortNetwork32:SDMTrellisBlock_V2_Test.V12_4LanePaths16*":
+  7 passed. Network: 200000 trials, 93 ms. Gates: DSD64 identical=1 both references; DSD128
+  identical=1 vs SDMTrellis / snrDB=106.8 vs SDMTrellisBlock; DSD256 snrDB=155.5 / 146.2.
+  Slowest gate 5.5 s, all under 60 s.
+- High regression filter: both pass identical=1 - High unchanged.
+- Fix attempt 1: the sort test copied the 8 lane test's random mode verbatim, but the signed
+  view sorts only top-bit-clear keys; the Low kernel keeps the view (spec, SSE4 pcmpgtd win),
+  so mode 1 was masked to 31 bits, after which all 200000 trials pass.
