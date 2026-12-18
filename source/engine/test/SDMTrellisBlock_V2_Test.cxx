@@ -5,10 +5,12 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <random>
 #include <vector>
 
 #include "engine/inc/SDMTrellis.h"
@@ -122,81 +124,268 @@ void compareGate(const char *name, const std::vector<uint8_t>& expectPacked, con
 
  //-------------------------------------------------------------------------------------------
 
-// Gate a / gate b for V12 (iteration 11). The output is not bit identical to the
-// reference (V12 keeps equal-bucket candidates in slot order), so the gates check the
-// threshold, not bit-identity.
+// SDMTrellisBlock_V12 has a 4 lane and an 8 lane step kernel, and every V12 test exists
+// once per kernel. The 4 lane tests always run; the 8 lane tests are skipped on a CPU
+// without 8 lane float SIMD.
 
-void gateVsSDMTrellisV12(int rate, int N)
+#define SKIP_WITHOUT_8_LANES() \
+	if(!is8LanesFloatSupported()) \
+	{ \
+		GTEST_SKIP() << "No 8 lane float SIMD on this CPU"; \
+	}
+
+// Gate a / gate b for V12 (iteration 11), per kernel width. The output is not bit
+// identical to the reference (V12 keeps equal-bucket candidates in slot order), so the
+// gates check the threshold, not bit-identity.
+
+void gateVsSDMTrellisV12(SDMTrellisBlock_V12::Lanes lanes, int rate, int N)
 {
 	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
 
 	SDMTrellis<float> ref;
 	ASSERT_TRUE(ref.init(rate, c_order, c_latency));
 	SDMTrellisBlock_V12 v12;
+	v12.setLanes(lanes);
 	ASSERT_TRUE(v12.init(rate, c_order, c_latency, 1));
+	ASSERT_EQ(v12.lanes(), static_cast<int>(lanes));
 
 	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls);
 	const std::vector<uint8_t> v12Bits = modulatePacked(v12, x, c_benchmarkNoCalls);
 
 	char name[64];
-	snprintf(name, sizeof(name), "V12 vs SDMTrellis DSD%d", rate);
+	snprintf(name, sizeof(name), "V12 %d lane vs SDMTrellis DSD%d", v12.lanes(), rate);
 	compareGate(name, refBits, v12Bits, N, rate);
 }
 
-void gateVsSDMTrellisBlockV12(int rate, int N)
+void gateVsSDMTrellisBlockV12(SDMTrellisBlock_V12::Lanes lanes, int rate, int N)
 {
 	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
 
 	SDMTrellisBlock<float> ref;
 	ASSERT_TRUE(ref.init(rate, c_order, c_latency, 4));
 	SDMTrellisBlock_V12 v12;
+	v12.setLanes(lanes);
 	ASSERT_TRUE(v12.init(rate, c_order, c_latency, 4));
+	ASSERT_EQ(v12.lanes(), static_cast<int>(lanes));
 	EXPECT_GE(N / c_benchmarkNoCalls, 4 * v12.minBlockLength());
 
 	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls, 4);
 	const std::vector<uint8_t> v12Bits = modulatePacked(v12, x, c_benchmarkNoCalls, 4);
 
 	char name[64];
-	snprintf(name, sizeof(name), "V12 vs SDMTrellisBlock DSD%d", rate);
+	snprintf(name, sizeof(name), "V12 %d lane vs SDMTrellisBlock DSD%d", v12.lanes(), rate);
 	compareGate(name, refBits, v12Bits, N, rate);
+}
+
+// The 8 lane kernel against the 4 lane kernel, noThreads blocks. The gate is the same
+// threshold as the gates above: the two kernels are not required to be bit identical.
+// The MATCH line's identical field reports whether they happen to be.
+
+void gateV12Lanes8VsLanes4(int rate, int N, int noThreads)
+{
+	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
+
+	SDMTrellisBlock_V12 v4;
+	v4.setLanes(SDMTrellisBlock_V12::e_lanes4);
+	ASSERT_TRUE(v4.init(rate, c_order, c_latency, noThreads));
+	SDMTrellisBlock_V12 v8;
+	v8.setLanes(SDMTrellisBlock_V12::e_lanes8);
+	ASSERT_TRUE(v8.init(rate, c_order, c_latency, noThreads));
+
+	const std::vector<uint8_t> v4Bits = modulatePacked(v4, x, c_benchmarkNoCalls, noThreads);
+	const std::vector<uint8_t> v8Bits = modulatePacked(v8, x, c_benchmarkNoCalls, noThreads);
+
+	char name[64];
+	snprintf(name, sizeof(name), "V12 8 lane vs V12 4 lane DSD%d threads=%d", rate, noThreads);
+	compareGate(name, v4Bits, v8Bits, N, rate);
 }
 
 } // namespace
 
 //-------------------------------------------------------------------------------------------
+// The kernel width init() picks, and setLanes(), on every Highway target this CPU can
+// run: forcing a target without 256 bit vectors (SSE4 on an AVX2 machine) covers the
+// case of a CPU without 8 lane float SIMD. The first pass (target 0) is the automatic
+// target selection.
+
+TEST(SDMTrellisBlock_V2_Test, V12LanesSelection)
+{
+	std::vector<int64_t> targets = sdmTrellisSupportedTargets();
+	targets.insert(targets.begin(), 0);
+
+	for(int64_t target : targets)
+	{
+		sdmTrellisSetTarget(target);
+		const bool has8 = is8LanesFloatSupported();
+		const char *name = (target != 0) ? sdmTrellisTargetName(target) : "auto";
+		fprintf(stdout, "TARGET %s 8 lanes %s\n", name, has8 ? "supported" : "not supported");
+		{
+			SDMTrellisBlock_V12 v12;
+			EXPECT_EQ(v12.lanes(), 0) << name;
+			EXPECT_TRUE(v12.init(c_dsdRate, c_order, c_latency, 1)) << name;
+			EXPECT_EQ(v12.lanes(), has8 ? 8 : 4) << name;
+		}
+		{
+			SDMTrellisBlock_V12 v12;
+			v12.setLanes(SDMTrellisBlock_V12::e_lanes4);
+			EXPECT_TRUE(v12.init(c_dsdRate, c_order, c_latency, 1)) << name;
+			EXPECT_EQ(v12.lanes(), 4) << name;
+		}
+		{
+			SDMTrellisBlock_V12 v12;
+			v12.setLanes(SDMTrellisBlock_V12::e_lanes8);
+			EXPECT_EQ(v12.init(c_dsdRate, c_order, c_latency, 1), has8) << name;
+			EXPECT_EQ(v12.lanes(), has8 ? 8 : 0) << name;
+		}
+	}
+	sdmTrellisSetTarget(0);
+}
+
+//-------------------------------------------------------------------------------------------
+// The 8 lane kernel's sorting network against std::sort: keys packed as the kernel packs
+// them (distinct, the index in the six low bits, +inf padding past the survivors), then
+// arbitrary values with duplicates, then the already sorted and the reversed orders.
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LaneSortNetwork)
+{
+	SKIP_WITHOUT_8_LANES();
+
+	std::mt19937 rng(12345u);
+	uint32_t keys[64];
+	uint32_t expect[64];
+	int noFailed = 0;
+
+	for(int trial = 0; trial < 200000 && noFailed == 0; trial++)
+	{
+		const int mode = trial & 3;
+		if(mode == 0)
+		{
+			const int written = static_cast<int>(rng() % 65u);
+			for(int s = 0; s < 64; s++)
+			{
+				const uint32_t cost = (s < written) ? (rng() & 0x7f7fffffu) : 0x7f800000u;
+				keys[s] = (cost & 0xFFFFFFC0u) | static_cast<uint32_t>(s);
+			}
+		}
+		else if(mode == 1)
+		{
+			for(int s = 0; s < 64; s++)
+			{
+				keys[s] = rng();
+			}
+		}
+		else if(mode == 2)
+		{
+			for(int s = 0; s < 64; s++)
+			{
+				keys[s] = rng() & 3u;
+			}
+		}
+		else
+		{
+			for(int s = 0; s < 64; s++)
+			{
+				keys[s] = static_cast<uint32_t>((trial & 4) ? s : 63 - s) * 0x01000193u;
+			}
+		}
+		std::copy(keys, keys + 64, expect);
+		std::sort(expect, expect + 64);
+
+		ASSERT_TRUE(sdmTrellisSortKeys64_8Lanes(keys));
+		if(!std::equal(keys, keys + 64, expect))
+		{
+			noFailed++;
+			ADD_FAILURE() << "sort network mismatch at trial " << trial << " mode " << mode;
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------
 // Correctness gate (the filter SDMTrellisBlock_V2_Test.*Match* selects these). Same signal,
 // order 8 and latency 31 as SDMTrellisBlockTest.cxx; the same audio length at every rate.
 
-// The V12 gates (iteration 11).
+// The V12 gates (iteration 11), 4 lane kernel.
 
-TEST(SDMTrellisBlock_V2_Test, V12MatchesSDMTrellisDSD64)
+TEST(SDMTrellisBlock_V2_Test, V12_4LaneMatchesSDMTrellisDSD64)
 {
-	gateVsSDMTrellisV12(c_dsdRate, 1 << 20);
+	gateVsSDMTrellisV12(SDMTrellisBlock_V12::e_lanes4, c_dsdRate, 1 << 20);
 }
 
-TEST(SDMTrellisBlock_V2_Test, V12MatchesSDMTrellisDSD128)
+TEST(SDMTrellisBlock_V2_Test, V12_4LaneMatchesSDMTrellisDSD128)
 {
-	gateVsSDMTrellisV12(128, 1 << 21);
+	gateVsSDMTrellisV12(SDMTrellisBlock_V12::e_lanes4, 128, 1 << 21);
 }
 
-TEST(SDMTrellisBlock_V2_Test, V12MatchesSDMTrellisDSD256)
+TEST(SDMTrellisBlock_V2_Test, V12_4LaneMatchesSDMTrellisDSD256)
 {
-	gateVsSDMTrellisV12(256, 1 << 22);
+	gateVsSDMTrellisV12(SDMTrellisBlock_V12::e_lanes4, 256, 1 << 22);
 }
 
-TEST(SDMTrellisBlock_V2_Test, V12BlockMatchesSDMTrellisBlockDSD64)
+TEST(SDMTrellisBlock_V2_Test, V12_4LaneBlockMatchesSDMTrellisBlockDSD64)
 {
-	gateVsSDMTrellisBlockV12(c_dsdRate, 1 << 20);
+	gateVsSDMTrellisBlockV12(SDMTrellisBlock_V12::e_lanes4, c_dsdRate, 1 << 20);
 }
 
-TEST(SDMTrellisBlock_V2_Test, V12BlockMatchesSDMTrellisBlockDSD128)
+TEST(SDMTrellisBlock_V2_Test, V12_4LaneBlockMatchesSDMTrellisBlockDSD128)
 {
-	gateVsSDMTrellisBlockV12(128, 1 << 21);
+	gateVsSDMTrellisBlockV12(SDMTrellisBlock_V12::e_lanes4, 128, 1 << 21);
 }
 
-TEST(SDMTrellisBlock_V2_Test, V12BlockMatchesSDMTrellisBlockDSD256)
+TEST(SDMTrellisBlock_V2_Test, V12_4LaneBlockMatchesSDMTrellisBlockDSD256)
 {
-	gateVsSDMTrellisBlockV12(256, 1 << 22);
+	gateVsSDMTrellisBlockV12(SDMTrellisBlock_V12::e_lanes4, 256, 1 << 22);
+}
+
+// The V12 gates, 8 lane kernel. Skipped on a CPU without 8 lane float SIMD.
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LaneMatchesSDMTrellisDSD64)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateVsSDMTrellisV12(SDMTrellisBlock_V12::e_lanes8, c_dsdRate, 1 << 20);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LaneMatchesSDMTrellisDSD128)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateVsSDMTrellisV12(SDMTrellisBlock_V12::e_lanes8, 128, 1 << 21);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LaneMatchesSDMTrellisDSD256)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateVsSDMTrellisV12(SDMTrellisBlock_V12::e_lanes8, 256, 1 << 22);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LaneBlockMatchesSDMTrellisBlockDSD64)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateVsSDMTrellisBlockV12(SDMTrellisBlock_V12::e_lanes8, c_dsdRate, 1 << 20);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LaneBlockMatchesSDMTrellisBlockDSD128)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateVsSDMTrellisBlockV12(SDMTrellisBlock_V12::e_lanes8, 128, 1 << 21);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LaneBlockMatchesSDMTrellisBlockDSD256)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateVsSDMTrellisBlockV12(SDMTrellisBlock_V12::e_lanes8, 256, 1 << 22);
+}
+
+// The 8 lane kernel against the 4 lane kernel, one block and four blocks.
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LaneMatchesV12_4LaneDSD64)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateV12Lanes8VsLanes4(c_dsdRate, 1 << 20, 1);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LaneBlockMatchesV12_4LaneBlockDSD64)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateV12Lanes8VsLanes4(c_dsdRate, 1 << 20, 4);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -207,7 +396,10 @@ TEST(SDMTrellisBlock_V2_Test, V12BlockMatchesSDMTrellisBlockDSD256)
 namespace
 {
 
-template <typename Mod> void runSpeedBench(const char *version)
+// lanes sets the kernel width of a SDMTrellisBlock_V12 (4 or 8); it is ignored for the
+// other modulators.
+
+template <typename Mod> void runSpeedBench(const char *version, int lanes = 0)
 {
 	// The Highway target name, once per speed test.
 	const std::vector<int64_t> targets = sdmTrellisSupportedTargets();
@@ -222,6 +414,10 @@ template <typename Mod> void runSpeedBench(const char *version)
 	for(int threads : { 1, 4 })
 	{
 		Mod mod;
+		if constexpr (std::is_same<Mod, SDMTrellisBlock_V12>::value)
+		{
+			mod.setLanes((lanes == 8) ? SDMTrellisBlock_V12::e_lanes8 : SDMTrellisBlock_V12::e_lanes4);
+		}
 		ASSERT_TRUE(mod.init(c_dsdRate, c_order, c_latency, threads));
 		const int expectedBlocks = (threads == 4) ? 4 : 1;
 		if(threads == 4)
@@ -253,7 +449,13 @@ TEST(SDMTrellisBlock_V2_Test, speed_Baseline)
 	runSpeedBench<SDMTrellisBlock<float>>("Baseline");
 }
 
-TEST(SDMTrellisBlock_V2_Test, speed_V12)
+TEST(SDMTrellisBlock_V2_Test, speed_V12_4Lane)
 {
-	runSpeedBench<SDMTrellisBlock_V12>("V12");
+	runSpeedBench<SDMTrellisBlock_V12>("V12_4Lane", 4);
+}
+
+TEST(SDMTrellisBlock_V2_Test, speed_V12_8Lane)
+{
+	SKIP_WITHOUT_8_LANES();
+	runSpeedBench<SDMTrellisBlock_V12>("V12_8Lane", 8);
 }

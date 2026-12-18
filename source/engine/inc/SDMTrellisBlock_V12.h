@@ -51,6 +51,23 @@ bool sdmTrellisVibertiStep_V12(SDMTrellisStates_Float *src, SDMTrellisStates_Flo
 	int *oBitOut, float *minCostOut, int *noCandidatesOut);
 
 	 //-------------------------------------------------------------------------------------------
+// 8 lane V12 Viberti step kernel (source/engine/src/SDMTrellisSIMD.cxx): the kernel above
+// widened to 256 bit vectors. Same arguments and results, and it reads and writes the
+// trellis state in the same layout, so one trellis can be stepped by either kernel.
+// The filter, the path history, the prune / compact and the key packing handle 8 slots
+// per vector, the min cost scan is vectorised (same tie handling as the scalar scan),
+// the sorting network is laid out for 8 vectors of 8 lanes, and the walk is unchanged.
+// Returns false, having done nothing, when the Highway target in use has no 256 bit
+// vectors; is8LanesFloatSupported() (SDMTrellis.h) says whether it will run.
+//
+// Engine internal, as the 4 lane kernel.
+
+bool sdmTrellisVibertiStep_V12_8Lanes(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+	const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
+	uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable, int gen,
+	int *oBitOut, float *minCostOut, int *noCandidatesOut);
+
+	 //-------------------------------------------------------------------------------------------
 // Version 5 of the parallel block trellis modulator (SDMTrellisBlock_V2_SPEC.md).
 //
 // V2 settled the survivor question with one fused Highway kernel per step, but left the
@@ -102,6 +119,14 @@ bool sdmTrellisVibertiStep_V12(SDMTrellisStates_Float *src, SDMTrellisStates_Flo
 // If the target has no 128 bit vectors, the step falls back to the base scalar
 // implementation, which is idempotent over the state the kernel wrote.
 //
+// The step kernel exists in two widths. The 4 lane kernel (128 bit vectors) is the V12
+// kernel described above. The 8 lane kernel (256 bit vectors, AVX2 and up) is the same
+// step widened; see sdmTrellisVibertiStep_V12_8Lanes. init() picks the kernel for the
+// block object and all its workers: by default the 8 lane kernel when the CPU has 8
+// lane float SIMD (is8LanesFloatSupported()) and the 4 lane kernel otherwise.
+// setLanes() overrides the choice, for the tests that cover both kernels; lanes() says
+// which kernel init() picked.
+//
 // The trellis state stays in the inherited SDMTrellis members. The added members are
 // m_sample, the input sample of the current step (calc() and vibertiStep() are called
 // separately by processBits, and the sample is the only thing the fused kernel needs from
@@ -113,8 +138,25 @@ bool sdmTrellisVibertiStep_V12(SDMTrellisStates_Float *src, SDMTrellisStates_Flo
 class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 {
 	public:
+		// Width of the step kernel.
+		typedef enum
+		{
+			e_lanesAuto = 0, // 8 lanes when the CPU supports it, otherwise 4 lanes.
+			e_lanes4 = 4,    // The 4 lane kernel (128 bit vectors).
+			e_lanes8 = 8     // The 8 lane kernel (256 bit vectors).
+		} Lanes;
+
+	public:
 		SDMTrellisBlock_V12();
 		virtual ~SDMTrellisBlock_V12();
+
+		// Chooses the step kernel. Takes effect at the next init(); the default is
+		// e_lanesAuto. With e_lanes8 on a CPU without 8 lane float SIMD init() fails.
+		void setLanes(Lanes lanes);
+
+		// The kernel width init() picked: 4 or 8. Before the first successful init() it
+		// is 0.
+		int lanes() const;
 
 		// Same arguments and meanings as SDMTrellisBlock<float>::init. Calls the base init
 		// first and then replaces every worker with a Worker_V12.
@@ -134,6 +176,10 @@ class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 				// generation. Call after init and before the first step.
 				void zeroHashTable();
 
+				// The kernel width of the block object: 4 or 8. Call after init and
+				// before the first step.
+				void setLanes(int lanes);
+
 			protected:
 				void calc(float sample) override;
 				int vibertiStep() override;
@@ -144,6 +190,7 @@ class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 
 				float m_sample;
 				int m_hashGen;
+				int m_lanes;
 		};
 
 		void calc(float sample) override;
@@ -155,6 +202,8 @@ class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 
 		float m_sample;
 		int m_hashGen;
+		Lanes m_lanesRequest;
+		int m_lanes;
 };
 
 	 //-------------------------------------------------------------------------------------------

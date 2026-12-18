@@ -24,8 +24,12 @@ namespace engine
 // so the caller runs no second pass over the survivor data and there is no scalar
 // selection loop.
 //
-// Returns the output bit, or -1 when there is no 4 lane Highway target on this machine
-// (the kernel did not run). The caller then runs SDMTrellis::calc and
+// The kernel exists in two widths with the same arguments, results and state layout:
+// lanes selects the 4 lane kernel (sdmTrellisVibertiStep_V12) or the 8 lane kernel
+// (sdmTrellisVibertiStep_V12_8Lanes). init() picks the width once per block object.
+//
+// Returns the output bit, or -1 when the Highway target in use cannot run the selected
+// kernel (the kernel did not run). The caller then runs SDMTrellis::calc and
 // SDMTrellis::vibertiStep, which are idempotent over the state a kernel run wrote.
 
 namespace
@@ -46,7 +50,7 @@ const int c_hashGenWrap = 1 << 24;
 int sdmTrellisBlockV12Step(SDMTrellisStates<float> *src, SDMTrellisStates<float> *dest,
 	SDMTrellisBlockFilter<float> *filter, float sample, int noCandidates, int maxNoPaths,
 	uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable, int gen,
-	SDMTrellisBlockV12StepResult *result)
+	int lanes, SDMTrellisBlockV12StepResult *result)
 {
 	result->noCandidates = 0;
 	result->minCost = 0.0f;
@@ -54,8 +58,18 @@ int sdmTrellisBlockV12Step(SDMTrellisStates<float> *src, SDMTrellisStates<float>
 	int oBit = 0;
 	float minCost = 0.0f;
 	int noCandidatesOut = 0;
-	if(!sdmTrellisVibertiStep_V12(src, dest, filter, sample, noCandidates, maxNoPaths, pathMask,
-		trellisMask, latencyMask, stateHashTable, gen, &oBit, &minCost, &noCandidatesOut))
+	bool ran;
+	if(lanes == 8)
+	{
+		ran = sdmTrellisVibertiStep_V12_8Lanes(src, dest, filter, sample, noCandidates, maxNoPaths, pathMask,
+			trellisMask, latencyMask, stateHashTable, gen, &oBit, &minCost, &noCandidatesOut);
+	}
+	else
+	{
+		ran = sdmTrellisVibertiStep_V12(src, dest, filter, sample, noCandidates, maxNoPaths, pathMask,
+			trellisMask, latencyMask, stateHashTable, gen, &oBit, &minCost, &noCandidatesOut);
+	}
+	if(!ran)
 	{
 		return -1;
 	}
@@ -70,11 +84,11 @@ int sdmTrellisBlockV12Step(SDMTrellisStates<float> *src, SDMTrellisStates<float>
  //-------------------------------------------------------------------------------------------
 
 SDMTrellisBlock_V12::SDMTrellisBlock_V12() : SDMTrellisBlock<float>(),
-	m_sample(0.0f), m_hashGen(1)
+	m_sample(0.0f), m_hashGen(1), m_lanesRequest(e_lanesAuto), m_lanes(0)
 {
 }
 
-SDMTrellisBlock_V12::Worker_V12::Worker_V12() : m_hashGen(1)
+SDMTrellisBlock_V12::Worker_V12::Worker_V12() : m_hashGen(1), m_lanes(4)
 {
 }
 
@@ -88,12 +102,49 @@ SDMTrellisBlock_V12::~SDMTrellisBlock_V12()
 // The base init creates workers of the base type; replace every one of them with a
 // Worker_V12 so that all blocks run the V11 step.
 
+void SDMTrellisBlock_V12::setLanes(Lanes lanes)
+{
+	m_lanesRequest = lanes;
+}
+
+ //-------------------------------------------------------------------------------------------
+
+int SDMTrellisBlock_V12::lanes() const
+{
+	return m_lanes;
+}
+
+ //-------------------------------------------------------------------------------------------
+
 bool SDMTrellisBlock_V12::init(int dsdRate, int trellisOrder, int latency, int noThreads, int warmUp, int overlap, int minBlockLength)
 {
+	// Pick the kernel width for the block object and its workers. The 8 lane kernel
+	// needs 8 lane float SIMD on this CPU; asking for it without is an error. The 4 lane
+	// kernel is always accepted: without 128 bit vectors the step falls back to the
+	// base scalar step.
+	int lanes;
+	if(m_lanesRequest == e_lanes8)
+	{
+		if(!is8LanesFloatSupported())
+		{
+			return false;
+		}
+		lanes = 8;
+	}
+	else if(m_lanesRequest == e_lanes4)
+	{
+		lanes = 4;
+	}
+	else
+	{
+		lanes = is8LanesFloatSupported() ? 8 : 4;
+	}
+
 	if(!SDMTrellisBlock<float>::init(dsdRate, trellisOrder, latency, noThreads, warmUp, overlap, minBlockLength))
 	{
 		return false;
 	}
+	m_lanes = lanes;
 	// The V12 kernel reads the hash table without a reset loop: zero the tables so no
 	// garbage entry can match a generation.
 	{
@@ -111,6 +162,7 @@ bool SDMTrellisBlock_V12::init(int dsdRate, int trellisOrder, int latency, int n
 			return false;
 		}
 		worker->zeroHashTable();
+		worker->setLanes(lanes);
 		m_workers[i] = std::move(worker);
 	}
 	return true;
@@ -142,7 +194,7 @@ int SDMTrellisBlock_V12::vibertiStep()
 	SDMTrellisBlockV12StepResult result;
 	const int oBit = sdmTrellisBlockV12Step(m_states[0], m_states[1], m_filter, m_sample,
 		m_noCandidates, m_maxNoSDMTrellisPaths, m_pathMask, m_trellisMask, m_latencyMask,
-		m_stateHashTable, m_hashGen, &result);
+		m_stateHashTable, m_hashGen, m_lanes, &result);
 	if(oBit < 0)
 	{
 		// Fall back to the base scalar step. calc is idempotent over the state the kernel
@@ -200,6 +252,13 @@ void SDMTrellisBlock_V12::Worker_V12::zeroHashTable()
 
  //-------------------------------------------------------------------------------------------
 
+void SDMTrellisBlock_V12::Worker_V12::setLanes(int lanes)
+{
+	m_lanes = lanes;
+}
+
+ //-------------------------------------------------------------------------------------------
+
 void SDMTrellisBlock_V12::Worker_V12::calc(float sample)
 {
 	m_sample = sample;
@@ -222,7 +281,7 @@ int SDMTrellisBlock_V12::Worker_V12::vibertiStep()
 	SDMTrellisBlockV12StepResult result;
 	const int oBit = sdmTrellisBlockV12Step(m_states[0], m_states[1], m_filter, m_sample,
 		m_noCandidates, m_maxNoSDMTrellisPaths, m_pathMask, m_trellisMask, m_latencyMask,
-		m_stateHashTable, m_hashGen, &result);
+		m_stateHashTable, m_hashGen, m_lanes, &result);
 	if(oBit < 0)
 	{
 		SDMTrellis<float>::calc(m_sample);

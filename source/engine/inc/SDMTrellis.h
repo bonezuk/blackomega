@@ -240,6 +240,14 @@ ENGINE_EXPORT bool is4LanesDoubleSupported();
 ENGINE_EXPORT bool is8LanesDoubleSupported();
 
 //-------------------------------------------------------------------------------------------
+// The sorting network of the 8 lane SDMTrellisBlock_V12 step kernel on its own, exported
+// for the unit tests: sorts the 64 uint32 values of keys into ascending order. Returns
+// false, leaving keys untouched, when the Highway target in use has no 256 bit vectors.
+//-------------------------------------------------------------------------------------------
+
+ENGINE_EXPORT bool sdmTrellisSortKeys64_8Lanes(uint32_t *keys);
+
+//-------------------------------------------------------------------------------------------
 // Highway target selection for the SIMD trellis calculations. Highway is linked statically
 // into the engine so the chosen target must be set from within the engine and not the caller.
 //-------------------------------------------------------------------------------------------

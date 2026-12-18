@@ -39,6 +39,59 @@ STOP
   - GCC at -O2 keeps short loops rolled and the filter template out of line;
     unrolled/inlined copies (V14, V15) were real codegen wins under 2% — the
     step's remaining blocks are at their floors on this CPU.
+- Post-campaign (2026-12-18, machine windows-tr-3970X, MSVC, target AVX2): V8, V10
+  and V11 deleted (V12 is the only version left); V12 gained an 8 lane kernel beside
+  the unchanged 4 lane one, entry below. Suite: 19 tests. The figures above are the
+  Linux campaign's and still stand for the 4 lane kernel.
+
+## Post-campaign — V12 8 lane kernel (windows-tr-3970X, AVX2): kept, +28%
+
+Not a campaign iteration: no new version class, the stop rule does not apply. Machine:
+AMD Threadripper 3970X (Zen 2, AVX2 + FMA, no AVX-512), MSVC 14.44 Release, Highway
+target AVX2. On this machine the 4 lane V12 kernel dispatches to AVX2 but uses 128 bit
+vectors only (FixedTag<.., 4>).
+
+Idea: a second kernel, sdmTrellisVibertiStep_V12_8Lanes, on 256 bit vectors; the 4
+lane kernel is untouched. Per phase: A calc on groups of 8 parents (4 calls, not 8);
+B and D 8 slots per vector; C vectorised (running minimum per lane + scan position,
+one reduction; the scalar scan's tie order is kept); E1 padding and key packing in one
+vector pass; E2 the same bitonic network as 8 vectors of 8 lanes (24 vector pairs + 120
+in-vector rows against 80 + 176; in-vector rows are shuffle, pminud / pmaxud and an
+immediate blend); E3b walk unchanged (scalar). SDMTrellisBlock_V12::init picks the
+kernel for the block and its workers: 8 lanes when is8LanesFloatSupported(), else 4;
+setLanes(e_lanesAuto | e_lanes4 | e_lanes8) overrides it for the tests.
+
+Tests: every V12 gate and speed test exists per width (V12_4Lane*, V12_8Lane*); the 8
+lane ones GTEST_SKIP without 8 lane float SIMD, so an SSE4-only machine keeps the 4
+lane coverage. New: V12LanesSelection (the choice on every Highway target the CPU
+runs), V12_8LaneSortNetwork (the compiled network against std::sort, 200k trials),
+V12_8Lane*MatchesV12_4Lane* (8 lane against 4 lane, threshold gate). Gate: 16/16 pass
+in Release. Both widths give the same figures against the references: DSD64 and DSD128
+bit-identical; DSD256 724727 differences @ -174.4 dB (worst -166.8) vs SDMTrellis,
+10772 @ -160.0 dB (worst -133.4) vs SDMTrellisBlock. 8 lane vs 4 lane at DSD64:
+bit-identical, 1 and 4 blocks (not required; the gate is the threshold).
+
+Speed (1 warm-up + 5 runs, best time; t1/t4, best of the program runs):
+  Baseline              487703 / 1705288  (1 run)
+  V12 4 lane, AVX2     1976788 / 6635158  (4 runs, t1 1969078..1976788)
+  V12 4 lane, SSE4     2103724 / 6956089  (1 run, target forced; reference only)
+  V12 8 lane, AVX2     2531126 / 8519190  (4 runs, t1 2508704..2531126)
+8 lane is +28.0% t1 over the 4 lane kernel on AVX2 and +20.3% over it on SSE4. Kept;
+Auto selects it.
+
+Learned:
+1. The 4 lane kernel is 6% slower on the AVX2 target than on SSE4 here (the filter
+   step alone: 3.20 s against 2.49 s in sinusoidalDSD256BlockFilter_TimingPerTarget).
+   Likely the FMA chain: MulAdd accumulates through 8 dependent FMAs on AVX2, where
+   SSE4 keeps the multiplies off the critical path. Not investigated further.
+2. Network variant tried: the distance-4 rows as LowerHalf / UpperHalf + Min / Max +
+   Combine instead of SwapAdjacentBlocks + ConcatUpperLower: tie (2515472 / 2541448
+   against 2508704..2531126), dropped for the simpler form.
+3. The walk (35% of the 4 lane step on the Linux split) is still scalar and is now the
+   largest block; C is no longer scalar in the 8 lane kernel.
+Not verified: GCC / Clang have not compiled the 8 lane kernel, and the Linux machine
+(SSE4) cannot run it. The network generator was a throwaway script and is not in the
+tree; V12_8LaneSortNetwork is the check.
 
 ## Iteration 14 — V15: inline phase-A filter computation (TIE, deleted — STOP)
 
