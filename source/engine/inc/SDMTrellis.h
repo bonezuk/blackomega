@@ -1123,6 +1123,14 @@ ENGINE_EXPORT double spliceSDMTrellisEnergy(const struct SDMTrellisSpliceFilter 
 ENGINE_EXPORT void initSDMTrellisSpliceFilter(int rate, int baseFrequency, struct SDMTrellisSpliceFilter *filter);
 
 //-------------------------------------------------------------------------------------------
+// MSVC exports SDMTrellis<float> implicitly, as the base of the dllexported SDMTrellisBlock_V*
+// classes. Instantiate and export it from the engine DLL explicitly, and have clients import
+// it (extern) rather than instantiate their own copy, which would clash at link (LNK2005).
+#if defined(OMEGA_WIN32) && !defined(__CUDACC__)
+ENGINE_TEMPLATE template class ENGINE_EXPORT SDMTrellis<float>;
+#endif
+
+//-------------------------------------------------------------------------------------------
 } // namespace engine
 } // namespace omega
 //-------------------------------------------------------------------------------------------

@@ -96,6 +96,12 @@ template <typename T> class SDMTrellisBlock : public SDMTrellis<T>
 		SDMTrellisBlock();
 		virtual ~SDMTrellisBlock();
 
+		// Not copyable: m_workers holds unique_ptrs. Declared deleted so that MSVC, which
+		// instantiates every member of this base when a derived class is dllexported, does
+		// not try to generate a copy assignment.
+		SDMTrellisBlock(const SDMTrellisBlock&) = delete;
+		SDMTrellisBlock& operator=(const SDMTrellisBlock&) = delete;
+
 		// noThreads      - Maximum number of blocks processed in parallel.
 		//                  0 = QThreadPool::globalInstance()->maxThreadCount().
 		// warmUp         - Samples each worker runs before its output may be used. 0 = 32 * dsdRate.
@@ -588,6 +594,12 @@ template <typename T> void SDMTrellisBlock<T>::pack(int N, uint8_t *dsd, int noD
 		}
 	});
 }
+
+//-------------------------------------------------------------------------------------------
+// See the note on SDMTrellis<float> in SDMTrellis.h: the same applies to this base.
+#if defined(OMEGA_WIN32) && !defined(__CUDACC__)
+ENGINE_TEMPLATE template class ENGINE_EXPORT SDMTrellisBlock<float>;
+#endif
 
 //-------------------------------------------------------------------------------------------
 } // namespace engine
