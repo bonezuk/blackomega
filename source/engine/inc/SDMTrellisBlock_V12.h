@@ -146,6 +146,16 @@ class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 			e_lanes8 = 8     // The 8 lane kernel (256 bit vectors).
 		} Lanes;
 
+		// Number of trellis paths kept per step. High keeps 32 paths, so every step
+		// evaluates 64 candidates (each path has two children). Low keeps 16 paths and
+		// evaluates 32 candidates: fewer DSD samples per second of work, for a caller
+		// whose CPU cannot sustain High in real time.
+		typedef enum
+		{
+			e_pathsLow = 16,  // 16 paths, 32 candidates per step.
+			e_pathsHigh = 32  // 32 paths, 64 candidates per step (the default).
+		} Paths;
+
 	public:
 		SDMTrellisBlock_V12();
 		virtual ~SDMTrellisBlock_V12();
@@ -157,6 +167,14 @@ class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 		// The kernel width init() picked: 4 or 8. Before the first successful init() it
 		// is 0.
 		int lanes() const;
+
+		// The number of paths kept per step. Takes effect at the next init(); the default
+		// is e_pathsHigh.
+		void setPaths(Paths paths);
+
+		// The number of paths init() set: 16 or 32. Before the first successful init() it
+		// is 0.
+		int paths() const;
 
 		// Same arguments and meanings as SDMTrellisBlock<float>::init. Calls the base init
 		// first and then replaces every worker with a Worker_V12.
@@ -180,6 +198,10 @@ class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 				// before the first step.
 				void setLanes(int lanes);
 
+				// The number of paths of the block object: 16 or 32. Call after init and
+				// before the first step.
+				void setPaths(int paths);
+
 			protected:
 				void calc(float sample) override;
 				int vibertiStep() override;
@@ -191,6 +213,7 @@ class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 				float m_sample;
 				int m_hashGen;
 				int m_lanes;
+				int m_paths;
 		};
 
 		void calc(float sample) override;
@@ -204,6 +227,8 @@ class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 		int m_hashGen;
 		Lanes m_lanesRequest;
 		int m_lanes;
+		Paths m_pathsRequest;
+		int m_paths;
 };
 
 	 //-------------------------------------------------------------------------------------------

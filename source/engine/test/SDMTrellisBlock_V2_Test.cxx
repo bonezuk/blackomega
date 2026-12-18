@@ -200,6 +200,113 @@ void gateV12Lanes8VsLanes4(int rate, int N, int noThreads)
 	compareGate(name, v4Bits, v8Bits, N, rate);
 }
 
+//-------------------------------------------------------------------------------------------
+// The Low reference block (step 1 of SDMTrellisBlock_SIMD_Paths.md): the base block does
+// not pass a path limit to its workers, so this derived class applies setMaxNoOfPaths(16)
+// to itself and to every worker after the base init. The V12 Paths16 block gates compare
+// against it.
+
+class SDMTrellisBlockPaths16Ref final : public SDMTrellisBlock<float>
+{
+	public:
+		bool init(int dsdRate, int trellisOrder, int latency, int noThreads = 0,
+			int warmUp = 0, int overlap = 0, int minBlockLength = 0) override
+		{
+			if(!SDMTrellisBlock<float>::init(dsdRate, trellisOrder, latency, noThreads, warmUp, overlap, minBlockLength))
+			{
+				return false;
+			}
+			setMaxNoOfPaths(16);
+			for(size_t i = 0; i < m_workers.size(); i++)
+			{
+				m_workers[i]->setMaxNoOfPaths(16);
+			}
+			return true;
+		}
+};
+
+// The Paths16 gates (step 1): V12 with e_pathsLow against the Low references. Same signal,
+// order 8, latency 31, lengths and thread counts as the High gates above. In step 1 V12
+// Low runs the base scalar step, the reference's own step, so these gates must pass
+// identical=1.
+
+void gateVsSDMTrellisV12Paths16(SDMTrellisBlock_V12::Lanes lanes, int rate, int N)
+{
+	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
+
+	SDMTrellis<float> ref;
+	ASSERT_TRUE(ref.init(rate, c_order, c_latency));
+	ref.setMaxNoOfPaths(16);
+	SDMTrellisBlock_V12 v12;
+	v12.setLanes(lanes);
+	v12.setPaths(SDMTrellisBlock_V12::e_pathsLow);
+	ASSERT_TRUE(v12.init(rate, c_order, c_latency, 1));
+	ASSERT_EQ(v12.lanes(), static_cast<int>(lanes));
+	ASSERT_EQ(v12.paths(), 16);
+
+	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls);
+	const std::vector<uint8_t> v12Bits = modulatePacked(v12, x, c_benchmarkNoCalls);
+
+	char name[64];
+	snprintf(name, sizeof(name), "V12 %d lane Paths16 vs SDMTrellis DSD%d", v12.lanes(), rate);
+	compareGate(name, refBits, v12Bits, N, rate);
+}
+
+void gateVsSDMTrellisBlockV12Paths16(SDMTrellisBlock_V12::Lanes lanes, int rate, int N)
+{
+	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
+
+	SDMTrellisBlockPaths16Ref ref;
+	ASSERT_TRUE(ref.init(rate, c_order, c_latency, 4));
+	SDMTrellisBlock_V12 v12;
+	v12.setLanes(lanes);
+	v12.setPaths(SDMTrellisBlock_V12::e_pathsLow);
+	ASSERT_TRUE(v12.init(rate, c_order, c_latency, 4));
+	ASSERT_EQ(v12.lanes(), static_cast<int>(lanes));
+	ASSERT_EQ(v12.paths(), 16);
+	EXPECT_GE(N / c_benchmarkNoCalls, 4 * v12.minBlockLength());
+
+	const std::vector<uint8_t> refBits = modulatePacked(ref, x, c_benchmarkNoCalls, 4);
+	const std::vector<uint8_t> v12Bits = modulatePacked(v12, x, c_benchmarkNoCalls, 4);
+
+	char name[64];
+	snprintf(name, sizeof(name), "V12 %d lane Paths16 vs SDMTrellisBlock DSD%d", v12.lanes(), rate);
+	compareGate(name, refBits, v12Bits, N, rate);
+}
+
+// Informational (step 1): V12 4 lane Low against V12 4 lane High, one thread, on the gate
+// signal. Prints the compareGate MATCH line WITHOUT the EXPECT_TRUE: it shows how far
+// Low's output is from High's, which is not a pass / fail question.
+
+void reportV12LowVsHigh4Lane(int rate, int N)
+{
+	std::vector<float> x = generateTones(N, { { 1000.0, 0.5 } }, rate);
+
+	SDMTrellisBlock_V12 high;
+	high.setLanes(SDMTrellisBlock_V12::e_lanes4);
+	high.setPaths(SDMTrellisBlock_V12::e_pathsHigh);
+	ASSERT_TRUE(high.init(rate, c_order, c_latency, 1));
+	SDMTrellisBlock_V12 low;
+	low.setLanes(SDMTrellisBlock_V12::e_lanes4);
+	low.setPaths(SDMTrellisBlock_V12::e_pathsLow);
+	ASSERT_TRUE(low.init(rate, c_order, c_latency, 1));
+
+	const std::vector<uint8_t> highBits = modulatePacked(high, x, c_benchmarkNoCalls);
+	const std::vector<uint8_t> lowBits = modulatePacked(low, x, c_benchmarkNoCalls);
+
+	const std::vector<uint8_t> expect = unpackToBits(highBits, N);
+	const std::vector<uint8_t> actual = unpackToBits(lowBits, N);
+	SDMStreamComparison cmp;
+	const ::testing::AssertionResult ok = sdmTestDSDStreamsEquivalent(expect.data(), actual.data(), N, rate,
+		c_SDMTestMaxDifferenceDB, &cmp);
+	char name[64];
+	snprintf(name, sizeof(name), "V12 4 lane Low vs V12 4 lane High DSD%d", rate);
+	fprintf(stdout, "MATCH %s dsd=%d noSamples=%d identical=%d noDifferences=%d firstDifference=%d differenceDB=%.1f worstDifferenceDB=%.1f snrDB=%.1f\n",
+		name, rate, cmp.noSamples, static_cast<int>(cmp.isIdentical()), cmp.noDifferences, cmp.firstDifference,
+		cmp.differenceDB, cmp.worstDifferenceDB, cmp.snrDB);
+	(void)ok; // Informational: the comparison is printed, not expected.
+}
+
 } // namespace
 
 //-------------------------------------------------------------------------------------------
@@ -239,6 +346,51 @@ TEST(SDMTrellisBlock_V2_Test, V12LanesSelection)
 		}
 	}
 	sdmTrellisSetTarget(0);
+}
+
+//-------------------------------------------------------------------------------------------
+// The number of paths init() sets, and setPaths(), next to the kernel width selection:
+// paths() is 0 before the first init() and the setting init() applied after it. The
+// e_lanes8 cases run only on a CPU with 8 lane float SIMD (init() fails without it).
+
+TEST(SDMTrellisBlock_V2_Test, V12PathsSelection)
+{
+	SDMTrellisBlock_V12 v12;
+	EXPECT_EQ(v12.paths(), 0);
+	ASSERT_TRUE(v12.init(c_dsdRate, c_order, c_latency, 1));
+	EXPECT_EQ(v12.paths(), 32); // The default is e_pathsHigh.
+
+	{
+		SDMTrellisBlock_V12 low;
+		low.setLanes(SDMTrellisBlock_V12::e_lanes4);
+		low.setPaths(SDMTrellisBlock_V12::e_pathsLow);
+		ASSERT_TRUE(low.init(c_dsdRate, c_order, c_latency, 1));
+		EXPECT_EQ(low.paths(), 16);
+	}
+	{
+		SDMTrellisBlock_V12 high;
+		high.setLanes(SDMTrellisBlock_V12::e_lanes4);
+		high.setPaths(SDMTrellisBlock_V12::e_pathsHigh);
+		ASSERT_TRUE(high.init(c_dsdRate, c_order, c_latency, 1));
+		EXPECT_EQ(high.paths(), 32);
+	}
+	if(is8LanesFloatSupported())
+	{
+		{
+			SDMTrellisBlock_V12 low;
+			low.setLanes(SDMTrellisBlock_V12::e_lanes8);
+			low.setPaths(SDMTrellisBlock_V12::e_pathsLow);
+			ASSERT_TRUE(low.init(c_dsdRate, c_order, c_latency, 1));
+			EXPECT_EQ(low.paths(), 16);
+		}
+		{
+			SDMTrellisBlock_V12 high;
+			high.setLanes(SDMTrellisBlock_V12::e_lanes8);
+			high.setPaths(SDMTrellisBlock_V12::e_pathsHigh);
+			ASSERT_TRUE(high.init(c_dsdRate, c_order, c_latency, 1));
+			EXPECT_EQ(high.paths(), 32);
+		}
+	}
 }
 
 //-------------------------------------------------------------------------------------------
@@ -372,6 +524,90 @@ TEST(SDMTrellisBlock_V2_Test, V12_8LaneBlockMatchesSDMTrellisBlockDSD256)
 {
 	SKIP_WITHOUT_8_LANES();
 	gateVsSDMTrellisBlockV12(SDMTrellisBlock_V12::e_lanes8, 256, 1 << 22);
+}
+
+//-------------------------------------------------------------------------------------------
+// The Paths16 gates (step 1 of SDMTrellisBlock_SIMD_Paths.md): V12 with e_pathsLow
+// against the Low references. In step 1 V12 Low runs the base scalar step with 16
+// paths, the reference's own step, so the 4 lane gates must pass identical=1. The 8
+// lane tests are skipped on a CPU without 8 lane float SIMD.
+
+TEST(SDMTrellisBlock_V2_Test, V12_4LanePaths16MatchesSDMTrellisDSD64)
+{
+	gateVsSDMTrellisV12Paths16(SDMTrellisBlock_V12::e_lanes4, c_dsdRate, 1 << 20);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_4LanePaths16MatchesSDMTrellisDSD128)
+{
+	gateVsSDMTrellisV12Paths16(SDMTrellisBlock_V12::e_lanes4, 128, 1 << 21);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_4LanePaths16MatchesSDMTrellisDSD256)
+{
+	gateVsSDMTrellisV12Paths16(SDMTrellisBlock_V12::e_lanes4, 256, 1 << 22);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_4LanePaths16BlockMatchesSDMTrellisBlockDSD64)
+{
+	gateVsSDMTrellisBlockV12Paths16(SDMTrellisBlock_V12::e_lanes4, c_dsdRate, 1 << 20);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_4LanePaths16BlockMatchesSDMTrellisBlockDSD128)
+{
+	gateVsSDMTrellisBlockV12Paths16(SDMTrellisBlock_V12::e_lanes4, 128, 1 << 21);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_4LanePaths16BlockMatchesSDMTrellisBlockDSD256)
+{
+	gateVsSDMTrellisBlockV12Paths16(SDMTrellisBlock_V12::e_lanes4, 256, 1 << 22);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LanePaths16MatchesSDMTrellisDSD64)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateVsSDMTrellisV12Paths16(SDMTrellisBlock_V12::e_lanes8, c_dsdRate, 1 << 20);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LanePaths16MatchesSDMTrellisDSD128)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateVsSDMTrellisV12Paths16(SDMTrellisBlock_V12::e_lanes8, 128, 1 << 21);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LanePaths16MatchesSDMTrellisDSD256)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateVsSDMTrellisV12Paths16(SDMTrellisBlock_V12::e_lanes8, 256, 1 << 22);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LanePaths16BlockMatchesSDMTrellisBlockDSD64)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateVsSDMTrellisBlockV12Paths16(SDMTrellisBlock_V12::e_lanes8, c_dsdRate, 1 << 20);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LanePaths16BlockMatchesSDMTrellisBlockDSD128)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateVsSDMTrellisBlockV12Paths16(SDMTrellisBlock_V12::e_lanes8, 128, 1 << 21);
+}
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LanePaths16BlockMatchesSDMTrellisBlockDSD256)
+{
+	SKIP_WITHOUT_8_LANES();
+	gateVsSDMTrellisBlockV12Paths16(SDMTrellisBlock_V12::e_lanes8, 256, 1 << 22);
+}
+
+//-------------------------------------------------------------------------------------------
+// Informational (step 1): V12 4 lane Low against V12 4 lane High, one thread, at every
+// gate length. Prints MATCH lines without expectations: how far Low's output is from
+// High's.
+
+TEST(SDMTrellisBlock_V2_Test, V12_PathsLowVsHighReport)
+{
+	reportV12LowVsHigh4Lane(c_dsdRate, 1 << 20);
+	reportV12LowVsHigh4Lane(128, 1 << 21);
+	reportV12LowVsHigh4Lane(256, 1 << 22);
 }
 
 // The 8 lane kernel against the 4 lane kernel, one block and four blocks.
