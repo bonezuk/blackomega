@@ -1,4 +1,3 @@
-﻿include(fftw)
 
 set ( INTEGRATION_HEADERS
 	../../remote/test/integration/WinLIRCDummyServer.h
@@ -109,11 +108,11 @@ set(INTEGRATION_LIBRARIES
 # when cross-compiling.
 
 if (OMEGA_WIN32)
-	target_link_libraries(OmegaIntegrationTest audioio blackomega blueomega common cyanomega engine greenomega http mime wavpackomega network_omega redomega dsdomega remote rtp rtp_silveromega silveromega trackdb trackinfo trackmodel violetomega whiteomega widget xml2 ${INTEGRATION_LIBRARIES} winmm ws2_32 wavpack gmock fftw hwy)
+	target_link_libraries(OmegaIntegrationTest audioio blackomega blueomega common cyanomega engine greenomega http mime wavpackomega network_omega redomega dsdomega remote rtp rtp_silveromega silveromega trackdb trackinfo trackmodel violetomega whiteomega widget xml2 ${INTEGRATION_LIBRARIES} winmm ws2_32 wavpack gmock FFTW::fftw3 FFTW::fftw3_threads hwy)
 elseif (OMEGA_MACOSX)
-	target_link_libraries(OmegaIntegrationTest audioio blackomega blueomega common cyanomega engine greenomega http mime wavpackomega network_omega redomega dsdomega remote rtp rtp_silveromega silveromega trackdb trackinfo trackmodel violetomega whiteomega widget xml2 ${INTEGRATION_LIBRARIES} wavpack gmock ${COCOA_FRAMEWORK_UNIT} ${APPKIT_FRAMEWORK_UNIT} ${IOKIT_FRAMEWORK_UNIT} fftw fftw_threads hwy)
+	target_link_libraries(OmegaIntegrationTest audioio blackomega blueomega common cyanomega engine greenomega http mime wavpackomega network_omega redomega dsdomega remote rtp rtp_silveromega silveromega trackdb trackinfo trackmodel violetomega whiteomega widget xml2 ${INTEGRATION_LIBRARIES} wavpack gmock ${COCOA_FRAMEWORK_UNIT} ${APPKIT_FRAMEWORK_UNIT} ${IOKIT_FRAMEWORK_UNIT} FFTW::fftw3 FFTW::fftw3_threads hwy)
 elseif (OMEGA_LINUX)
-	target_link_libraries(OmegaIntegrationTest audioio blackomega blueomega common cyanomega engine greenomega http mime wavpackomega network_omega redomega dsdomega remote rtp rtp_silveromega silveromega trackdb trackinfo trackmodel violetomega whiteomega widget xml2 ${INTEGRATION_LIBRARIES} wavpack gmock asound ${LIBUPNP_LIBRARIES} Threads::Threads fftw3 fftw3_threads hwy)
+	target_link_libraries(OmegaIntegrationTest audioio blackomega blueomega common cyanomega engine greenomega http mime wavpackomega network_omega redomega dsdomega remote rtp rtp_silveromega silveromega trackdb trackinfo trackmodel violetomega whiteomega widget xml2 ${INTEGRATION_LIBRARIES} wavpack gmock asound ${LIBUPNP_LIBRARIES} Threads::Threads FFTW::fftw3 FFTW::fftw3_threads hwy)
 endif (OMEGA_WIN32)
 
 if (${TIGER_LINUX_DISTRO})

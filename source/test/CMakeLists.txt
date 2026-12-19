@@ -97,6 +97,7 @@ set ( TEST_SOURCE
 	../engine/test/DeltaSigmaModulatorTest.cxx
 	../engine/test/FFTRadix2Test.cxx
 	../engine/test/FFTRadix2R2CC2RTest.cxx
+	../engine/test/FFTWBuildTest.cxx
 	../engine/test/FIRFilterTest.cxx
 	../engine/test/FIRFilterDBTest.cxx
 	../engine/test/FIRConvolutionAddOverlapTest.cxx
