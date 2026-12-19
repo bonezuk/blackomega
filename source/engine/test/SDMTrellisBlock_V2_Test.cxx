@@ -755,10 +755,11 @@ TEST(SDMTrellisBlock_V2_Test, V12_8LaneBlockMatchesV12_4LaneBlockDSD64)
 namespace
 {
 
-// lanes sets the kernel width of a SDMTrellisBlock_V12 (4 or 8); it is ignored for the
-// other modulators.
+// lanes sets the kernel width of a SDMTrellisBlock_V12 (4 or 8) and paths the number of
+// paths kept (Low or High); both are ignored for the other modulators.
 
-template <typename Mod> void runSpeedBench(const char *version, int lanes = 0)
+template <typename Mod> void runSpeedBench(const char *version, int lanes = 0,
+	SDMTrellisBlock_V12::Paths paths = SDMTrellisBlock_V12::e_pathsHigh)
 {
 	// The Highway target name, once per speed test.
 	const std::vector<int64_t> targets = sdmTrellisSupportedTargets();
@@ -776,6 +777,7 @@ template <typename Mod> void runSpeedBench(const char *version, int lanes = 0)
 		if constexpr (std::is_same<Mod, SDMTrellisBlock_V12>::value)
 		{
 			mod.setLanes((lanes == 8) ? SDMTrellisBlock_V12::e_lanes8 : SDMTrellisBlock_V12::e_lanes4);
+			mod.setPaths(paths);
 		}
 		ASSERT_TRUE(mod.init(c_dsdRate, c_order, c_latency, threads));
 		const int expectedBlocks = (threads == 4) ? 4 : 1;
@@ -817,4 +819,15 @@ TEST(SDMTrellisBlock_V2_Test, speed_V12_8Lane)
 {
 	SKIP_WITHOUT_8_LANES();
 	runSpeedBench<SDMTrellisBlock_V12>("V12_8Lane", 8);
+}
+
+TEST(SDMTrellisBlock_V2_Test, speed_V12_4Lane_Low)
+{
+	runSpeedBench<SDMTrellisBlock_V12>("V12_4Lane_Low", 4, SDMTrellisBlock_V12::e_pathsLow);
+}
+
+TEST(SDMTrellisBlock_V2_Test, speed_V12_8Lane_Low)
+{
+	SKIP_WITHOUT_8_LANES();
+	runSpeedBench<SDMTrellisBlock_V12>("V12_8Lane_Low", 8, SDMTrellisBlock_V12::e_pathsLow);
 }

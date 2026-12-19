@@ -1,16 +1,15 @@
 ## STATE
 
+- DONE.
 - Machine linux-i7-2600K, Highway target SSE4 (4 lanes; no 8 lane float SIMD).
-- Steps done: 1 (API, references, gates), 2 (4 lane Low kernel), 3 (8 lane Low kernel).
-  Next: step 4 (benchmark and report).
+- Steps done: 1 (API, references, gates), 2 (4 lane Low kernel), 3 (8 lane Low kernel),
+  4 (benchmark and report). No next step.
 - 8 lane Low: compiled, not run. Verify on an AVX2 machine with --gtest_filter=SDMTrellisBlock_V2_Test.V12_8Lane*
-- Step 3: builds clean, exports present for every Highway target; step 3 filter 7 skipped here;
-  4 lane Paths16 gates (7) and the High regression (identical=1) still pass. No fix attempts.
+- Best of two speed runs, dsd_per_sec t1 / t4: Baseline 473123 / 1540517; V12 High 4 lane
+  1387868 / 4330391; V12 Low 4 lane 2833452 / 7765048; Low / High 4 lane 2.04 (t1) / 1.79 (t4).
+- Baseline noise: t1 473123 vs 462947 (2.2%). 8 lane speed tests skipped here.
 - Tree: .gitignore gains .qtcreator/* and run.sh a mode-only change (+x), both pre-existing
   and unrelated; leave both alone; stage files by name; never commit them.
-- Styles: test file and SDMTrellis.h separators are "//" + 91 dashes, no leading space;
-  SDMTrellisBlock_V12.h uses tab + " //" + 91 dashes; SDMTrellisSIMD.cxx export section
-  uses "  //" + 91 dashes.
 
 ## Step 1 - API, references and gates (Low on the scalar step)
 
@@ -58,3 +57,19 @@
   filter: both pass identical=1 - High unchanged.
 - Learned: stages up to k=32 never compare keys 32 or more apart, so the cut sorts keys 0..31
   for any input; the k=64 stage and b4..b7 only served keys above 31.
+
+## Step 4 - Benchmark and report
+
+- Built: speed_V12_4Lane_Low / speed_V12_8Lane_Low; runSpeedBench gained an optional paths
+  argument (default e_pathsHigh, existing tests unchanged). Optimised-build check passed.
+| Setting | lanes | t1 dsd/s | t4 dsd/s | Low/High t1 / t4 |
+|---------|-------|----------|----------|------------------|
+| Baseline | - | 473123 | 1540517 | - |
+| V12 High | 4 | 1387868 | 4330391 | - |
+| V12 Low | 4 | 2833452 | 7765048 | 2.04 / 1.79 |
+| V12 High | 8 | skipped | skipped | - |
+| V12 Low | 8 | skipped | skipped | - |
+- Noise, Baseline run 1 vs run 2: t1 473123 vs 462947 (2.2%), t4 1540517 vs 1535420 (0.3%).
+- Report once (Low vs High, t1): DSD64 firstDiff=1351 -104.5 dB snr=89.5; DSD128 517 -148.9
+  133.8; DSD256 884 -170.1 155.0. identical=0: tie order differs from High, as expected.
+- Learned: Low doubles 4 lane single-thread throughput; the gain shrinks at 4 threads.
