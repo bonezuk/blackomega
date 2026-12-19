@@ -701,8 +701,8 @@ template <typename T> void SDMTrellis<T>::stepCalcNoLanes(T sample)
 		d[7] = m_states[0]->states[6][idx] + m_states[0]->states[7][idx];
 		v += m_filter->aCoeff[7] * d[7];
 
-		m_states[1]->states[0][nIdxA] = d[0] + 1.0;
-		m_states[1]->states[0][nIdxB] = d[0] - 1.0;
+		m_states[1]->states[0][nIdxA] = d[0] + static_cast<T>(1.0);
+		m_states[1]->states[0][nIdxB] = d[0] - static_cast<T>(1.0);
 		for(int j = 1; j < 8; j++)
 		{
 			m_states[1]->states[j][nIdxA] = d[j];
@@ -710,9 +710,9 @@ template <typename T> void SDMTrellis<T>::stepCalcNoLanes(T sample)
 		}
 
 		T cost = m_states[0]->cost[idx];
-		T diffA = v + 1.0;
+		T diffA = v + static_cast<T>(1.0);
 		m_states[1]->cost[nIdxA] = cost + (diffA * diffA);
-		T diffB = v - 1.0;
+		T diffB = v - static_cast<T>(1.0);
 		m_states[1]->cost[nIdxB] = cost + (diffB * diffB);
 	}
 }
