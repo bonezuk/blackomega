@@ -844,10 +844,10 @@ TEST_F(SDMTrellisCUDATest, rankSortV2_32Lane)
 }
 
 //-------------------------------------------------------------------------------------------
-// Full V3 Viberti step (prune + output bit + rank) against a candidate-level CPU reference.
+// Full V3 Viterbi step (prune + output bit + rank) against a candidate-level CPU reference.
 //-------------------------------------------------------------------------------------------
 
-TEST_F(SDMTrellisCUDATest, vibertiStepRandom_V3_32Lane)
+TEST_F(SDMTrellisCUDATest, viterbiStepRandom_V3_32Lane)
 {
     constexpr int noIters = 25;
 
@@ -956,7 +956,7 @@ TEST_F(SDMTrellisCUDATest, vibertiStepRandom_V3_32Lane)
 
                 uint32_t indices[32];
                 ASSERT_TRUE(sdmTrellisCopyDataCUDA(&trellisCPU, pTrellisGPU));
-                ASSERT_TRUE(testSDMTrellisVibertiStep_V3(pTrellisGPU, indices));
+                ASSERT_TRUE(testSDMTrellisViterbiStep_V3(pTrellisGPU, indices));
                 ASSERT_TRUE(sdmTrellisCopyDataCUDA(pTrellisGPU, &trellisCPU));
 
                 ASSERT_EQ(trellisCPU.noCandidates, expectSize);
@@ -981,13 +981,13 @@ TEST_F(SDMTrellisCUDATest, vibertiStepRandom_V3_32Lane)
 //-------------------------------------------------------------------------------------------
 
 
-// Full V3 Viberti step for the 64-thread block (two warps) against the same candidate-level
-// CPU reference as vibertiStepRandom_V3_32Lane: up to 32 parents, 64 candidates and 32
+// Full V3 Viterbi step for the 64-thread block (two warps) against the same candidate-level
+// CPU reference as viterbiStepRandom_V3_32Lane: up to 32 parents, 64 candidates and 32
 // survivors. From order 5 up the candidates fill both warps, so the duplicate pruning, the
 // winning output bit and the compaction of indices[] all have to work across the warp boundary.
 //-------------------------------------------------------------------------------------------
 
-TEST_F(SDMTrellisCUDATest, vibertiStepRandom_V3_64Lane)
+TEST_F(SDMTrellisCUDATest, viterbiStepRandom_V3_64Lane)
 {
     constexpr int noIters = 25;
     constexpr int maxParents = 32;
@@ -1098,7 +1098,7 @@ TEST_F(SDMTrellisCUDATest, vibertiStepRandom_V3_64Lane)
 
                 uint32_t indices[maxCandidates];
                 ASSERT_TRUE(sdmTrellisCopyDataCUDA(&trellisCPU, pTrellisGPU));
-                ASSERT_TRUE(testSDMTrellisVibertiStep_V3_64Lane(pTrellisGPU, indices));
+                ASSERT_TRUE(testSDMTrellisViterbiStep_V3_64Lane(pTrellisGPU, indices));
                 ASSERT_TRUE(sdmTrellisCopyDataCUDA(pTrellisGPU, &trellisCPU));
 
                 ASSERT_EQ(trellisCPU.noCandidates, expectSize);
@@ -1201,19 +1201,19 @@ void testSDMTrellisBitonicSortKeys(bool is32Lane)
         addSet("zero-one", [bits](int i) { return (bits >> i) & 1ull; });
     }
 
-    // Keys shaped as the V3 Viberti steps build them: N candidates with the cost in the high
+    // Keys shaped as the V3 Viterbi steps build them: N candidates with the cost in the high
     // word and the candidate index at the top of the low word, the remaining threads padded
     // with a cost of 0xffffffff. The second form ties costs, leaving the index to order them.
     const int idxShift = (is32Lane) ? 27 : 26;
     const uint32_t stateMask = (1u << (idxShift - 1)) - 1u;
     for(int N = 1; N <= lanes; N++)
     {
-        addSet("viberti keys", [rand, N, idxShift, stateMask](int i) {
+        addSet("viterbi keys", [rand, N, idxShift, stateMask](int i) {
             const uint32_t hi = (i < N) ? (rand->randomUInt32() >> 1) : 0xffffffffu;
             const uint32_t lo = (static_cast<uint32_t>(i) << idxShift) | (rand->randomUInt32() & stateMask);
             return (static_cast<uint64_t>(hi) << 32) | lo;
         });
-        addSet("viberti keys with tied costs", [rand, N, idxShift, stateMask](int i) {
+        addSet("viterbi keys with tied costs", [rand, N, idxShift, stateMask](int i) {
             const uint32_t hi = (i < N) ? (rand->randomUInt32() & 0x3) : 0xffffffffu;
             const uint32_t lo = (static_cast<uint32_t>(i) << idxShift) | (rand->randomUInt32() & stateMask);
             return (static_cast<uint64_t>(hi) << 32) | lo;
@@ -1325,7 +1325,7 @@ TEST_F(SDMTrellisCUDATest, findNoCandidates_64Lane)
 
 //-------------------------------------------------------------------------------------------
 /*
-Manually calculate Viberti step
+Manually calculate Viterbi step
 
  0->( 0, 0, 0.4379) 16->( 0,32, 0.5193) = ( 0, 0, 0.4379) 
  0->( 1, 1, 0.9190) 16->( 1,33, 0.7845) = ( 1,33, 0.7845)
@@ -1365,7 +1365,7 @@ Manually calculate Viberti step
 */
 //-------------------------------------------------------------------------------------------
 
-TEST_F(SDMTrellisCUDATest, vibertiStepExample_32Lane)
+TEST_F(SDMTrellisCUDATest, viterbiStepExample_32Lane)
 {
 	struct VTestData {
 		int cPath;
@@ -1428,7 +1428,7 @@ TEST_F(SDMTrellisCUDATest, vibertiStepExample_32Lane)
     trellisCPU.noCandidates = cNum;
     sdmTrellisCopyDataCUDA(&trellisCPU, pTrellisGPU);
 
-    testSDMTrellisVibertiStep(pTrellisGPU, true);
+    testSDMTrellisViterbiStep(pTrellisGPU, true);
 
     sdmTrellisCopyDataCUDA(pTrellisGPU, &trellisCPU);
     for(int i = 0; i < cNum; i++)
@@ -1440,7 +1440,7 @@ TEST_F(SDMTrellisCUDATest, vibertiStepExample_32Lane)
 
 //-------------------------------------------------------------------------------------------
 
-void testVibertiStepExample_32Lane(bool isV3)
+void testViterbiStepExample_32Lane(bool isV3)
 {
 	struct VTestData {
 		int cPath;
@@ -1505,11 +1505,11 @@ void testVibertiStepExample_32Lane(bool isV3)
 
     if(isV3)
     {
-        ASSERT_TRUE(testSDMTrellisVibertiStep_V3(pTrellisGPU, nullptr));
+        ASSERT_TRUE(testSDMTrellisViterbiStep_V3(pTrellisGPU, nullptr));
     }
     else
     {
-        ASSERT_TRUE(testSDMTrellisVibertiStep_V2(pTrellisGPU, trellisCPU.order));
+        ASSERT_TRUE(testSDMTrellisViterbiStep_V2(pTrellisGPU, trellisCPU.order));
     }
 
     sdmTrellisCopyDataCUDA(pTrellisGPU, &trellisCPU);
@@ -1522,21 +1522,21 @@ void testVibertiStepExample_32Lane(bool isV3)
 
 //-------------------------------------------------------------------------------------------
 
-TEST_F(SDMTrellisCUDATest, vibertiStepExample_V2_32Lane)
+TEST_F(SDMTrellisCUDATest, viterbiStepExample_V2_32Lane)
 {
-    testVibertiStepExample_32Lane(false);
+    testViterbiStepExample_32Lane(false);
 }
 
 //-------------------------------------------------------------------------------------------
 
-TEST_F(SDMTrellisCUDATest, vibertiStepExample_V3_32Lane)
+TEST_F(SDMTrellisCUDATest, viterbiStepExample_V3_32Lane)
 {
-    testVibertiStepExample_32Lane(true);
+    testViterbiStepExample_32Lane(true);
 }
 
 //-------------------------------------------------------------------------------------------
 /*
-Manually calculate Viberti step
+Manually calculate Viterbi step
 
  0->( 0, 0, 0.4379) 16->( 0,32, 0.5193) = ( 0, 0, 0.4379) 
  0->( 1, 1, 0.9190) 16->( 1,33, 0.7845) = ( 1,33, 0.7845)
@@ -1573,7 +1573,7 @@ Manually calculate Viberti step
 */
 //-------------------------------------------------------------------------------------------
 
-void testVibertiStepExample_64Lane(bool isV3)
+void testViterbiStepExample_64Lane(bool isV3)
 {
 	struct VTestData {
 		int cPath;
@@ -1662,11 +1662,11 @@ void testVibertiStepExample_64Lane(bool isV3)
 
     if(isV3)
     {
-        ASSERT_TRUE(testSDMTrellisVibertiStep_V3_64Lane(pTrellisGPU, nullptr));
+        ASSERT_TRUE(testSDMTrellisViterbiStep_V3_64Lane(pTrellisGPU, nullptr));
     }
     else
     {
-        testSDMTrellisVibertiStep(pTrellisGPU, false);
+        testSDMTrellisViterbiStep(pTrellisGPU, false);
     }
 
     sdmTrellisCopyDataCUDA(pTrellisGPU, &trellisCPU);
@@ -1679,16 +1679,16 @@ void testVibertiStepExample_64Lane(bool isV3)
 
 //-------------------------------------------------------------------------------------------
 
-TEST_F(SDMTrellisCUDATest, vibertiStepExample_64Lane)
+TEST_F(SDMTrellisCUDATest, viterbiStepExample_64Lane)
 {
-    testVibertiStepExample_64Lane(false);
+    testViterbiStepExample_64Lane(false);
 }
 
 //-------------------------------------------------------------------------------------------
 
-TEST_F(SDMTrellisCUDATest, vibertiStepExample_V3_64Lane)
+TEST_F(SDMTrellisCUDATest, viterbiStepExample_V3_64Lane)
 {
-    testVibertiStepExample_64Lane(true);
+    testViterbiStepExample_64Lane(true);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -2003,9 +2003,9 @@ class SDMTrellisCUDATesterRunBlockTrellis : public SDMTrellisCUDATesterCalcFirst
 {
     public:
         SDMTrellisCUDATesterRunBlockTrellis() {}
-        void callRunVibertiTrellis(const float *pcm, std::vector<SDMTrellisBlock<float>::BlockJob>& jobs, int noBlocks)
+        void callRunViterbiTrellis(const float *pcm, std::vector<SDMTrellisBlock<float>::BlockJob>& jobs, int noBlocks)
         {
-            this->runVibertiTrellis<float>(pcm, jobs, noBlocks);
+            this->runViterbiTrellis<float>(pcm, jobs, noBlocks);
         }
 };
 
@@ -2078,7 +2078,7 @@ void sdmTrellisCUDATestRunBlockTrellis(const int c_dsdRate, int algoType)
     }
     ASSERT_TRUE(copySDMTrellisCUDABlockOutput(outputGPU, outputCPU, trellisBlockCPU.noBlocks));
 
-    tester.callRunVibertiTrellis(pcmCPU, jobs, trellisBlockCPU.noBlocks);
+    tester.callRunViterbiTrellis(pcmCPU, jobs, trellisBlockCPU.noBlocks);
 
     // The CPU and GPU round differently, so the two trellises of a block start out bit identical
     // and then part on to different noise trajectories. The blocks are therefore compared by

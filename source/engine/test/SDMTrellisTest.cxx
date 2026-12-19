@@ -667,7 +667,7 @@ template <typename T>void SDMTrellisTester<T>::testSetNoCandidates(int num)
 
 template <typename T> int SDMTrellisTester<T>::testVirbetiStep()
 {
-	return this->vibertiStep();
+	return this->viterbiStep();
 }
 
 //-------------------------------------------------------------------------------------------
@@ -1096,7 +1096,7 @@ TEST(SDMTrellis, minPathAndHashResetDouble)
 
 //-------------------------------------------------------------------------------------------
 /*
-Manually calculate viberti step
+Manually calculate viterbi step
 
  0->( 0, 0, 0.4379) 16->( 0,32, 0.5193) = ( 0, 0, 0.4379)
  0->( 1, 8, 0.9190) 16->( 1,40, 0.7845) = ( 1,40, 0.7845)
@@ -1184,7 +1184,7 @@ template <typename T> void testerSineWaveThroughNextStates(SDMTrellisStates<T> *
 
 //-------------------------------------------------------------------------------------------
 
-template <typename T> void testVibertiStep()
+template <typename T> void testViterbiStep()
 {
 	struct VTestData {
 		int cPath;
@@ -1291,16 +1291,16 @@ template <typename T> void testVibertiStep()
 
 //-------------------------------------------------------------------------------------------
 
-TEST(SDMTrellis, vibertiStepFloat)
+TEST(SDMTrellis, viterbiStepFloat)
 {
-	testVibertiStep<float>();
+	testViterbiStep<float>();
 }
 
 //-------------------------------------------------------------------------------------------
 
-TEST(SDMTrellis, vibertiStepDouble)
+TEST(SDMTrellis, viterbiStepDouble)
 {
-	testVibertiStep<double>();
+	testViterbiStep<double>();
 }
 
 //-------------------------------------------------------------------------------------------

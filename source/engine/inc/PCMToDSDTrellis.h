@@ -18,7 +18,7 @@ namespace engine
 
 /*
 PCMtoDSDTrellis employs the new SDMTrellisBlock or its CUDA variation sdmCUDATrellis. The
-algorithm is designed to be run as a series of blocks with each its own Viberti SDM Trellis.
+algorithm is designed to be run as a series of blocks with each its own Viterbi SDM Trellis.
 Each trellis must be run over a sufficiently large enough number of samples including their
 warmup and overlays.
 

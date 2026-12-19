@@ -1,4 +1,4 @@
-#include "engine/inc/SDMTrellisBlock_V12.h"
+#include "engine/inc/SDMTrellisBlockSIMD.h"
 
  //-------------------------------------------------------------------------------------------
 namespace omega
@@ -6,11 +6,11 @@ namespace omega
 namespace engine
 {
  //-------------------------------------------------------------------------------------------
-// The V12 step, written once for the block object and its workers (the spec requires the
+// The SIMD step, written once for the block object and its workers (the spec requires the
 // block class and its worker to run the SAME step code). The trellis state is passed by
 // pointer; the overrides below only forward to this function.
 //
-// The step is one fused Highway kernel call (sdmTrellisVibertiStep_V12, appended to
+// The step is one fused Highway kernel call (sdmTrellisViterbiStep_4Lanes, appended to
 // SDMTrellisSIMD.cxx) covering calc (filter state and cost update), the path history
 // step, the min cost / output bit selection, the prune and compaction of the
 // survivors and the selection of the final list: a generated bitonic sorting network
@@ -25,20 +25,20 @@ namespace engine
 // selection loop.
 //
 // The kernel exists in two widths with the same arguments, results and state layout:
-// lanes selects the 4 lane kernel (sdmTrellisVibertiStep_V12) or the 8 lane kernel
-// (sdmTrellisVibertiStep_V12_8Lanes). init() picks the width once per block object.
+// lanes selects the 4 lane kernel (sdmTrellisViterbiStep_4Lanes) or the 8 lane kernel
+// (sdmTrellisViterbiStep_8Lanes). init() picks the width once per block object.
 // paths selects the number of paths kept: 32 (High) runs the kernels above, 16 (Low)
-// runs the 16 path kernels: sdmTrellisVibertiStep_V12_Paths16 for 4 lanes and
-// sdmTrellisVibertiStep_V12_8Lanes_Paths16 for 8 lanes.
+// runs the 16 path kernels: sdmTrellisViterbiStep_4Lanes_Paths16 for 4 lanes and
+// sdmTrellisViterbiStep_8Lanes_Paths16 for 8 lanes.
 //
 // Returns the output bit, or -1 when the Highway target in use cannot run the selected
 // kernel (the kernel did not run). The caller then runs SDMTrellis::calc and
-// SDMTrellis::vibertiStep, which are idempotent over the state a kernel run wrote.
+// SDMTrellis::viterbiStep, which are idempotent over the state a kernel run wrote.
 
 namespace
 {
 
-struct SDMTrellisBlockV12StepResult
+struct SDMTrellisBlockSIMDStepResult
 {
 	int noCandidates; // Final candidates, written to src->cand by the kernel.
 	float minCost;    // Cost the kernel's fused copy subtracts to keep the costs bounded.
@@ -50,10 +50,10 @@ struct SDMTrellisBlockV12StepResult
 // run; the guard keeps arbitrarily long runs correct.
 const int c_hashGenWrap = 1 << 24;
 
-int sdmTrellisBlockV12Step(SDMTrellisStates<float> *src, SDMTrellisStates<float> *dest,
+int sdmTrellisBlockSIMDStep(SDMTrellisStates<float> *src, SDMTrellisStates<float> *dest,
 	SDMTrellisBlockFilter<float> *filter, float sample, int noCandidates, int maxNoPaths,
 	uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable, int gen,
-	int lanes, int paths, SDMTrellisBlockV12StepResult *result)
+	int lanes, int paths, SDMTrellisBlockSIMDStepResult *result)
 {
 	result->noCandidates = 0;
 	result->minCost = 0.0f;
@@ -66,23 +66,23 @@ int sdmTrellisBlockV12Step(SDMTrellisStates<float> *src, SDMTrellisStates<float>
 	{
 		if(lanes == 8)
 		{
-			ran = sdmTrellisVibertiStep_V12_8Lanes_Paths16(src, dest, filter, sample, noCandidates, maxNoPaths,
+			ran = sdmTrellisViterbiStep_8Lanes_Paths16(src, dest, filter, sample, noCandidates, maxNoPaths,
 				pathMask, trellisMask, latencyMask, stateHashTable, gen, &oBit, &minCost, &noCandidatesOut);
 		}
 		else
 		{
-			ran = sdmTrellisVibertiStep_V12_Paths16(src, dest, filter, sample, noCandidates, maxNoPaths, pathMask,
+			ran = sdmTrellisViterbiStep_4Lanes_Paths16(src, dest, filter, sample, noCandidates, maxNoPaths, pathMask,
 				trellisMask, latencyMask, stateHashTable, gen, &oBit, &minCost, &noCandidatesOut);
 		}
 	}
 	else if(lanes == 8)
 	{
-		ran = sdmTrellisVibertiStep_V12_8Lanes(src, dest, filter, sample, noCandidates, maxNoPaths, pathMask,
+		ran = sdmTrellisViterbiStep_8Lanes(src, dest, filter, sample, noCandidates, maxNoPaths, pathMask,
 			trellisMask, latencyMask, stateHashTable, gen, &oBit, &minCost, &noCandidatesOut);
 	}
 	else
 	{
-		ran = sdmTrellisVibertiStep_V12(src, dest, filter, sample, noCandidates, maxNoPaths, pathMask,
+		ran = sdmTrellisViterbiStep_4Lanes(src, dest, filter, sample, noCandidates, maxNoPaths, pathMask,
 			trellisMask, latencyMask, stateHashTable, gen, &oBit, &minCost, &noCandidatesOut);
 	}
 	if(!ran)
@@ -99,55 +99,55 @@ int sdmTrellisBlockV12Step(SDMTrellisStates<float> *src, SDMTrellisStates<float>
 
  //-------------------------------------------------------------------------------------------
 
-SDMTrellisBlock_V12::SDMTrellisBlock_V12() : SDMTrellisBlock<float>(),
+SDMTrellisBlockSIMD::SDMTrellisBlockSIMD() : SDMTrellisBlock<float>(),
 	m_sample(0.0f), m_hashGen(1), m_lanesRequest(e_lanesAuto), m_lanes(0),
 	m_pathsRequest(e_pathsHigh), m_paths(0)
 {
 }
 
-SDMTrellisBlock_V12::Worker_V12::Worker_V12() : m_hashGen(1), m_lanes(4), m_paths(32)
+SDMTrellisBlockSIMD::WorkerSIMD::WorkerSIMD() : m_hashGen(1), m_lanes(4), m_paths(32)
 {
 }
 
  //-------------------------------------------------------------------------------------------
 
-SDMTrellisBlock_V12::~SDMTrellisBlock_V12()
+SDMTrellisBlockSIMD::~SDMTrellisBlockSIMD()
 {
 }
 
  //-------------------------------------------------------------------------------------------
 // The base init creates workers of the base type; replace every one of them with a
-// Worker_V12 so that all blocks run the V11 step.
+// WorkerSIMD so that all blocks run the V11 step.
 
-void SDMTrellisBlock_V12::setLanes(Lanes lanes)
+void SDMTrellisBlockSIMD::setLanes(Lanes lanes)
 {
 	m_lanesRequest = lanes;
 }
 
  //-------------------------------------------------------------------------------------------
 
-int SDMTrellisBlock_V12::lanes() const
+int SDMTrellisBlockSIMD::lanes() const
 {
 	return m_lanes;
 }
 
  //-------------------------------------------------------------------------------------------
 
-void SDMTrellisBlock_V12::setPaths(Paths paths)
+void SDMTrellisBlockSIMD::setPaths(Paths paths)
 {
 	m_pathsRequest = paths;
 }
 
  //-------------------------------------------------------------------------------------------
 
-int SDMTrellisBlock_V12::paths() const
+int SDMTrellisBlockSIMD::paths() const
 {
 	return m_paths;
 }
 
  //-------------------------------------------------------------------------------------------
 
-bool SDMTrellisBlock_V12::init(int dsdRate, int trellisOrder, int latency, int noThreads, int warmUp, int overlap, int minBlockLength)
+bool SDMTrellisBlockSIMD::init(int dsdRate, int trellisOrder, int latency, int noThreads, int warmUp, int overlap, int minBlockLength)
 {
 	// Pick the kernel width for the block object and its workers. The 8 lane kernel
 	// needs 8 lane float SIMD on this CPU; asking for it without is an error. The 4 lane
@@ -185,7 +185,7 @@ bool SDMTrellisBlock_V12::init(int dsdRate, int trellisOrder, int latency, int n
 	// The step's path limit: the base scalar step (and the Low kernels of steps 2 and 3)
 	// run with this many paths. setMaxNoOfPaths accepts 16 and 32.
 	setMaxNoOfPaths(paths);
-	// The V12 kernel reads the hash table without a reset loop: zero the tables so no
+	// The SIMD kernels read the hash table without a reset loop: zero the tables so no
 	// garbage entry can match a generation.
 	{
 		const int noEntries = 1 << m_order;
@@ -196,7 +196,7 @@ bool SDMTrellisBlock_V12::init(int dsdRate, int trellisOrder, int latency, int n
 	}
 	for(size_t i = 0; i < m_workers.size(); i++)
 	{
-		std::unique_ptr<Worker_V12> worker(new Worker_V12());
+		std::unique_ptr<WorkerSIMD> worker(new WorkerSIMD());
 		if(!worker->init(dsdRate, trellisOrder, latency))
 		{
 			return false;
@@ -212,15 +212,15 @@ bool SDMTrellisBlock_V12::init(int dsdRate, int trellisOrder, int latency, int n
 
  //-------------------------------------------------------------------------------------------
 
-void SDMTrellisBlock_V12::calc(float sample)
+void SDMTrellisBlockSIMD::calc(float sample)
 {
-	// The fused kernel takes the sample in vibertiStep; calc only parks it.
+	// The fused kernel takes the sample in viterbiStep; calc only parks it.
 	m_sample = sample;
 }
 
  //-------------------------------------------------------------------------------------------
 
-int SDMTrellisBlock_V12::vibertiStep()
+int SDMTrellisBlockSIMD::viterbiStep()
 {
 	// Generation wrap: zero the table and restart the generation before gen << 6 can
 	// collide with a stale mark. See c_hashGenWrap.
@@ -233,8 +233,8 @@ int SDMTrellisBlock_V12::vibertiStep()
 		}
 		m_hashGen = 1;
 	}
-	SDMTrellisBlockV12StepResult result;
-	const int oBit = sdmTrellisBlockV12Step(m_states[0], m_states[1], m_filter, m_sample,
+	SDMTrellisBlockSIMDStepResult result;
+	const int oBit = sdmTrellisBlockSIMDStep(m_states[0], m_states[1], m_filter, m_sample,
 		m_noCandidates, m_maxNoSDMTrellisPaths, m_pathMask, m_trellisMask, m_latencyMask,
 		m_stateHashTable, m_hashGen, m_lanes, m_paths, &result);
 	if(oBit < 0)
@@ -245,7 +245,7 @@ int SDMTrellisBlock_V12::vibertiStep()
 		// (stepMinCostAndResetHash runs first), so generation-tagged marks cannot
 		// confuse it.
 		SDMTrellis<float>::calc(m_sample);
-		return SDMTrellis<float>::vibertiStep();
+		return SDMTrellis<float>::viterbiStep();
 	}
 	m_hashGen++;
 	m_noCandidates = result.noCandidates;
@@ -256,7 +256,7 @@ int SDMTrellisBlock_V12::vibertiStep()
 
  //-------------------------------------------------------------------------------------------
 
-void SDMTrellisBlock_V12::resetTrellis()
+void SDMTrellisBlockSIMD::resetTrellis()
 {
 	m_sample = 0.0f;
 	SDMTrellis<float>::resetTrellis();
@@ -264,7 +264,7 @@ void SDMTrellisBlock_V12::resetTrellis()
 
  //-------------------------------------------------------------------------------------------
 
-void SDMTrellisBlock_V12::resetTrellis(float firstIntegrator)
+void SDMTrellisBlockSIMD::resetTrellis(float firstIntegrator)
 {
 	m_sample = 0.0f;
 	SDMTrellis<float>::resetTrellis(firstIntegrator);
@@ -272,7 +272,7 @@ void SDMTrellisBlock_V12::resetTrellis(float firstIntegrator)
 
  //-------------------------------------------------------------------------------------------
 
-void SDMTrellisBlock_V12::copyTrellisFrom(const SDMTrellis<float>& other)
+void SDMTrellisBlockSIMD::copyTrellisFrom(const SDMTrellis<float>& other)
 {
 	// m_sample is written before every read; only the inherited state carries over.
 	SDMTrellis<float>::copyTrellisFrom(other);
@@ -281,7 +281,7 @@ void SDMTrellisBlock_V12::copyTrellisFrom(const SDMTrellis<float>& other)
  //-------------------------------------------------------------------------------------------
 // The worker runs the same step code as the block object.
 
-void SDMTrellisBlock_V12::Worker_V12::zeroHashTable()
+void SDMTrellisBlockSIMD::WorkerSIMD::zeroHashTable()
 {
 	// The kernel reads the hash table without a reset loop: zero it so no garbage entry
 	// can match a generation. (1 << m_order) ints, once per init.
@@ -294,30 +294,30 @@ void SDMTrellisBlock_V12::Worker_V12::zeroHashTable()
 
  //-------------------------------------------------------------------------------------------
 
-void SDMTrellisBlock_V12::Worker_V12::setLanes(int lanes)
+void SDMTrellisBlockSIMD::WorkerSIMD::setLanes(int lanes)
 {
 	m_lanes = lanes;
 }
 
  //-------------------------------------------------------------------------------------------
 
-void SDMTrellisBlock_V12::Worker_V12::setPaths(int paths)
+void SDMTrellisBlockSIMD::WorkerSIMD::setPaths(int paths)
 {
 	m_paths = paths;
 }
 
  //-------------------------------------------------------------------------------------------
 
-void SDMTrellisBlock_V12::Worker_V12::calc(float sample)
+void SDMTrellisBlockSIMD::WorkerSIMD::calc(float sample)
 {
 	m_sample = sample;
 }
 
  //-------------------------------------------------------------------------------------------
 
-int SDMTrellisBlock_V12::Worker_V12::vibertiStep()
+int SDMTrellisBlockSIMD::WorkerSIMD::viterbiStep()
 {
-	// Generation wrap, as in the block object's vibertiStep.
+	// Generation wrap, as in the block object's viterbiStep.
 	if(m_hashGen >= c_hashGenWrap)
 	{
 		const int noEntries = 1 << m_order;
@@ -327,14 +327,14 @@ int SDMTrellisBlock_V12::Worker_V12::vibertiStep()
 		}
 		m_hashGen = 1;
 	}
-	SDMTrellisBlockV12StepResult result;
-	const int oBit = sdmTrellisBlockV12Step(m_states[0], m_states[1], m_filter, m_sample,
+	SDMTrellisBlockSIMDStepResult result;
+	const int oBit = sdmTrellisBlockSIMDStep(m_states[0], m_states[1], m_filter, m_sample,
 		m_noCandidates, m_maxNoSDMTrellisPaths, m_pathMask, m_trellisMask, m_latencyMask,
 		m_stateHashTable, m_hashGen, m_lanes, m_paths, &result);
 	if(oBit < 0)
 	{
 		SDMTrellis<float>::calc(m_sample);
-		return SDMTrellis<float>::vibertiStep();
+		return SDMTrellis<float>::viterbiStep();
 	}
 	m_hashGen++;
 	m_noCandidates = result.noCandidates;
@@ -345,7 +345,7 @@ int SDMTrellisBlock_V12::Worker_V12::vibertiStep()
 
  //-------------------------------------------------------------------------------------------
 
-void SDMTrellisBlock_V12::Worker_V12::resetTrellis()
+void SDMTrellisBlockSIMD::WorkerSIMD::resetTrellis()
 {
 	m_sample = 0.0f;
 	SDMTrellis<float>::resetTrellis();
@@ -353,7 +353,7 @@ void SDMTrellisBlock_V12::Worker_V12::resetTrellis()
 
  //-------------------------------------------------------------------------------------------
 
-void SDMTrellisBlock_V12::Worker_V12::resetTrellis(float firstIntegrator)
+void SDMTrellisBlockSIMD::WorkerSIMD::resetTrellis(float firstIntegrator)
 {
 	m_sample = 0.0f;
 	SDMTrellis<float>::resetTrellis(firstIntegrator);
@@ -361,7 +361,7 @@ void SDMTrellisBlock_V12::Worker_V12::resetTrellis(float firstIntegrator)
 
  //-------------------------------------------------------------------------------------------
 
-void SDMTrellisBlock_V12::Worker_V12::copyTrellisFrom(const SDMTrellis<float>& other)
+void SDMTrellisBlockSIMD::WorkerSIMD::copyTrellisFrom(const SDMTrellis<float>& other)
 {
 	// m_sample is written before every read; only the inherited state carries over.
 	SDMTrellis<float>::copyTrellisFrom(other);

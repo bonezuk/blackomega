@@ -111,7 +111,7 @@ template <typename T> class SDMTrellisBlock : public SDMTrellis<T>
 		//                  noThreads are used when the input is too short to fill them all.
 		// init, reset and process are virtual so that a derived block modulator can be used
 		// through a SDMTrellisBlock pointer. A derived class that replaces the trellis step
-		// (SDMTrellis::calc / vibertiStep) must also override init to put workers of its own
+		// (SDMTrellis::calc / viterbiStep) must also override init to put workers of its own
 		// type into m_workers, as block 0 runs on this object and the others on the workers.
 		virtual bool init(int dsdRate, int trellisOrder, int latency, int noThreads = 0,
 			int warmUp = 0, int overlap = 0, int minBlockLength = 0);
@@ -172,7 +172,7 @@ template <typename T> class SDMTrellisBlock : public SDMTrellis<T>
 
 		template <typename S> int processBlocks(const S *pcm, int noSamples, uint8_t *dsd, int noDSDBytes, bool isLSB);
 		template <typename S> void calcFirstIntegrator(const S *pcm, std::vector<BlockJob>& jobs, int noBlocks);
-		template <typename S> void runVibertiTrellis(const S *pcm, std::vector<BlockJob>& jobs, int noBlocks);
+		template <typename S> void runViterbiTrellis(const S *pcm, std::vector<BlockJob>& jobs, int noBlocks);
 
 		// Virtual so that a derived class can replace the splice search and the bit packing.
 		virtual void runFindSplice();
@@ -409,7 +409,7 @@ template <typename T> template <typename S> void SDMTrellisBlock<T>::calcFirstIn
 
 //-------------------------------------------------------------------------------------------
 
-template <typename T> template <typename S> void SDMTrellisBlock<T>::runVibertiTrellis(const S *pcm, std::vector<BlockJob>& jobs, int noBlocks)
+template <typename T> template <typename S> void SDMTrellisBlock<T>::runViterbiTrellis(const S *pcm, std::vector<BlockJob>& jobs, int noBlocks)
 {
 	calcFirstIntegrator(pcm, jobs, noBlocks);
 
@@ -464,7 +464,7 @@ template <typename T> template <typename S> int SDMTrellisBlock<T>::processBlock
 		job.firstIntegrator = 0.0;
 	}
 	
-	this->runVibertiTrellis(pcm, m_jobs, noBlocks);
+	this->runViterbiTrellis(pcm, m_jobs, noBlocks);
 
 	// Choose the splice point within each overlap region, again in parallel.
 	m_spliceJobs.resize(noBlocks - 1);

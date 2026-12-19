@@ -1,6 +1,6 @@
 	 //-------------------------------------------------------------------------------------------
-#ifndef __OMEGA_ENGINE_SDMTRELLISBLOCK_V12_H
-#define __OMEGA_ENGINE_SDMTRELLISBLOCK_V12_H
+#ifndef __OMEGA_ENGINE_SDMTRELLISBLOCKSIMD_H
+#define __OMEGA_ENGINE_SDMTRELLISBLOCKSIMD_H
 	 //-------------------------------------------------------------------------------------------
 
 #include "engine/inc/EngineDLL.h"
@@ -12,7 +12,7 @@ namespace omega
 namespace engine
 {
 	 //-------------------------------------------------------------------------------------------
-// V12 Viberti step kernel (source/engine/src/SDMTrellisSIMD.cxx): the V5 kernel without
+// 4 lane Viterbi step kernel (source/engine/src/SDMTrellisSIMD.cxx): the V5 kernel without
 // the same-bucket fixup. E1 packs each survivor's cost bits and its slot into one
 // uint32 (the six stolen mantissa bits carry the slot), so the bitonic network
 // (21 stages, 672 compare-exchanges) sorts 16 uint32 vectors with no payload vectors:
@@ -43,15 +43,15 @@ namespace engine
 // per row, 352 wasted ops per step. Everything else is the V11 kernel unchanged.
 //
 // Engine internal: defined in SDMTrellisSIMD.cxx (Highway dynamic dispatch), called from
-// SDMTrellisBlock_V12.cxx. Not exported, both live in the engine library.
+// SDMTrellisBlockSIMD.cxx. Not exported, both live in the engine library.
 
-bool sdmTrellisVibertiStep_V12(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+bool sdmTrellisViterbiStep_4Lanes(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
 	const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
 	uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable, int gen,
 	int *oBitOut, float *minCostOut, int *noCandidatesOut);
 
 	 //-------------------------------------------------------------------------------------------
-// 8 lane V12 Viberti step kernel (source/engine/src/SDMTrellisSIMD.cxx): the kernel above
+// 8 lane Viterbi step kernel (source/engine/src/SDMTrellisSIMD.cxx): the kernel above
 // widened to 256 bit vectors. Same arguments and results, and it reads and writes the
 // trellis state in the same layout, so one trellis can be stepped by either kernel.
 // The filter, the path history, the prune / compact and the key packing handle 8 slots
@@ -62,13 +62,13 @@ bool sdmTrellisVibertiStep_V12(SDMTrellisStates_Float *src, SDMTrellisStates_Flo
 //
 // Engine internal, as the 4 lane kernel.
 
-bool sdmTrellisVibertiStep_V12_8Lanes(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+bool sdmTrellisViterbiStep_8Lanes(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
 	const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
 	uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable, int gen,
 	int *oBitOut, float *minCostOut, int *noCandidatesOut);
 
 	 //-------------------------------------------------------------------------------------------
-// Low (16 path) 4 lane V12 Viberti step kernel (source/engine/src/SDMTrellisSIMD.cxx): the
+// Low (16 path) 4 lane Viterbi step kernel (source/engine/src/SDMTrellisSIMD.cxx): the
 // 4 lane kernel above with 16 paths kept, so every step evaluates 32 candidates instead of
 // 64. Same arguments and results and the same state layout; the buffers and the sorting
 // network hold 32 keys instead of 64. Returns false, having done nothing, when maxNoPaths
@@ -77,13 +77,13 @@ bool sdmTrellisVibertiStep_V12_8Lanes(SDMTrellisStates_Float *src, SDMTrellisSta
 //
 // Engine internal, as the kernels above.
 
-bool sdmTrellisVibertiStep_V12_Paths16(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+bool sdmTrellisViterbiStep_4Lanes_Paths16(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
 	const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
 	uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable, int gen,
 	int *oBitOut, float *minCostOut, int *noCandidatesOut);
 
 	 //-------------------------------------------------------------------------------------------
-// Low (16 path) 8 lane V12 Viberti step kernel (source/engine/src/SDMTrellisSIMD.cxx): the
+// Low (16 path) 8 lane Viterbi step kernel (source/engine/src/SDMTrellisSIMD.cxx): the
 // 8 lane kernel above with 16 paths kept, so every step evaluates 32 candidates instead of
 // 64. Same arguments and results and the same state layout; the buffers and the sorting
 // network hold 32 keys instead of 64. Returns false, having done nothing, when maxNoPaths
@@ -92,13 +92,15 @@ bool sdmTrellisVibertiStep_V12_Paths16(SDMTrellisStates_Float *src, SDMTrellisSt
 //
 // Engine internal, as the kernels above.
 
-bool sdmTrellisVibertiStep_V12_8Lanes_Paths16(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+bool sdmTrellisViterbiStep_8Lanes_Paths16(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
 	const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
 	uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable, int gen,
 	int *oBitOut, float *minCostOut, int *noCandidatesOut);
 
 	 //-------------------------------------------------------------------------------------------
-// Version 5 of the parallel block trellis modulator (SDMTrellisBlock_V2_SPEC.md).
+// The SIMD parallel block trellis modulator. It was SDMTrellisBlock_V12, the last
+// iteration of the campaign in SDMTrellisBlock_V2_SPEC.md; the V numbers in this file
+// are that campaign's iterations (SDMTrellisBlock_V2_LOG.md has their records).
 //
 // V2 settled the survivor question with one fused Highway kernel per step, but left the
 // duplicate pruning and the cap to a scalar loop around the kernel: a binary search plus
@@ -136,7 +138,7 @@ bool sdmTrellisVibertiStep_V12_8Lanes_Paths16(SDMTrellisStates_Float *src, SDMTr
 //
 // V11 fuses the base's copyStates into the kernel's walk: the walk moves each kept
 // survivor's states, cost and path into src at its compact position as it keeps it,
-// so the block's vibertiStep runs no copyStates pass after the kernel. The values
+// so the block's viterbiStep runs no copyStates pass after the kernel. The values
 // and positions are exactly what copyStates writes: the output is bit-identical.
 // Everything else is the V10 class unchanged.
 //
@@ -149,23 +151,23 @@ bool sdmTrellisVibertiStep_V12_8Lanes_Paths16(SDMTrellisStates_Float *src, SDMTr
 // If the target has no 128 bit vectors, the step falls back to the base scalar
 // implementation, which is idempotent over the state the kernel wrote.
 //
-// The step kernel exists in two widths. The 4 lane kernel (128 bit vectors) is the V12
+// The step kernel exists in two widths. The 4 lane kernel (128 bit vectors) is the
 // kernel described above. The 8 lane kernel (256 bit vectors, AVX2 and up) is the same
-// step widened; see sdmTrellisVibertiStep_V12_8Lanes. init() picks the kernel for the
+// step widened; see sdmTrellisViterbiStep_8Lanes. init() picks the kernel for the
 // block object and all its workers: by default the 8 lane kernel when the CPU has 8
 // lane float SIMD (is8LanesFloatSupported()) and the 4 lane kernel otherwise.
 // setLanes() overrides the choice, for the tests that cover both kernels; lanes() says
 // which kernel init() picked.
 //
 // The trellis state stays in the inherited SDMTrellis members. The added members are
-// m_sample, the input sample of the current step (calc() and vibertiStep() are called
+// m_sample, the input sample of the current step (calc() and viterbiStep() are called
 // separately by processBits, and the sample is the only thing the fused kernel needs from
 // calc(); it is scratch: it is written before every read and is reset with the trellis),
 // and m_hashGen, the generation the hash marks carry (it advances with every kernel step
 // and wraps by zeroing the table).
 	 //-------------------------------------------------------------------------------------------
 
-class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
+class ENGINE_EXPORT SDMTrellisBlockSIMD final : public SDMTrellisBlock<float>
 {
 	public:
 		// Width of the step kernel.
@@ -187,8 +189,8 @@ class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 		} Paths;
 
 	public:
-		SDMTrellisBlock_V12();
-		virtual ~SDMTrellisBlock_V12();
+		SDMTrellisBlockSIMD();
+		virtual ~SDMTrellisBlockSIMD();
 
 		// Chooses the step kernel. Takes effect at the next init(); the default is
 		// e_lanesAuto. With e_lanes8 on a CPU without 8 lane float SIMD init() fails.
@@ -207,19 +209,19 @@ class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 		int paths() const;
 
 		// Same arguments and meanings as SDMTrellisBlock<float>::init. Calls the base init
-		// first and then replaces every worker with a Worker_V12.
+		// first and then replaces every worker with a WorkerSIMD.
 		bool init(int dsdRate, int trellisOrder, int latency, int noThreads = 0,
 			int warmUp = 0, int overlap = 0, int minBlockLength = 0) override;
 
 	protected:
 		// Worker trellis for the blocks after the first, running the same step code as the
 		// block object itself.
-		class Worker_V12 final : public SDMTrellisBlock<float>::Worker
+		class WorkerSIMD final : public SDMTrellisBlock<float>::Worker
 		{
 			public:
-				Worker_V12();
+				WorkerSIMD();
 
-				// Zero the hash table right after init: the V12 kernel reads the table
+				// Zero the hash table right after init: the SIMD kernels read the table
 				// without a reset loop, so garbage must not be able to match a
 				// generation. Call after init and before the first step.
 				void zeroHashTable();
@@ -234,7 +236,7 @@ class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 
 			protected:
 				void calc(float sample) override;
-				int vibertiStep() override;
+				int viterbiStep() override;
 
 				void resetTrellis() override;
 				void resetTrellis(float firstIntegrator) override;
@@ -247,7 +249,7 @@ class ENGINE_EXPORT SDMTrellisBlock_V12 final : public SDMTrellisBlock<float>
 		};
 
 		void calc(float sample) override;
-		int vibertiStep() override;
+		int viterbiStep() override;
 
 		void resetTrellis() override;
 		void resetTrellis(float firstIntegrator) override;

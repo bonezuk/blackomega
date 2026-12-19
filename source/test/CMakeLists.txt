@@ -118,7 +118,7 @@ set ( TEST_SOURCE
 	../engine/test/SDMTestUtils.cxx
 	../engine/test/SDMTrellisTest.cxx
 	../engine/test/SDMTrellisBlockTest.cxx
-	../engine/test/SDMTrellisBlock_V2_Test.cxx
+	../engine/test/SDMTrellisBlockSIMDTest.cxx
 	../engine/test/SDMTrellisRateTest.cxx
 	../engine/test/SDMTrellisCUDATest.cxx
 

@@ -1274,7 +1274,7 @@ template <typename T>void SDMTrellisCompare<T>::testSetNoCandidates(int num)
 
 template <typename T> int SDMTrellisCompare<T>::testVirbetiStep()
 {
-	return this->vibertiStep();
+	return this->viterbiStep();
 }
 
 //-------------------------------------------------------------------------------------------

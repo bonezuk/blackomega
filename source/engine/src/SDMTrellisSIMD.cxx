@@ -253,7 +253,7 @@ bool is8LanesDoubleSupported_Impl()
 }
 
   //-------------------------------------------------------------------------------------------
-// V12 Viberti step (SDMTrellisBlock_V2_SPEC.md): the V11 kernel with the E2 intra
+// 4 lane Viterbi step (iteration V12 of SDMTrellisBlock_V2_SPEC.md): the V11 kernel with the E2 intra
 // comparators comparing through a signed BitCast view of the packed keys. Every
 // key is below 0x80000000 (the cost bits of non-negative floats, the padding
 // 0x7f800000), so signed and unsigned orderings agree and the sorted output is
@@ -262,7 +262,7 @@ bool is8LanesDoubleSupported_Impl()
 // 352 pxors per step from the network's 176 intra rows. The cross rows are
 // untouched: their Min/Max already lower to pminud/pmaxud. Everything else is
 // the V11 kernel unchanged.
-bool sdmTrellisVibertiStep_V12_Impl(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+bool sdmTrellisViterbiStep_4Lanes_Impl(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
     const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
     uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable, int gen,
     int *oBitOut, float *minCostOut, int *noCandidatesOut)
@@ -426,13 +426,13 @@ bool sdmTrellisVibertiStep_V12_Impl(SDMTrellisStates_Float *src, SDMTrellisState
     VU b15 = hn::Load(du, &keyBuf[60]);
     const VS laneS = hn::Iota(dS, 0);
     // The lane masks the minimum lands in, per stage shape (see above). Signed tag:
-    // the V12 intra comparators' less-than yields a signed mask (see below).
+    // the intra comparators' less-than yields a signed mask (see below).
     const MS mJ1A = hn::Eq(hn::And(laneS, hn::Set(dS, 1)), hn::Set(dS, 0));
     const MS mJ1D = hn::Eq(hn::And(laneS, hn::Set(dS, 1)), hn::Set(dS, 1));
     const MS mJ2A = hn::Lt(laneS, hn::Set(dS, 2));
     const MS mJ2D = hn::Gt(laneS, hn::Set(dS, 1));
     const MS mK2J1 = hn::Or(hn::Eq(laneS, hn::Set(dS, 0)), hn::Eq(laneS, hn::Set(dS, 3)));
-    // V12: the intra comparators compare through a signed BitCast view (dS). Every key
+    // The intra comparators compare through a signed BitCast view (dS). Every key
     // is below 0x80000000 (the cost bits of non-negative floats, the padding
     // 0x7f800000), so signed and unsigned orderings agree and the output is
     // bit-identical, while Highway lowers the signed less-than to a bare pcmpgtd:
@@ -785,7 +785,7 @@ bool sdmTrellisVibertiStep_V12_Impl(SDMTrellisStates_Float *src, SDMTrellisState
 }
 
   //-------------------------------------------------------------------------------------------
-// The sorting network of the 8 lane V12 kernel: an exact ascending sort of 64 uint32 keys
+// The sorting network of the 8 lane kernel: an exact ascending sort of 64 uint32 keys
 // held as 8 vectors of 8 lanes. On return key s is in lane s & 7 of vector s >> 3; the
 // keys may be passed in any arrangement.
 //
@@ -809,7 +809,7 @@ bool sdmTrellisVibertiStep_V12_Impl(SDMTrellisStates_Float *src, SDMTrellisState
 // cycles on Zen 2; here 3 stages are inside vectors, 3 are flips and 15 are whole vector
 // pairs: 182 Min/Max against 288, and only the last flip and the transpose cross the
 // halves. Generated code; the generator ran the same operation list in a scalar model
-// against a sort, and the unit test SDMTrellisBlock_V2_Test.V12_8LaneSortNetwork checks
+// against a sort, and the unit test SDMTrellisBlockSIMDTest.8LaneSortNetwork checks
 // the compiled network.
 #if !HWY_HAVE_SCALABLE && HWY_MAX_BYTES >= 32
 HWY_INLINE void sdmTrellisSortKeys64_8Lanes_Network(hn::Vec<hn::FixedTag<uint32_t, 8>>& b0, hn::Vec<hn::FixedTag<uint32_t, 8>>& b1,
@@ -1382,7 +1382,7 @@ template <int kGroups> HWY_INLINE void sdmTrellisCopySurvivors_8Lanes(SDMTrellis
 #endif
 
   //-------------------------------------------------------------------------------------------
-// 8 lane V12 Viberti step: the V12 kernel above on 256 bit vectors, for targets that have
+// 8 lane Viterbi step: the 4 lane kernel above on 256 bit vectors, for targets that have
 // them (AVX2 and up). Same arguments and same results (the output bit, the minimum cost
 // and the survivors in the same order); a caller can run either kernel on the same
 // trellis state. The phases, with the helpers above that hold the reasoning:
@@ -1402,7 +1402,7 @@ template <int kGroups> HWY_INLINE void sdmTrellisCopySurvivors_8Lanes(SDMTrellis
 //      (sdmTrellisCopySurvivors_8Lanes).
 // Of dest only cost and path are written; the cand arrays are not used.
 // Returns false, having done nothing, when the target has no 256 bit vectors.
-bool sdmTrellisVibertiStep_V12_8Lanes_Impl(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+bool sdmTrellisViterbiStep_8Lanes_Impl(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
     const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
     uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable, int gen,
     int *oBitOut, float *minCostOut, int *noCandidatesOut)
@@ -1561,13 +1561,13 @@ HWY_INLINE void sdmTrellisSortKeys32_4Lanes_Network(uint32_t *keyBuf)
     VU b7 = hn::Load(du, &keyBuf[28]);
     const VS laneS = hn::Iota(dS, 0);
     // The lane masks the minimum lands in, per stage shape (see above). Signed tag:
-    // the V12 intra comparators' less-than yields a signed mask (see below).
+    // the intra comparators' less-than yields a signed mask (see below).
     const MS mJ1A = hn::Eq(hn::And(laneS, hn::Set(dS, 1)), hn::Set(dS, 0));
     const MS mJ1D = hn::Eq(hn::And(laneS, hn::Set(dS, 1)), hn::Set(dS, 1));
     const MS mJ2A = hn::Lt(laneS, hn::Set(dS, 2));
     const MS mJ2D = hn::Gt(laneS, hn::Set(dS, 1));
     const MS mK2J1 = hn::Or(hn::Eq(laneS, hn::Set(dS, 0)), hn::Eq(laneS, hn::Set(dS, 3)));
-    // V12: the intra comparators compare through a signed BitCast view (dS). Every key
+    // The intra comparators compare through a signed BitCast view (dS). Every key
     // is below 0x80000000 (the cost bits of non-negative floats, the padding
     // 0x7f800000), so signed and unsigned orderings agree and the output is
     // bit-identical, while Highway lowers the signed less-than to a bare pcmpgtd:
@@ -1713,7 +1713,7 @@ bool sdmTrellisSortKeys32_4Lanes_Impl(uint32_t *keys)
 }
 
   //-------------------------------------------------------------------------------------------
-// Low (16 path) V12 Viberti step, 4 lane: sdmTrellisVibertiStep_V12_Impl above with 16
+// Low (16 path) Viterbi step, 4 lane: sdmTrellisViterbiStep_4Lanes_Impl above with 16
 // paths kept, so every step evaluates 32 candidates instead of 64. The buffers and the
 // sorting network hold 32 keys instead of 64, and phase D covers only the groups of
 // parents 0..15. Everything else - the arguments, the results, the state layout, the
@@ -1721,7 +1721,7 @@ bool sdmTrellisSortKeys32_4Lanes_Impl(uint32_t *keys)
 // false, having done nothing, when maxNoPaths or noCandidates is above 16 (the caller
 // then runs the base scalar step) or when the Highway target in use has no 128 bit
 // vectors.
-bool sdmTrellisVibertiStep_V12_Paths16_Impl(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+bool sdmTrellisViterbiStep_4Lanes_Paths16_Impl(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
     const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
     uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable, int gen,
     int *oBitOut, float *minCostOut, int *noCandidatesOut)
@@ -1936,7 +1936,7 @@ bool sdmTrellisVibertiStep_V12_Paths16_Impl(SDMTrellisStates_Float *src, SDMTrel
 // 3 - v, half cleaners between lanes, half cleaners between vectors 2 and 1 apart) and
 // transposed. 3 stages inside vectors, 3 flips, 9 whole vector pair stages; 70 Min/Max
 // against the 108 of the earlier layout. Generated code, checked by the unit test
-// SDMTrellisBlock_V2_Test.V12_8LaneSortNetwork32.
+// SDMTrellisBlockSIMDTest.8LaneSortNetwork32.
 #if !HWY_HAVE_SCALABLE && HWY_MAX_BYTES >= 32
 HWY_INLINE void sdmTrellisSortKeys32_8Lanes_Network(hn::Vec<hn::FixedTag<uint32_t, 8>>& b0,
     hn::Vec<hn::FixedTag<uint32_t, 8>>& b1, hn::Vec<hn::FixedTag<uint32_t, 8>>& b2,
@@ -2044,7 +2044,7 @@ bool sdmTrellisSortKeys32_8Lanes_Impl(uint32_t *keys)
 }
 
   //-------------------------------------------------------------------------------------------
-// Low (16 path) V12 Viberti step, 8 lane: sdmTrellisVibertiStep_V12_8Lanes_Impl above with
+// Low (16 path) Viterbi step, 8 lane: sdmTrellisViterbiStep_8Lanes_Impl above with
 // 16 paths kept, so every step evaluates 32 candidates instead of 64. The buffers and the
 // sorting network hold 32 keys instead of 64, and phases C and D cover only the groups
 // of parents 0..15 (noGroups is at most 2 under the guard below). Everything else - the
@@ -2052,7 +2052,7 @@ bool sdmTrellisSortKeys32_8Lanes_Impl(uint32_t *keys)
 // (gen << 6) | slot hash encoding - is the High kernel unchanged. Returns false, having
 // done nothing, when maxNoPaths or noCandidates is above 16 (the caller then runs the
 // base scalar step) or when the Highway target in use has no 256 bit vectors.
-bool sdmTrellisVibertiStep_V12_8Lanes_Paths16_Impl(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+bool sdmTrellisViterbiStep_8Lanes_Paths16_Impl(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
     const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
     uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable, int gen,
     int *oBitOut, float *minCostOut, int *noCandidatesOut)
@@ -2371,32 +2371,32 @@ void sdmTrellisSetTarget(int64_t target)
 
   //-------------------------------------------------------------------------------------------
 
-HWY_EXPORT(sdmTrellisVibertiStep_V12_Impl);
+HWY_EXPORT(sdmTrellisViterbiStep_4Lanes_Impl);
 
   //-------------------------------------------------------------------------------------------
 
-bool sdmTrellisVibertiStep_V12(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+bool sdmTrellisViterbiStep_4Lanes(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
     const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
     uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable,
     int gen, int *oBitOut, float *minCostOut, int *noCandidatesOut)
 {
-    return HWY_DYNAMIC_DISPATCH(sdmTrellisVibertiStep_V12_Impl)(src, dest, filter, x, noCandidates,
+    return HWY_DYNAMIC_DISPATCH(sdmTrellisViterbiStep_4Lanes_Impl)(src, dest, filter, x, noCandidates,
         maxNoPaths, pathMask, trellisMask, latencyMask, stateHashTable, gen, oBitOut, minCostOut,
         noCandidatesOut);
 }
 
   //-------------------------------------------------------------------------------------------
 
-HWY_EXPORT(sdmTrellisVibertiStep_V12_8Lanes_Impl);
+HWY_EXPORT(sdmTrellisViterbiStep_8Lanes_Impl);
 
   //-------------------------------------------------------------------------------------------
 
-bool sdmTrellisVibertiStep_V12_8Lanes(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+bool sdmTrellisViterbiStep_8Lanes(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
     const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
     uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable,
     int gen, int *oBitOut, float *minCostOut, int *noCandidatesOut)
 {
-    return HWY_DYNAMIC_DISPATCH(sdmTrellisVibertiStep_V12_8Lanes_Impl)(src, dest, filter, x, noCandidates,
+    return HWY_DYNAMIC_DISPATCH(sdmTrellisViterbiStep_8Lanes_Impl)(src, dest, filter, x, noCandidates,
         maxNoPaths, pathMask, trellisMask, latencyMask, stateHashTable, gen, oBitOut, minCostOut,
         noCandidatesOut);
 }
@@ -2414,16 +2414,16 @@ bool sdmTrellisSortKeys64_8Lanes(uint32_t *keys)
 
   //-------------------------------------------------------------------------------------------
 
-HWY_EXPORT(sdmTrellisVibertiStep_V12_Paths16_Impl);
+HWY_EXPORT(sdmTrellisViterbiStep_4Lanes_Paths16_Impl);
 
   //-------------------------------------------------------------------------------------------
 
-bool sdmTrellisVibertiStep_V12_Paths16(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+bool sdmTrellisViterbiStep_4Lanes_Paths16(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
     const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
     uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable,
     int gen, int *oBitOut, float *minCostOut, int *noCandidatesOut)
 {
-    return HWY_DYNAMIC_DISPATCH(sdmTrellisVibertiStep_V12_Paths16_Impl)(src, dest, filter, x, noCandidates,
+    return HWY_DYNAMIC_DISPATCH(sdmTrellisViterbiStep_4Lanes_Paths16_Impl)(src, dest, filter, x, noCandidates,
         maxNoPaths, pathMask, trellisMask, latencyMask, stateHashTable, gen, oBitOut, minCostOut,
         noCandidatesOut);
 }
@@ -2441,16 +2441,16 @@ bool sdmTrellisSortKeys32_4Lanes(uint32_t *keys)
 
   //-------------------------------------------------------------------------------------------
 
-HWY_EXPORT(sdmTrellisVibertiStep_V12_8Lanes_Paths16_Impl);
+HWY_EXPORT(sdmTrellisViterbiStep_8Lanes_Paths16_Impl);
 
   //-------------------------------------------------------------------------------------------
 
-bool sdmTrellisVibertiStep_V12_8Lanes_Paths16(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
+bool sdmTrellisViterbiStep_8Lanes_Paths16(SDMTrellisStates_Float *src, SDMTrellisStates_Float *dest,
     const SDMTrellisBlockFilter_Float *filter, float x, int noCandidates, int maxNoPaths,
     uint32_t pathMask, uint32_t trellisMask, uint32_t latencyMask, int *stateHashTable,
     int gen, int *oBitOut, float *minCostOut, int *noCandidatesOut)
 {
-    return HWY_DYNAMIC_DISPATCH(sdmTrellisVibertiStep_V12_8Lanes_Paths16_Impl)(src, dest, filter, x,
+    return HWY_DYNAMIC_DISPATCH(sdmTrellisViterbiStep_8Lanes_Paths16_Impl)(src, dest, filter, x,
         noCandidates, maxNoPaths, pathMask, trellisMask, latencyMask, stateHashTable, gen, oBitOut,
         minCostOut, noCandidatesOut);
 }

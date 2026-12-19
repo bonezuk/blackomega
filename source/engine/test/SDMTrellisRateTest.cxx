@@ -59,7 +59,7 @@ template <typename T> class RateTester : public SDMTrellis<T>
 			for(size_t i = 0; i < x.size(); i++)
 			{
 				this->calc(static_cast<T>(x[i]) * gain);
-				bits[i] = this->vibertiStep();
+				bits[i] = this->viterbiStep();
 				if((i & 0x3ff) == 0)
 				{
 					for(int j = 0; j < 8; j++)

@@ -240,7 +240,7 @@ ENGINE_EXPORT bool is4LanesDoubleSupported();
 ENGINE_EXPORT bool is8LanesDoubleSupported();
 
 //-------------------------------------------------------------------------------------------
-// The sorting network of the 8 lane SDMTrellisBlock_V12 step kernel on its own, exported
+// The sorting network of the 8 lane SDMTrellisBlockSIMD step kernel on its own, exported
 // for the unit tests: sorts the 64 uint32 values of keys into ascending order. Returns
 // false, leaving keys untouched, when the Highway target in use has no 256 bit vectors.
 //-------------------------------------------------------------------------------------------
@@ -248,7 +248,7 @@ ENGINE_EXPORT bool is8LanesDoubleSupported();
 ENGINE_EXPORT bool sdmTrellisSortKeys64_8Lanes(uint32_t *keys);
 
 //-------------------------------------------------------------------------------------------
-// The 32 key sorting network of the Low (16 path) 4 lane SDMTrellisBlock_V12 step kernel on
+// The 32 key sorting network of the Low (16 path) 4 lane SDMTrellisBlockSIMD step kernel on
 // its own, exported for the unit tests: sorts the 32 uint32 values of keys into ascending
 // order. Returns false, leaving keys untouched, when the Highway target in use has no
 // 128 bit vectors.
@@ -257,7 +257,7 @@ ENGINE_EXPORT bool sdmTrellisSortKeys64_8Lanes(uint32_t *keys);
 ENGINE_EXPORT bool sdmTrellisSortKeys32_4Lanes(uint32_t *keys);
 
 //-------------------------------------------------------------------------------------------
-// The 32 key sorting network of the Low (16 path) 8 lane SDMTrellisBlock_V12 step kernel on
+// The 32 key sorting network of the Low (16 path) 8 lane SDMTrellisBlockSIMD step kernel on
 // its own, exported for the unit tests: sorts the 32 uint32 values of keys into ascending
 // order. Returns false, leaving keys untouched, when the Highway target in use has no
 // 256 bit vectors.
@@ -364,7 +364,7 @@ template <typename T> class SDMTrellis
 		void stepCalc4Lanes(T sample);
 		void stepCalc8Lanes(T sample);
 		void stepCalcNoLanes(T sample);
-		// calc and vibertiStep are the two halves of one sample step, called in that order by
+		// calc and viterbiStep are the two halves of one sample step, called in that order by
 		// process and processBits. They are virtual so that a derived modulator can replace
 		// the step; the helpers they call are per candidate and are deliberately not virtual.
 		virtual void calc(T sample);
@@ -374,7 +374,7 @@ template <typename T> class SDMTrellis
 		T costOfCand(int idx) const;
 		int insertIndex(const T *data, const uint32_t *indices, int N, T value) const;
 		
-		virtual int vibertiStep();
+		virtual int viterbiStep();
 
 		void copyStates(T minCost);
 
@@ -800,7 +800,7 @@ template <typename T> int SDMTrellis<T>::insertIndex(const T *data, const uint32
 
 //-------------------------------------------------------------------------------------------
 
-template <typename T> int SDMTrellis<T>::vibertiStep()
+template <typename T> int SDMTrellis<T>::viterbiStep()
 {
 	T min;
 	int minIdx = 0, oBit, tmp;
@@ -979,7 +979,7 @@ template <typename T> template <typename S> void SDMTrellis<T>::processBits(cons
 	{
 		T xSample = static_cast<T>(pcm[i]) * gain;
 		calc(xSample);
-		bits[i] = static_cast<uint8_t>(vibertiStep());
+		bits[i] = static_cast<uint8_t>(viterbiStep());
 	}
 }
 
@@ -1009,7 +1009,7 @@ template <typename T> int SDMTrellis<T>::process(const float *pcm, int noSamples
 		printStatesCurrent(name, m_states[0], m_noCandidates);
 #endif
 		calc(xSample);
-		int v = vibertiStep();
+		int v = viterbiStep();
 
 #ifdef __SDMTRELLIS_DEBUG_PRINT_OUT
 		snprintf(name, 256, "CPU Next, Stage=%d, Candidates=%d, Sample=%.8f", i, m_noCandidates, xSample);
@@ -1051,7 +1051,7 @@ template <typename T> int SDMTrellis<T>::process(const double *pcm, int noSample
 		printStatesCurrent(name, m_states[0], m_noCandidates);
 #endif
 		calc(xSample);
-		int v = vibertiStep();
+		int v = viterbiStep();
 
 #ifdef __SDMTRELLIS_DEBUG_PRINT_OUT
 		snprintf(name, 256, "CPU Next, Stage=%d, Candidates=%d, Sample=%.8f", i, m_noCandidates, xSample);

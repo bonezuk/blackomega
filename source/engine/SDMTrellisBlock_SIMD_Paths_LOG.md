@@ -84,3 +84,13 @@
 - The 8 lane Low kernel no longer shares the High kernel's CompressStore pass or its cut
   network: keys are built in registers and sdmTrellisSortKeys32_8Lanes_Network is a column
   sort plus flip merges (70 Min / Max). V12_8LaneSortNetwork32 passes on it.
+
+## Rename (2026-12-19)
+
+- Renamed (2026-12-19): SDMTrellisBlock_V12 is now SDMTrellisBlockSIMD
+  (inc/SDMTrellisBlockSIMD.h, src/SDMTrellisBlockSIMD.cxx), its tests SDMTrellisBlockSIMDTest
+  (test/SDMTrellisBlockSIMDTest.cxx, was SDMTrellisBlock_V2_Test). Tests and BENCH labels
+  lost the V12_ prefix (V12_8Lane_Low -> 8Lane_Low), the kernels are
+  sdmTrellisViterbiStep_4Lanes / _8Lanes / _4Lanes_Paths16 / _8Lanes_Paths16, Worker_V12
+  is WorkerSIMD, and Viberti is spelt Viterbi throughout the code. The entries in this
+  log keep the names of their time.

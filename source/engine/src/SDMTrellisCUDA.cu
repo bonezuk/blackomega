@@ -804,7 +804,7 @@ __device__ __forceinline__ void kSDMTrellisPruneStatePairs_64Lane(uint32_t* __re
 
 //-------------------------------------------------------------------------------------------
 
-__device__ __forceinline__ int kSDMTrellisVibertiStep_32Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath, 
+__device__ __forceinline__ int kSDMTrellisViterbiStep_32Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath, 
                                        const float* __restrict__ nCost, uint32_t* __restrict__ indices, 
                                        uint32_t trellisMask, int outputBit)
 {
@@ -832,13 +832,13 @@ __device__ __forceinline__ int kSDMTrellisVibertiStep_32Lane(uint32_t* __restric
     // sort remaining candidates by cost
     kSDMTrellisRankSortCosts_32Lane(nCost[i], N, indices);
 
-    // return number of new candidates after Viberti step
+    // return number of new candidates after Viterbi step
     return kSDMTrellisFindNoCandidates(indices, N);
 }
 
 //-------------------------------------------------------------------------------------------
 
-__device__ __forceinline__ int kSDMTrellisVibertiStep_V2_32Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath, 
+__device__ __forceinline__ int kSDMTrellisViterbiStep_V2_32Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath, 
                                        const float* __restrict__ nCost, uint32_t* __restrict__ indices, 
                                        uint32_t trellisMask, sdm_statebin_t *statesBin)
 {
@@ -881,7 +881,7 @@ __device__ __forceinline__ unsigned long long kSDMTrellisBitonicSort32(unsigned 
 }
 
 //-------------------------------------------------------------------------------------------
-/* V3 Viberti step: prune, output-bit selection and cost ranking done in registers.
+/* V3 Viterbi step: prune, output-bit selection and cost ranking done in registers.
 
    Each lane builds one 64-bit sort key for candidate i:
        hi = ordered-integer form of nCost[i]  (0xffffffff for lanes >= N)
@@ -899,7 +899,7 @@ __device__ __forceinline__ unsigned long long kSDMTrellisBitonicSort32(unsigned 
    out of cPath / indices. */
 //-------------------------------------------------------------------------------------------
 
-__device__ __forceinline__ int kSDMTrellisVibertiStep_V3_32Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath,
+__device__ __forceinline__ int kSDMTrellisViterbiStep_V3_32Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath,
                                        const float* __restrict__ nCost, uint32_t* __restrict__ indices,
                                        uint32_t trellisMask, uint32_t& outputBit)
 {
@@ -1000,7 +1000,7 @@ __device__ __forceinline__ unsigned long long kSDMTrellisBitonicSort64(unsigned 
 }
 
 //-------------------------------------------------------------------------------------------
-/* V3 Viberti step for a 64-thread block (two warps).
+/* V3 Viterbi step for a 64-thread block (two warps).
 
    The 32-lane V3 step sorts first and then prunes and picks the output bit from the ranking,
    which works because the whole ranking sits in one warp. Across two warps each of those
@@ -1049,7 +1049,7 @@ __device__ __forceinline__ unsigned long long kSDMTrellisBitonicSort64(unsigned 
    first barrier, and the survivor counts are read after the count rather than before. */
 //-------------------------------------------------------------------------------------------
 
-__device__ __forceinline__ int kSDMTrellisVibertiStepCore_V3_64Lane(int N, const uint32_t* __restrict__ cPath,
+__device__ __forceinline__ int kSDMTrellisViterbiStepCore_V3_64Lane(int N, const uint32_t* __restrict__ cPath,
                                        const float* __restrict__ nCost, const float cost, uint32_t trellisMask,
                                        bool storeBit, uint32_t& outputBit, float& relCost,
                                        uint32_t& path, uint32_t& rank, int& noSurvivors)
@@ -1181,7 +1181,7 @@ __device__ __forceinline__ int kSDMTrellisVibertiStepCore_V3_64Lane(int N, const
    drive; the run loop calls the core directly and keeps everything in registers. */
 //-------------------------------------------------------------------------------------------
 
-__device__ __forceinline__ int kSDMTrellisVibertiStep_V3_64Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath,
+__device__ __forceinline__ int kSDMTrellisViterbiStep_V3_64Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath,
                                        const float* __restrict__ nCost, uint32_t* __restrict__ indices,
                                        uint32_t trellisMask, uint32_t& outputBit)
 {
@@ -1189,7 +1189,7 @@ __device__ __forceinline__ int kSDMTrellisVibertiStep_V3_64Lane(uint32_t* __rest
     float relCost;
     uint32_t path, rank;
     int noSurvivors;
-    const int n = kSDMTrellisVibertiStepCore_V3_64Lane(N, cPath, nCost, nCost[i], trellisMask,
+    const int n = kSDMTrellisViterbiStepCore_V3_64Lane(N, cPath, nCost, nCost[i], trellisMask,
                                                        true, outputBit, relCost, path, rank, noSurvivors);
     nPath[i] = path;
     if(rank != 0xffffffffu)
@@ -1206,7 +1206,7 @@ __device__ __forceinline__ int kSDMTrellisVibertiStep_V3_64Lane(uint32_t* __rest
 
 //-------------------------------------------------------------------------------------------
 
-__device__ __forceinline__ int kSDMTrellisVibertiStep_64Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath, 
+__device__ __forceinline__ int kSDMTrellisViterbiStep_64Lane(uint32_t* __restrict__ nPath, int N, const uint32_t* __restrict__ cPath, 
                                        const float* __restrict__ nCost, uint32_t* __restrict__ indices, 
                                        uint32_t trellisMask, int outputBit)
 {
@@ -1234,7 +1234,7 @@ __device__ __forceinline__ int kSDMTrellisVibertiStep_64Lane(uint32_t* __restric
     // sort remaining candidates by cost
     kSDMTrellisRankSortCosts_64Lane(nCost[i], N, indices);
 
-    // return number of new candidates after Viberti step
+    // return number of new candidates after Viterbi step
     return kSDMTrellisFindNoCandidates(indices, N);
 }
 
@@ -1395,8 +1395,8 @@ __global__ void kSDMTrellisRunOld(SDMTrellisDataCUDA *pTrellis, const float *inS
         int iA = minCostIndex >> 1;
         int outputBit = (cPath[iA] & 0x80000000) ? 1 : 0;
 
-        // Perform Viberti and get new candidates.
-        noCandidates = kSDMTrellisVibertiStep_64Lane(nPath, noCandidates, cPath, nCost, indices, trellisMask, outputBit);
+        // Perform Viterbi and get new candidates.
+        noCandidates = kSDMTrellisViterbiStep_64Lane(nPath, noCandidates, cPath, nCost, indices, trellisMask, outputBit);
 
 #ifdef __SDMTRELLIS_DEBUG_PRINT_OUT
 		kSDMTrellisPrintDebugNext(sampleIdx, nPath, nCost, nStateA, dMatrix, noCandidates, sample);
@@ -1513,8 +1513,8 @@ __device__ void kSDMTrellisRunOnBlock_32Lane(SDMTrellisDataCUDA *pTrellis, const
         int iA = minCostIndex >> 1;
         int outputBit = (cPath[iA] & 0x80000000) ? 1 : 0;
 
-        // Perform Viberti and get new candidates.
-        noCandidates = kSDMTrellisVibertiStep_32Lane(nPath, noCandidates, cPath, nCost, indices, trellisMask, outputBit);
+        // Perform Viterbi and get new candidates.
+        noCandidates = kSDMTrellisViterbiStep_32Lane(nPath, noCandidates, cPath, nCost, indices, trellisMask, outputBit);
 
         // Copy state and cost of next into current for next step
         if(i < noCandidates)
@@ -1602,9 +1602,9 @@ __device__ void kSDMTrellisRunOnBlock_V2_32Lane(SDMTrellisDataCUDA *pTrellis, co
             // Each candidate from the current step produces 2 potential candidates
             noCandidates <<= 1;
 
-            // Perform Viberti and get new candidates.
+            // Perform Viterbi and get new candidates.
             uint32_t outputBit;
-            noCandidates = kSDMTrellisVibertiStep_V3_32Lane(nPath, noCandidates, cPath, nCost, indices, trellisMask, outputBit);
+            noCandidates = kSDMTrellisViterbiStep_V3_32Lane(nPath, noCandidates, cPath, nCost, indices, trellisMask, outputBit);
             if(i == k)
             {
                 outBit = static_cast<uint8_t>(outputBit);
@@ -1700,8 +1700,8 @@ __device__ void kSDMTrellisRunOnBlock_64Lane(SDMTrellisDataCUDA *pTrellis, const
         int iA = minCostIndex >> 1;
         int outputBit = (cPath[iA] & 0x80000000) ? 1 : 0;
 
-        // Perform Viberti and get new candidates.
-        noCandidates = kSDMTrellisVibertiStep_64Lane(nPath, noCandidates, cPath, nCost, indices, trellisMask, outputBit);
+        // Perform Viterbi and get new candidates.
+        noCandidates = kSDMTrellisViterbiStep_64Lane(nPath, noCandidates, cPath, nCost, indices, trellisMask, outputBit);
 
         // Copy state and cost of next into current for next step
         if(i < noCandidates)
@@ -1730,7 +1730,7 @@ __device__ void kSDMTrellisRunOnBlock_64Lane(SDMTrellisDataCUDA *pTrellis, const
 }
 
 //-------------------------------------------------------------------------------------------
-/* The 64-thread (two warp) form of kSDMTrellisRunOnBlock_V2_32Lane: the V3 Viberti step in
+/* The 64-thread (two warp) form of kSDMTrellisRunOnBlock_V2_32Lane: the V3 Viterbi step in
    place of the min-index search, prune and rank sort, and the same 32-sample chunked input
    and output. Both warps load the same 32 input samples, so each can broadcast the step's
    sample to its own lanes by a shuffle; the output bit of step k is parked in thread k of
@@ -1784,7 +1784,7 @@ __device__ void kSDMTrellisRunOnBlock_V2_64Lane(SDMTrellisDataCUDA *pTrellis, co
         {
             const float sample = __shfl_sync(0xffffffff, inChunk, k);
 
-            // No barrier here: the Viberti step's first one publishes nCost / dMatrix.
+            // No barrier here: the Viterbi step's first one publishes nCost / dMatrix.
             const float cost = kSDMTrellisCalcStateAndCostNoSyncFP32_64Lane(cState,
                 bHiG, bLoG,
                 idxA, idxC,
@@ -1795,11 +1795,11 @@ __device__ void kSDMTrellisRunOnBlock_V2_64Lane(SDMTrellisDataCUDA *pTrellis, co
             // Each candidate from the current step produces 2 potential candidates
             noCandidates <<= 1;
 
-            // Perform Viberti and get new candidates. Thread k of warp 0 keeps step k's output bit.
+            // Perform Viterbi and get new candidates. Thread k of warp 0 keeps step k's output bit.
             uint32_t path, rank;
             float relCost;
             int noSurvivors;
-            noCandidates = kSDMTrellisVibertiStepCore_V3_64Lane(noCandidates, cPath, nCost, cost, trellisMask,
+            noCandidates = kSDMTrellisViterbiStepCore_V3_64Lane(noCandidates, cPath, nCost, cost, trellisMask,
                                                                 (i == k), outBit, relCost, path, rank, noSurvivors);
 
             // Copy state and cost of next into current for next step: each of the (at most 32)
@@ -2654,7 +2654,7 @@ __global__ void kSDMTrellisTestMinIndex_64Lane(SDMTrellisDataCUDA *pTrellis)
 
 //-------------------------------------------------------------------------------------------
 
-__global__ void kSDMTrellisTestVibertiStep_32Lane(SDMTrellisDataCUDA *pTrellis)
+__global__ void kSDMTrellisTestViterbiStep_32Lane(SDMTrellisDataCUDA *pTrellis)
 {
     const int i = threadIdx.x;
     __shared__ uint32_t cPath[16], nPath[32];
@@ -2669,7 +2669,7 @@ __global__ void kSDMTrellisTestVibertiStep_32Lane(SDMTrellisDataCUDA *pTrellis)
     int trellisMask = (1 << pTrellis->order) - 1;
     __syncwarp();
 
-    N = kSDMTrellisVibertiStep_32Lane(nPath, N, cPath, nCost, indices, trellisMask, 0);
+    N = kSDMTrellisViterbiStep_32Lane(nPath, N, cPath, nCost, indices, trellisMask, 0);
     if(i < N)
     {
         int sIdx = indices[i];
@@ -2684,7 +2684,7 @@ __global__ void kSDMTrellisTestVibertiStep_32Lane(SDMTrellisDataCUDA *pTrellis)
 
 //-------------------------------------------------------------------------------------------
 
-__global__ void kSDMTrellisTestVibertiStep_V2_32Lane(SDMTrellisDataCUDA *pTrellis)
+__global__ void kSDMTrellisTestViterbiStep_V2_32Lane(SDMTrellisDataCUDA *pTrellis)
 {
     const int i = threadIdx.x;
     extern __shared__ sdm_statebin_t statesBin[];
@@ -2700,7 +2700,7 @@ __global__ void kSDMTrellisTestVibertiStep_V2_32Lane(SDMTrellisDataCUDA *pTrelli
     int trellisMask = (1 << pTrellis->order) - 1;
     __syncwarp();
 
-    N = kSDMTrellisVibertiStep_V2_32Lane(nPath, N, cPath, nCost, indices, trellisMask, statesBin);
+    N = kSDMTrellisViterbiStep_V2_32Lane(nPath, N, cPath, nCost, indices, trellisMask, statesBin);
     if(i < N)
     {
         int sIdx = indices[i];
@@ -2715,7 +2715,7 @@ __global__ void kSDMTrellisTestVibertiStep_V2_32Lane(SDMTrellisDataCUDA *pTrelli
 
 //-------------------------------------------------------------------------------------------
 
-__global__ void kSDMTrellisTestVibertiStep_V3_32Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *ind)
+__global__ void kSDMTrellisTestViterbiStep_V3_32Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *ind)
 {
     const int i = threadIdx.x;
     __shared__ uint32_t cPath[16], nPath[32];
@@ -2731,7 +2731,7 @@ __global__ void kSDMTrellisTestVibertiStep_V3_32Lane(SDMTrellisDataCUDA *pTrelli
     __syncwarp();
 
     uint32_t outputBit;
-    N = kSDMTrellisVibertiStep_V3_32Lane(nPath, N, cPath, nCost, indices, trellisMask, outputBit);
+    N = kSDMTrellisViterbiStep_V3_32Lane(nPath, N, cPath, nCost, indices, trellisMask, outputBit);
     if(ind != nullptr)
     {
         ind[i] = indices[i];
@@ -2750,7 +2750,7 @@ __global__ void kSDMTrellisTestVibertiStep_V3_32Lane(SDMTrellisDataCUDA *pTrelli
 
 //-------------------------------------------------------------------------------------------
 
-__global__ void kSDMTrellisTestVibertiStep_64Lane(SDMTrellisDataCUDA *pTrellis)
+__global__ void kSDMTrellisTestViterbiStep_64Lane(SDMTrellisDataCUDA *pTrellis)
 {
     const int i = threadIdx.x;
     __shared__ uint32_t cPath[32], nPath[64];
@@ -2765,7 +2765,7 @@ __global__ void kSDMTrellisTestVibertiStep_64Lane(SDMTrellisDataCUDA *pTrellis)
     int trellisMask = (1 << pTrellis->order) - 1;
     __syncthreads();
 
-    N = kSDMTrellisVibertiStep_64Lane(nPath, N, cPath, nCost, indices, trellisMask, 0);
+    N = kSDMTrellisViterbiStep_64Lane(nPath, N, cPath, nCost, indices, trellisMask, 0);
     if(i < N)
     {
         int sIdx = indices[i];
@@ -2780,7 +2780,7 @@ __global__ void kSDMTrellisTestVibertiStep_64Lane(SDMTrellisDataCUDA *pTrellis)
 
 //-------------------------------------------------------------------------------------------
 
-__global__ void kSDMTrellisTestVibertiStep_V3_64Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *ind)
+__global__ void kSDMTrellisTestViterbiStep_V3_64Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *ind)
 {
     const int i = threadIdx.x;
     __shared__ uint32_t cPath[32], nPath[64];
@@ -2796,7 +2796,7 @@ __global__ void kSDMTrellisTestVibertiStep_V3_64Lane(SDMTrellisDataCUDA *pTrelli
     __syncthreads();
 
     uint32_t outputBit;
-    N = kSDMTrellisVibertiStep_V3_64Lane(nPath, N, cPath, nCost, indices, trellisMask, outputBit);
+    N = kSDMTrellisViterbiStep_V3_64Lane(nPath, N, cPath, nCost, indices, trellisMask, outputBit);
     if(ind != nullptr)
     {
         ind[i] = indices[i];
@@ -3049,36 +3049,36 @@ void testSDMTrellisRankSortPath(SDMTrellisDataCUDA *pTrellis, bool is32Lane)
 
 //-------------------------------------------------------------------------------------------
 
-void testSDMTrellisVibertiStep(SDMTrellisDataCUDA *pTrellis, bool is32Lane)
+void testSDMTrellisViterbiStep(SDMTrellisDataCUDA *pTrellis, bool is32Lane)
 {
     if(is32Lane)
     {
-        kSDMTrellisTestVibertiStep_32Lane<<<1, 32>>>(pTrellis);
+        kSDMTrellisTestViterbiStep_32Lane<<<1, 32>>>(pTrellis);
     }
     else
     {
-        kSDMTrellisTestVibertiStep_64Lane<<<1, 64>>>(pTrellis);
+        kSDMTrellisTestViterbiStep_64Lane<<<1, 64>>>(pTrellis);
     }
 }
 
 //-------------------------------------------------------------------------------------------
 
-bool testSDMTrellisVibertiStep_V2(SDMTrellisDataCUDA *pTrellis, int order)
+bool testSDMTrellisViterbiStep_V2(SDMTrellisDataCUDA *pTrellis, int order)
 {
     int sMemSize = (1 << order) * static_cast<int>(sizeof(sdm_statebin_t));
-    kSDMTrellisTestVibertiStep_V2_32Lane<<<1, 32, sMemSize>>>(pTrellis);
+    kSDMTrellisTestViterbiStep_V2_32Lane<<<1, 32, sMemSize>>>(pTrellis);
     return (cudaDeviceSynchronize() == cudaSuccess);
 }
 
 //-------------------------------------------------------------------------------------------
 
-bool testSDMTrellisVibertiStep_V3(SDMTrellisDataCUDA *pTrellis, uint32_t *indices)
+bool testSDMTrellisViterbiStep_V3(SDMTrellisDataCUDA *pTrellis, uint32_t *indices)
 {
     uint32_t *indGPU = nullptr;
     if(indices != nullptr && cudaMalloc(&indGPU, 32 * sizeof(uint32_t)) != cudaSuccess)
         return false;
 
-    kSDMTrellisTestVibertiStep_V3_32Lane<<<1, 32>>>(pTrellis, indGPU);
+    kSDMTrellisTestViterbiStep_V3_32Lane<<<1, 32>>>(pTrellis, indGPU);
     bool res = (cudaDeviceSynchronize() == cudaSuccess);
     if(res && indices != nullptr)
     {
@@ -3093,13 +3093,13 @@ bool testSDMTrellisVibertiStep_V3(SDMTrellisDataCUDA *pTrellis, uint32_t *indice
 
 //-------------------------------------------------------------------------------------------
 
-bool testSDMTrellisVibertiStep_V3_64Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *indices)
+bool testSDMTrellisViterbiStep_V3_64Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *indices)
 {
     uint32_t *indGPU = nullptr;
     if(indices != nullptr && cudaMalloc(&indGPU, 64 * sizeof(uint32_t)) != cudaSuccess)
         return false;
 
-    kSDMTrellisTestVibertiStep_V3_64Lane<<<1, 64>>>(pTrellis, indGPU);
+    kSDMTrellisTestViterbiStep_V3_64Lane<<<1, 64>>>(pTrellis, indGPU);
     bool res = (cudaDeviceSynchronize() == cudaSuccess);
     if(res && indices != nullptr)
     {

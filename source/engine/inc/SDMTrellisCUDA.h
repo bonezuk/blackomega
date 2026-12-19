@@ -101,7 +101,7 @@ typedef struct s_SDMTrellisBlockOutputCUDA
 
 //-------------------------------------------------------------------------------------------
 // Maximum trellis order supported by the CUDA kernels. (The V2 kernel no longer needs
-// dynamic shared memory for the state bins: the V3 Viberti step keeps the next state in the
+// dynamic shared memory for the state bins: the V3 Viterbi step keeps the next state in the
 // low 26 bits of its sort key, so the cap is a policy limit rather than a memory one.)
 const int c_maxSDMTrellisCUDAOrder = 14;
 
@@ -159,7 +159,7 @@ ENGINE_EXPORT void testSDMTrellisRankSortPath(SDMTrellisDataCUDA *pTrellis, bool
 ENGINE_EXPORT void testSDMTrellisMinIndex(SDMTrellisDataCUDA *pTrellis, bool is32Lane);
 ENGINE_EXPORT void testSDMTrellisPruneStatePairs(SDMTrellisDataCUDA *pTrellis, bool is32Lane);
 ENGINE_EXPORT void testSDMTrellisFindNoCandidates(SDMTrellisDataCUDA *pTrellis, bool is32Lane);
-ENGINE_EXPORT void testSDMTrellisVibertiStep(SDMTrellisDataCUDA *pTrellis, bool is32Lane);
+ENGINE_EXPORT void testSDMTrellisViterbiStep(SDMTrellisDataCUDA *pTrellis, bool is32Lane);
 ENGINE_EXPORT void testSDMTrellisIntegratorInvariant(SDMTrellisDataCUDA *pTrellis);
 ENGINE_EXPORT double *testSDMTrellisFirstIntegrator(SDMTrellisBlockDataCUDA *pTrellis, const float *pcm, int noSamples, int noBlocks, bool is32Lane);
 ENGINE_EXPORT bool testSDMTrellisSpliceFilterCUDA(const SDMTrellisSpliceFilterCUDA *filterCPU, const float **pcmCPU, 
@@ -168,10 +168,10 @@ ENGINE_EXPORT bool testSDMTrellisSpliceEnergyCUDA(const SDMTrellisSpliceFilterCU
 	int noSamples, float *eCPU);
 ENGINE_EXPORT bool testSMDTrellisRankSortCosts_V2_32Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *indices);
 ENGINE_EXPORT bool testSDMTrellisPruneStatePairs_V2(SDMTrellisDataCUDA *pTrellis, int order);
-ENGINE_EXPORT bool testSDMTrellisVibertiStep_V2(SDMTrellisDataCUDA *pTrellis, int order);
-ENGINE_EXPORT bool testSDMTrellisVibertiStep_V3(SDMTrellisDataCUDA *pTrellis, uint32_t *indices);
+ENGINE_EXPORT bool testSDMTrellisViterbiStep_V2(SDMTrellisDataCUDA *pTrellis, int order);
+ENGINE_EXPORT bool testSDMTrellisViterbiStep_V3(SDMTrellisDataCUDA *pTrellis, uint32_t *indices);
 // 64-thread V3 step; indices, when not null, receives all 64 entries of the sorted index list.
-ENGINE_EXPORT bool testSDMTrellisVibertiStep_V3_64Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *indices);
+ENGINE_EXPORT bool testSDMTrellisViterbiStep_V3_64Lane(SDMTrellisDataCUDA *pTrellis, uint32_t *indices);
 // Sorts noSets independent sets of 32 (is32Lane) or 64 keys in place, one set per CUDA block.
 ENGINE_EXPORT bool testSDMTrellisBitonicSort(uint64_t *keys, int noSets, bool is32Lane);
 
