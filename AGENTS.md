@@ -11,6 +11,12 @@ commands and the optimised-build check. It is not in git; each machine has its o
 opencode loads it automatically (see opencode.json); any other agent must read it now.
 If it is missing, stop and ask for it. Never put machine-specific facts in tracked files.
 
+## Task specs and previous tasks
+
+The current task spec and its log sit where the task names them (usually source/<component>/).
+Specs, logs and notes of finished tasks are archived in source/docs/<component>/, for example
+source/docs/engine/. Read an archived file only when the current task spec tells you to.
+
 ## Portability
 
 - The code builds on Windows (MSVC), macOS (Clang) and Linux (GCC). Nothing may be specific
