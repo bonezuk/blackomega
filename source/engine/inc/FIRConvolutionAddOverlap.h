@@ -14,7 +14,68 @@ namespace engine
 {
 //-------------------------------------------------------------------------------------------
 
-class ENGINE_EXPORT FIRConvolutionAddOverlap
+//-------------------------------------------------------------------------------------------
+// Abstract base of the overlap-add FIR convolution: the sizes (M, L, N, Nout), the filter
+// spectrum H, the overlap tail and the overlap stage logic live here, written once. The
+// per-block arithmetic goes through protected virtual kernels taking explicit pointers, so
+// they can be called per block and per buffer (the FFTW classes of step 3 split a batch
+// into transformBlock + overlapAdd, the SIMD classes of step 4 replace the kernels). The
+// forward and inverse transforms are pure virtual hooks.
+//-------------------------------------------------------------------------------------------
+
+class ENGINE_EXPORT FIRConvolutionAddOverlapBase
+{
+	public:
+		FIRConvolutionAddOverlapBase();
+		virtual ~FIRConvolutionAddOverlapBase();
+		
+		virtual bool init(const tfloat64 *firFilter, int firSize, int outputSize);
+
+	protected:
+		// length of FIR filter = firSize
+		int m_M;
+		// length of input/output audio block = outputSize
+		int m_L;
+		// length of FFT (N = L + M - 1)
+		int m_N;
+		// number of interleaved complex spectrum bins (N / 2 + 1)
+		int m_Nout;
+
+		// filter spectrum H: m_Nout interleaved complex bins, filled by the derived init
+		tfloat64 *m_H;
+		// overlap tail: m_M - 1 samples carried from the previous block into the next
+		tfloat64 *m_tail;
+
+		// Kernels for one block. They take explicit pointers and touch nothing but their
+		// arguments (plus the sizes), so they can be called per block. The SIMD classes
+		// (step 4) override them.
+
+		// copies m_L input samples into dst, zero pads dst up to m_N
+		virtual void copyInputKernel(const tfloat64 *in, tfloat64 *dst);
+		// in place X[k] *= H[k] over m_Nout interleaved complex bins
+		virtual void multiplyKernel(tfloat64 *X, const tfloat64 *H);
+		// overlap stage for one block: y[i] += tail[i] for i < M - 1; out[0 .. L) = y[0 .. L);
+		// tail = y[L .. N). Also handles M - 1 > L.
+		virtual void overlapStageKernel(tfloat64 *y, tfloat64 *tail, tfloat64 *out);
+
+		// transform hooks, implemented by the derived classes
+		virtual void forwardTransform(const tfloat64 *in, tfloat64 *X) = 0;
+		virtual void inverseTransform(const tfloat64 *X, tfloat64 *y) = 0;
+
+		// pads firFilter (m_M taps) with zeros up to m_N into dst (dst must hold m_N samples)
+		void padFilter(const tfloat64 *firFilter, tfloat64 *dst);
+		// pads the filter and computes the filter spectrum m_H via forwardTransform
+		virtual void filterSpectrum(const tfloat64 *firFilter, tfloat64 *dst);
+		// the spectrum-to-time + overlap pipeline for one block, written once here:
+		// X *= H, inverse transform, overlap stage
+		void convolution(tfloat64 *X, tfloat64 *y, tfloat64 *out);
+
+		virtual void done();
+};
+
+//-------------------------------------------------------------------------------------------
+
+class ENGINE_EXPORT FIRConvolutionAddOverlap : public FIRConvolutionAddOverlapBase
 {
 	public:
 		FIRConvolutionAddOverlap();
@@ -24,25 +85,17 @@ class ENGINE_EXPORT FIRConvolutionAddOverlap
 		virtual void process(const tfloat64 *in, tfloat64 *out);
 
 	protected:
-		// length of FIR filter = firSize
-		int m_M;
-		// length of input/output audio block = outputSize
-		int m_L;
-		// length of FFT (N = L + M - 1)
-		int m_N;
-
 		FFTRadix2_R2C m_FFT;
 		FFTRadix2_C2R m_iFFT;
 
-		int m_Nout;
-		tfloat64 *m_firH;
 		tfloat64 *m_in;
 		tfloat64 *m_X;
 		tfloat64 *m_y;
-		tfloat64 *m_olap;
+
+		virtual void forwardTransform(const tfloat64 *in, tfloat64 *X);
+		virtual void inverseTransform(const tfloat64 *X, tfloat64 *y);
 
 		virtual void done();
-		virtual void convolution(tfloat64 * out);
 };
 
 //-------------------------------------------------------------------------------------------
@@ -57,6 +110,14 @@ class ENGINE_EXPORT FIRConvolutionAddOverlapOctaveUpscale : public FIRConvolutio
 		virtual void process(const tfloat64 *in, tfloat64 *out);
 	protected:
 		FFTRadix2_R2C_OctaveUpscale m_FFTUpscale;
+
+		// the upscale DFT: N point transform of the input zero stuffed to N / 2 samples
+		virtual void forwardTransform(const tfloat64 *in, tfloat64 *X);
+		// the input block is L / 2 samples, zero padded up to N / 2
+		virtual void copyInputKernel(const tfloat64 *in, tfloat64 *dst);
+		// the filter is NOT zero stuffed, so its spectrum is the plain N point DFT
+		// (m_FFT), not the upscale DFT: filterSpectrum bypasses forwardTransform
+		virtual void filterSpectrum(const tfloat64 *firFilter, tfloat64 *dst);
 };
 
 //-------------------------------------------------------------------------------------------

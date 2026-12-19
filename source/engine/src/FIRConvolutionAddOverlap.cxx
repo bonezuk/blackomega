@@ -7,17 +7,165 @@ namespace engine
 {
 //-------------------------------------------------------------------------------------------
 
-FIRConvolutionAddOverlap::FIRConvolutionAddOverlap() : m_M(0),
+//-------------------------------------------------------------------------------------------
+// FIRConvolutionAddOverlapBase
+//-------------------------------------------------------------------------------------------
+
+FIRConvolutionAddOverlapBase::FIRConvolutionAddOverlapBase() : m_M(0),
 	m_L(0),
 	m_N(0),
-	m_FFT(),
-	m_iFFT(),
-    m_Nout(0),
-	m_firH(NULL),
-    m_in(NULL),
-    m_X(NULL),
-    m_y(NULL),
-    m_olap(NULL)
+	m_Nout(0),
+	m_H(NULL),
+	m_tail(NULL)
+{}
+
+//-------------------------------------------------------------------------------------------
+
+FIRConvolutionAddOverlapBase::~FIRConvolutionAddOverlapBase()
+{
+	FIRConvolutionAddOverlapBase::done();
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool FIRConvolutionAddOverlapBase::init(const tfloat64 *firFilter, int firSize, int outputSize)
+{
+	int i;
+
+	m_M = firSize;
+	m_L = outputSize;
+	m_N = m_L + m_M - 1;
+
+	m_Nout = (m_N / 2) + 1;
+
+	m_H = new tfloat64 [m_Nout * 2];
+	m_tail = new tfloat64 [m_M - 1];
+	if(m_H == NULL || m_tail == NULL)
+	{
+		return false;
+	}
+	
+	for(i = 0; i < m_M - 1; i++)
+	{
+		m_tail[i] = 0.0;
+	}
+
+	return true;
+}
+
+//-------------------------------------------------------------------------------------------
+
+void FIRConvolutionAddOverlapBase::done()
+{
+	if(m_H != NULL)
+	{
+		delete [] m_H;
+		m_H = NULL;
+	}
+	if(m_tail != NULL)
+	{
+		delete [] m_tail;
+		m_tail = NULL;
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+
+void FIRConvolutionAddOverlapBase::copyInputKernel(const tfloat64 *in, tfloat64 *dst)
+{
+	int i;
+
+	for(i = 0; i < m_L; i++)
+	{
+		dst[i] = in[i];
+	}
+	for(; i < m_N; i++)
+	{
+		dst[i] = 0.0;
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+
+void FIRConvolutionAddOverlapBase::multiplyKernel(tfloat64 *X, const tfloat64 *H)
+{
+	int i;
+	tfloat64(*Xc)[2] = reinterpret_cast<tfloat64(*)[2]>(X);
+	const tfloat64(*Hc)[2] = reinterpret_cast<const tfloat64(*)[2]>(H);
+
+	for(i = 0; i < m_Nout; i++)
+	{
+		tfloat64 t[2];
+		t[0] = (Xc[i][0] * Hc[i][0]) - (Xc[i][1] * Hc[i][1]);
+		t[1] = (Xc[i][0] * Hc[i][1]) + (Xc[i][1] * Hc[i][0]);
+		Xc[i][0] = t[0];
+		Xc[i][1] = t[1];
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+
+void FIRConvolutionAddOverlapBase::overlapStageKernel(tfloat64 *y, tfloat64 *tail, tfloat64 *out)
+{
+	int i, j;
+
+	for(i = 0; i < m_M - 1; i++)
+	{
+		y[i] += tail[i];
+	}
+
+	for(i = 0; i < m_L; i++)
+	{
+		out[i] = y[i];
+	}
+
+	for(i = m_N + 1 - m_M, j = 0; i < m_N; i++, j++)
+	{
+		tail[j] = y[i];
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+
+void FIRConvolutionAddOverlapBase::padFilter(const tfloat64 *firFilter, tfloat64 *dst)
+{
+	int i;
+
+	for(i = 0; i < m_M; i++)
+	{
+		dst[i] = firFilter[i];
+	}
+	for(; i < m_N; i++)
+	{
+		dst[i] = 0.0;
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+
+void FIRConvolutionAddOverlapBase::filterSpectrum(const tfloat64 *firFilter, tfloat64 *dst)
+{
+	padFilter(firFilter, dst);
+	forwardTransform(dst, m_H);
+}
+
+//-------------------------------------------------------------------------------------------
+
+void FIRConvolutionAddOverlapBase::convolution(tfloat64 *X, tfloat64 *y, tfloat64 *out)
+{
+	multiplyKernel(X, m_H);
+	inverseTransform(X, y);
+	overlapStageKernel(y, m_tail, out);
+}
+
+//-------------------------------------------------------------------------------------------
+// FIRConvolutionAddOverlap
+//-------------------------------------------------------------------------------------------
+
+FIRConvolutionAddOverlap::FIRConvolutionAddOverlap() :
+	m_in(NULL),
+	m_X(NULL),
+	m_y(NULL)
 {}
 
 //-------------------------------------------------------------------------------------------
@@ -29,46 +177,27 @@ FIRConvolutionAddOverlap::~FIRConvolutionAddOverlap()
 
 //-------------------------------------------------------------------------------------------
 
-
 bool FIRConvolutionAddOverlap::init(const tfloat64 *firFilter, int firSize, int outputSize)
 {
-	int i;
-
-	m_M = firSize;
-	m_L = outputSize;
-	m_N = m_L + m_M - 1;
+	if(!FIRConvolutionAddOverlapBase::init(firFilter, firSize, outputSize))
+	{
+		return false;
+	}
 
 	if(!m_FFT.init(m_N) || !m_iFFT.init(m_N))
 	{
 		return false;
 	}
 
-	m_Nout = (m_N / 2) + 1;
-
-	m_firH = new tfloat64 [m_Nout * 2];
 	m_in = new tfloat64 [m_N];
 	m_X = new tfloat64 [m_Nout * 2];
 	m_y = new tfloat64 [m_N];
-	m_olap = new tfloat64 [m_M - 1];
-	if(m_firH == NULL || m_in == NULL || m_X == NULL || m_y == NULL || m_olap == NULL)
+	if(m_in == NULL || m_X == NULL || m_y == NULL)
 	{
 		return false;
 	}
 	
-	for(i = 0; i < m_M; i++)
-	{
-		m_in[i] = firFilter[i];
-	}
-	for(; i < m_N; i++)
-	{
-		m_in[i] = 0.0;
-	}
-	m_FFT.DFT(m_in, m_firH);
-
-	for(i = 0; i < m_M - 1; i++)
-	{
-		m_olap[i] = 0.0;
-	}
+	filterSpectrum(firFilter, m_in);
 
 	return true;
 }
@@ -77,11 +206,6 @@ bool FIRConvolutionAddOverlap::init(const tfloat64 *firFilter, int firSize, int 
 
 void FIRConvolutionAddOverlap::done()
 {
-	if(m_firH != NULL)
-	{
-		delete [] m_firH;
-		m_firH = NULL;
-	}
 	if(m_in != NULL)
 	{
 		delete [] m_in;
@@ -97,65 +221,30 @@ void FIRConvolutionAddOverlap::done()
 		delete [] m_y;
 		m_y = NULL;
 	}
-	if(m_olap != NULL)
-	{
-		delete [] m_olap;
-		m_olap = NULL;
-	}
+	FIRConvolutionAddOverlapBase::done();
 }
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlap::convolution(tfloat64 * out)
+void FIRConvolutionAddOverlap::forwardTransform(const tfloat64 *in, tfloat64 *X)
 {
-	int i, j;
-	tfloat64(*X)[2] = reinterpret_cast<tfloat64(*)[2]>(m_X);
-	tfloat64(*H)[2] = reinterpret_cast<tfloat64(*)[2]>(m_firH);
+	m_FFT.DFT(in, X);
+}
 
-	for(i = 0; i < m_Nout; i++)
-	{
-		tfloat64 t[2];
-		t[0] = (X[i][0] * H[i][0]) - (X[i][1] * H[i][1]);
-		t[1] = (X[i][0] * H[i][1]) + (X[i][1] * H[i][0]);
-		X[i][0] = t[0];
-		X[i][1] = t[1];
-	}
+//-------------------------------------------------------------------------------------------
 
-	m_iFFT.iDFT(m_X, m_y);
-
-	for(i = 0; i < m_M - 1; i++)
-	{
-		m_y[i] += m_olap[i];
-	}
-
-	for(i = 0; i < m_L; i++)
-	{
-		out[i] = m_y[i];
-	}
-
-	for(i = m_N + 1 - m_M, j = 0; i < m_N; i++, j++)
-	{
-		m_olap[j] = m_y[i];
-	}
+void FIRConvolutionAddOverlap::inverseTransform(const tfloat64 *X, tfloat64 *y)
+{
+	m_iFFT.iDFT(X, y);
 }
 
 //-------------------------------------------------------------------------------------------
 
 void FIRConvolutionAddOverlap::process(const tfloat64 *in, tfloat64 *out)
 {
-	int i;
-
-	for(i = 0; i < m_L; i++)
-	{
-		m_in[i] = in[i];
-	}
-	for(; i < m_N; i++)
-	{
-		m_in[i] = 0.0;
-	}
-	m_FFT.DFT(m_in, m_X);
-
-	convolution(out);
+	copyInputKernel(in, m_in);
+	forwardTransform(m_in, m_X);
+	convolution(m_X, m_y, out);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -189,21 +278,46 @@ bool FIRConvolutionAddOverlapOctaveUpscale::init(const tfloat64 *firFilter, int 
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapOctaveUpscale::process(const tfloat64 *in, tfloat64 *out)
+void FIRConvolutionAddOverlapOctaveUpscale::forwardTransform(const tfloat64 *in, tfloat64 *X)
+{
+	m_FFTUpscale.DFT(in, X);
+}
+
+//-------------------------------------------------------------------------------------------
+
+void FIRConvolutionAddOverlapOctaveUpscale::copyInputKernel(const tfloat64 *in, tfloat64 *dst)
 {
 	int i;
 
 	for(i = 0; i < m_L / 2; i++)
 	{
-		m_in[i] = in[i];
+		dst[i] = in[i];
 	}
 	for(; i < m_N / 2; i++)
 	{
-		m_in[i] = 0.0;
+		dst[i] = 0.0;
 	}
-	m_FFTUpscale.DFT(m_in, m_X);
+}
 
-	convolution(out);
+//-------------------------------------------------------------------------------------------
+
+void FIRConvolutionAddOverlapOctaveUpscale::filterSpectrum(const tfloat64 *firFilter, tfloat64 *dst)
+{
+	// The filter is not zero stuffed, so its spectrum is the plain N point DFT
+	// (m_FFT), not the upscale DFT that forwardTransform would dispatch to.
+	padFilter(firFilter, dst);
+	m_FFT.DFT(dst, m_H);
+}
+
+//-------------------------------------------------------------------------------------------
+
+void FIRConvolutionAddOverlapOctaveUpscale::process(const tfloat64 *in, tfloat64 *out)
+{
+	int i;
+
+	copyInputKernel(in, m_in);
+	forwardTransform(m_in, m_X);
+	convolution(m_X, m_y, out);
 
 	for(i = 0; i < m_L; i++)
 	{
@@ -215,4 +329,3 @@ void FIRConvolutionAddOverlapOctaveUpscale::process(const tfloat64 *in, tfloat64
 } // namespace engine
 } // namespace omega
 //-------------------------------------------------------------------------------------------
-
