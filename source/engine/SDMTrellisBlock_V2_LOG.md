@@ -43,6 +43,90 @@ STOP
   and V11 deleted (V12 is the only version left); V12 gained an 8 lane kernel beside
   the unchanged 4 lane one, entry below. Suite: 19 tests. The figures above are the
   Linux campaign's and still stand for the 4 lane kernel.
+- Post-campaign (2026-12-19, same machine): both 8 lane kernels reworked, entry below.
+  t1 dsd/s: 8 lane High 2491086 -> 5225870, 8 lane Low 4029337 -> 8310610; 4 lane
+  kernels untouched (1954716 and 4507133 here).
+
+## Post-campaign — 8 lane kernels reworked (windows-tr-3970X, AVX2): kept, High x2.1, Low x2.1
+
+2026-12-19. Not a campaign iteration. Same machine and build as the entry below (Zen 2,
+MSVC 14.44 Release, target AVX2). Question: the 8 lane Low kernel was slower than the 4
+lane Low kernel (4029337 against 4536232 t1) and the 8 lane High only +28%. Only the two
+8 lane kernels and their helpers changed (SDMTrellisSIMD.cxx); the 4 lane kernels, the
+filter template, the callers and the tests are untouched.
+
+Cause 1, 30% of the Low step: an AVX to SSE state transition per step. MSVC compiles the
+file without /arch:AVX2, so scalar float code and the xmm6..15 saves are legacy SSE. The
+256 bit ReduceMin result (min cost) was reloaded as a ymm after the vzeroupper to take
+the scalar, so the kernel returned with the upper halves in use: a transition at the
+epilogue and again at the first ymm instruction of the next call. Fix: reductions end on
+the 128 bit halves; helpers are HWY_INLINE, never lambdas or calls with vector arguments.
+The rule and the disassembly check are in the comment above the 8 lane helpers.
+Cause 2: lane crossing permutes (vpermd / vpermps / vpermq: 2 uops, about 2 cycles
+throughput and 6..8 latency on Zen 2). CompressStore, the 256 bit reductions, the
+network's distance 4 rows and a vector copy back all use them.
+
+What changed, with t1 dsd/s after each step (High / Low; start 2.37M / 3.87M):
+1. Reductions on halves (cause 1): 2.76M / 5.41M.
+2. D + E1 without compaction: every slot gets a key (cost bits & ~63) | slot built in
+   registers, pruned and invalid slots as +inf, so they sort last. No CompressStore, no
+   costBuf / stateBuf / dest->cand. The walk reads the slot from the key, is branchless
+   on the duplicate test and only selects; phase F moves the survivors as vectors.
+   Phase A inlined (was 2 or 4 real calls with a vzeroupper each): 3.31M / 6.75M.
+3. New networks: keys as columns across the registers, a column sort on whole register
+   pairs, then bitonic merges in flip form and a transpose. 64 keys: 182 Min / Max
+   against 288; 32 keys: 70 against 108: 3.83M / 7.04M.
+4. C + D straight line over all groups with valid masks; the scan position carries the
+   "latency bits zero" flag of its parent, so the output bit and the keep masks never
+   leave the vector domain. The network's widest flip on 128 bit halves. CountTrue
+   replaced by a vector sum (Highway's popcount is a 25 instruction bit trick under
+   MSVC without /arch:AVX): 4.00M / 7.87M.
+5. Survivor records: phase A writes what a survivor needs as 16 byte records (two per
+   parent, one per child: 4 by 4 transposes inside the 128 bit blocks, 8 interleaves
+   and 4 stores each) and not to dest->states; phase F reads 8 records per plane and
+   transposes back. Replaces 48 (Low) / 192 (High) vpermps lookups: 4.93M / 7.80M.
+6. The walk stores a record code per survivor (a 64 entry table: the offsets of the
+   slot's records) and phase F addresses the records with scalar loads. Before, F
+   loaded the walk's scalar stores as a vector and waited on the store buffer:
+   5.18M / 8.26M.
+
+Tests: no test changed. "V12_*" + "speed_*": 35 passed. The 14 MATCH lines of the 8 lane
+gates are identical, character for character, to the capture taken before the work, at
+every step: the 8 lane output did not change by a bit (not required; the gate is the
+threshold). V12_8LaneSortNetwork and V12_8LaneSortNetwork32 pass on the new networks.
+
+Speed (1 warm-up + 5 runs, best time; t1 / t4; 3 program runs, t1 range):
+  Baseline                  482351 /  1663863  (1 run)
+  V12 4 lane High          1954716 /  6648492  (t1 1948380..1954716)
+  V12 8 lane High, before  2491086 /  8467763
+  V12 8 lane High          5225870 / 16874729  (t1 5169019..5225870)
+  V12 4 lane Low           4507133 / 14313567  (t1 4478555..4507133)
+  V12 8 lane Low, before   4029337 / 13607030
+  V12 8 lane Low           8310610 / 25726503  (t1 8150910..8310610)
+8 lane over 4 lane, t1: High x2.67, Low x1.84. 8 lane over itself before: x2.10, x2.06.
+
+Where the Low step's time is now (sampled; the kernel is 81% of engine.dll's samples):
+calc + scan + sort 54%, walk 23%, copy back 18%, exit 5%. The other 19% is the per
+sample double precision code of SDMTrellisBlock around the kernel, shared with the 4
+lane path and not looked at.
+
+Learned:
+1. Under MSVC, look at the disassembly of any 256 bit kernel for SSE code reached with
+   the upper halves in use. It cost more than everything else found here.
+2. On Zen 2 prefer shuffles inside the 128 bit blocks plus vinsertf128 / vextractf128
+   (one cheap uop each) to any lane crossing permute.
+3. A vector load of values just stored one at a time stalls until the stores retire;
+   scalar or byte loads of a vector store or of scalar stores forward fine.
+4. The walk is bound by its instruction count (20 per key, 2 stores, one mispredicted
+   exit per step). A vector dedup (all pairs of parent states) was costed at more
+   operations than the walk and not built.
+5. Profiling without admin rights: a throwaway sampler (SuspendThread + GetThreadContext
+   on the test program, addresses mapped onto dumpbin /disasm of the object file) was
+   enough to split the step by phase. Not in the tree.
+Not verified: GCC / Clang have not compiled the new code; nothing was measured on an
+Intel core (the records use only in-block shuffles, which are cheap there too). The
+network generator and its model check were throwaway scripts; the two sort tests are
+the check.
 
 ## Post-campaign — V12 8 lane kernel (windows-tr-3970X, AVX2): kept, +28%
 

@@ -73,3 +73,14 @@
 - Report once (Low vs High, t1): DSD64 firstDiff=1351 -104.5 dB snr=89.5; DSD128 517 -148.9
   133.8; DSD256 884 -170.1 155.0. identical=0: tie order differs from High, as expected.
 - Learned: Low doubles 4 lane single-thread throughput; the gain shrinks at 4 threads.
+
+## After the steps - 8 lane kernels reworked (2026-12-19, windows-tr-3970X, AVX2)
+
+- Not a step of this spec. Both 8 lane kernels were reworked on the Windows machine; the
+  record is the entry "8 lane kernels reworked" in SDMTrellisBlock_V2_LOG.md.
+- The 8 lane rows the table above has as skipped, measured there (t1 / t4 dsd/s):
+  V12 High 8 lane 5225870 / 16874729; V12 Low 8 lane 8310610 / 25726503. 4 lane on the same
+  machine: High 1954716 / 6648492, Low 4507133 / 14313567. Low/High t1: 4 lane 2.31, 8 lane 1.59.
+- The 8 lane Low kernel no longer shares the High kernel's CompressStore pass or its cut
+  network: keys are built in registers and sdmTrellisSortKeys32_8Lanes_Network is a column
+  sort plus flip merges (70 Min / Max). V12_8LaneSortNetwork32 passes on it.
