@@ -2,13 +2,14 @@
 
 ## STATE
 - linux-i7-2600K; Highway target SSE4 (128-bit vectors)
-- Steps done: 2; next: step 3 (FIRConvolutionAddOverlapFFTW / ...FFTWOctaveUpscale)
+- Steps done: 3; next: step 4 (FIRConvolutionAddOverlapSIMD with Highway)
 - fftw: 3.3.11 (fftw-3.3.11-sse2-avx-avx2-avx2_128), shared FetchContent build;
   ldd libfftw3.so.3 / libfftw3_threads.so.3 => Build/Omega/bin (both test programs)
 - Plan text SIMD: avx codelets seen (hc2cfdftv_16_avx, n2fv_64_avx)
 - AVX2/AVX3: compiled, not run (this CPU has AVX but no AVX2)
-- Step 2: FIRConvolutionAddOverlapBase (sizes, H, tail, overlap stage, kernels, transform
-  hooks); radix-2 + octave classes on it, identical loops/order; tests 6/6 pass
+- Step 3: FIRConvolutionAddOverlapFFTW + OctaveUpscale on the base; batch/two phase API;
+  FFTW only in final transform overrides + init; planner mutex; 1/N (2/N octave) folded
+  into H at init (c2r unscaled); tests 15/15 pass
 
 ## Step 1 - FFTW 3.3.11 from source (FetchContent tarball); old fftw.cmake deleted
 - Removed source/build/cmake/fftw.cmake + include(fftw); integration test links FFTW::fftw3/_threads.
@@ -34,3 +35,17 @@
 - Same loops, same order, same scalar ops -> identical arithmetic; PCMToDSD/PCMUpscale
   compile unchanged (public API untouched).
 - Filter FIRConvolutionAddOverlap.*:FFTWBuild.*: 6 passed / 0 failed.
+
+## Step 3 - FIRConvolutionAddOverlapFFTW + OctaveUpscale: batch/two phase API
+- New inc/src FIRConvolutionAddOverlapFFTW.{h,cxx} + test FIRConvolutionAddOverlapFFTWTest.cxx
+  (TEST_SOURCE). API: init(fir,M,L,maxBlocks) + init(fir,M,L) (=1), maxBlocks, inputBlockSize
+  (L; octave L/2), transformBlock (thread safe per block), overlapAdd (serial), processBatch, process.
+- FFTW only in final transform overrides + init; MEASURE plans on block 0 buffers, execute_dft_r2c/c2r;
+  planner mutex wraps every plan/destroy; per block fftw_alloc buffers; c2r unscaled => 1/N folded
+  into H at init; octave H = 2/N DFT_N(padded fir) via temp plan (replaces out *= 2.0); octave
+  expansion X[k]=conj(X[N/2-k]) (N/4<k<=N/2); N>=16, octave even.
+- Tests (11): 4 WAV mirrors of radix-2 tests (same names/data/tolerance); matchesRadix2(+Octave) 64 blocks
+  vs radix-2 1e-9; batch/threaded vs sequential EXPECT_EQ bit-identical (wisdom shared in process);
+  concurrentInit 8 instances; filterBankQtConcurrent 3 stage DSD bank 16 blocks (3 rules commented
+  for Stuart); nonPowerOfTwo N=1536 vs direct convolution.
+- Filter FIRConvolutionAddOverlapFFTW.*:FIRConvolutionAddOverlap.*: 15 passed / 0 failed.

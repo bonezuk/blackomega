@@ -101,6 +101,7 @@ set ( TEST_SOURCE
 	../engine/test/FIRFilterTest.cxx
 	../engine/test/FIRFilterDBTest.cxx
 	../engine/test/FIRConvolutionAddOverlapTest.cxx
+	../engine/test/FIRConvolutionAddOverlapFFTWTest.cxx
 	../engine/test/FixedDataQueueTest.cxx
 	../engine/test/FormatTypeTest.cxx
 	../engine/test/FormatType8BitTest.cxx
