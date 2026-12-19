@@ -1,10 +1,11 @@
 ## STATE
 
 - Machine linux-i7-2600K, Highway target SSE4 (4 lanes; no 8 lane float SIMD).
-- Steps done: 1 (API, references, gates), 2 (4 lane Low kernel). Next: step 3 (8 lane Low kernel).
-- 8 lane Low: not started. The 8 lane tests skip here; step 3 must be verified on an AVX2 machine.
-- Step 2: six 4 lane Paths16 gates pass (DSD64 identical=1 against both references; DSD128/256
-  over threshold), V12_4LaneSortNetwork32 passes, High regression identical=1. One fix attempt.
+- Steps done: 1 (API, references, gates), 2 (4 lane Low kernel), 3 (8 lane Low kernel).
+  Next: step 4 (benchmark and report).
+- 8 lane Low: compiled, not run. Verify on an AVX2 machine with --gtest_filter=SDMTrellisBlock_V2_Test.V12_8Lane*
+- Step 3: builds clean, exports present for every Highway target; step 3 filter 7 skipped here;
+  4 lane Paths16 gates (7) and the High regression (identical=1) still pass. No fix attempts.
 - Tree: .gitignore gains .qtcreator/* and run.sh a mode-only change (+x), both pre-existing
   and unrelated; leave both alone; stage files by name; never commit them.
 - Styles: test file and SDMTrellis.h separators are "//" + 91 dashes, no leading space;
@@ -41,3 +42,19 @@
 - Fix attempt 1: the sort test copied the 8 lane test's random mode verbatim, but the signed
   view sorts only top-bit-clear keys; the Low kernel keeps the view (spec, SSE4 pcmpgtd win),
   so mode 1 was masked to 31 bits, after which all 200000 trials pass.
+
+## Step 3 - 8 lane Low kernel
+
+- Built: sdmTrellisSortKeys32_8Lanes_Network / _Impl — the 64 key High E2 network cut to keys
+  0..31 (b0..b3, stages k=2..k=32, all three min-lane masks, unsigned Min/Max; 15 stages, 48
+  intra + 6 vector-pair rows, every retained row verified byte identical to the 64 key source)
+  — and sdmTrellisVibertiStep_V12_8Lanes_Paths16_Impl, a High kernel copy with only the >16
+  guard, 32 entry buffers, E1 packing 32 keys (m < 4) and the E2 network call changed; plus
+  exports, wrappers, routing (lanes 8 paths 16 now calls the kernel), V12_8LaneSortNetwork32.
+- Filter "SDMTrellisBlock_V2_Test.V12_8LaneSortNetwork32:SDMTrellisBlock_V2_Test.V12_8LanePaths16*":
+  7 skipped here (no 8 lane float SIMD). Mode 1 of the new test uses the full rng() range, as
+  the 8 lane network compares unsigned.
+- 4 lane filter (V12_4LaneSortNetwork32 + the six Paths16 gates): 7 passed. High regression
+  filter: both pass identical=1 - High unchanged.
+- Learned: stages up to k=32 never compare keys 32 or more apart, so the cut sorts keys 0..31
+  for any input; the k=64 stage and b4..b7 only served keys above 31.

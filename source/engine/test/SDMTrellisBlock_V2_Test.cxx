@@ -514,6 +514,68 @@ TEST(SDMTrellisBlock_V2_Test, V12_4LaneSortNetwork32)
 }
 
 //-------------------------------------------------------------------------------------------
+// The 8 lane kernel's 32 key sorting network against std::sort: as V12_4LaneSortNetwork32
+// above, but for the 8 lane Low kernel's 32 keys. The 8 lane network compares unsigned
+// (the High kernel's E2 does), so mode 1 uses the full rng() value, and the test skips on
+// a CPU without 8 lane float SIMD.
+
+TEST(SDMTrellisBlock_V2_Test, V12_8LaneSortNetwork32)
+{
+	SKIP_WITHOUT_8_LANES();
+
+	std::mt19937 rng(12345u);
+	uint32_t keys[32];
+	uint32_t expect[32];
+	int noFailed = 0;
+
+	for(int trial = 0; trial < 200000 && noFailed == 0; trial++)
+	{
+		const int mode = trial & 3;
+		if(mode == 0)
+		{
+			const int written = static_cast<int>(rng() % 33u);
+			for(int s = 0; s < 32; s++)
+			{
+				const uint32_t cost = (s < written) ? (rng() & 0x7f7fffffu) : 0x7f800000u;
+				keys[s] = (cost & 0xFFFFFFC0u) | static_cast<uint32_t>(s);
+			}
+		}
+		else if(mode == 1)
+		{
+			for(int s = 0; s < 32; s++)
+			{
+				// The 8 lane network compares through unsigned Min/Max, so it sorts the
+				// full uint32 range, packed keys or not.
+				keys[s] = rng();
+			}
+		}
+		else if(mode == 2)
+		{
+			for(int s = 0; s < 32; s++)
+			{
+				keys[s] = rng() & 3u;
+			}
+		}
+		else
+		{
+			for(int s = 0; s < 32; s++)
+			{
+				keys[s] = static_cast<uint32_t>((trial & 4) ? s : 31 - s) * 0x01000193u;
+			}
+		}
+		std::copy(keys, keys + 32, expect);
+		std::sort(expect, expect + 32);
+
+		ASSERT_TRUE(sdmTrellisSortKeys32_8Lanes(keys));
+		if(!std::equal(keys, keys + 32, expect))
+		{
+			noFailed++;
+			ADD_FAILURE() << "sort network mismatch at trial " << trial << " mode " << mode;
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------
 // Correctness gate (the filter SDMTrellisBlock_V2_Test.*Match* selects these). Same signal,
 // order 8 and latency 31 as SDMTrellisBlockTest.cxx; the same audio length at every rate.
 

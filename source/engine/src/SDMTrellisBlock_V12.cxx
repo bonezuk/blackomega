@@ -28,9 +28,8 @@ namespace engine
 // lanes selects the 4 lane kernel (sdmTrellisVibertiStep_V12) or the 8 lane kernel
 // (sdmTrellisVibertiStep_V12_8Lanes). init() picks the width once per block object.
 // paths selects the number of paths kept: 32 (High) runs the kernels above, 16 (Low)
-// runs the 16 path kernels: sdmTrellisVibertiStep_V12_Paths16 for 4 lanes, and the base
-// scalar step for 8 lanes until step 3 of SDMTrellisBlock_SIMD_Paths.md adds
-// sdmTrellisVibertiStep_V12_8Lanes_Paths16.
+// runs the 16 path kernels: sdmTrellisVibertiStep_V12_Paths16 for 4 lanes and
+// sdmTrellisVibertiStep_V12_8Lanes_Paths16 for 8 lanes.
 //
 // Returns the output bit, or -1 when the Highway target in use cannot run the selected
 // kernel (the kernel did not run). The caller then runs SDMTrellis::calc and
@@ -67,14 +66,14 @@ int sdmTrellisBlockV12Step(SDMTrellisStates<float> *src, SDMTrellisStates<float>
 	{
 		if(lanes == 8)
 		{
-			// The 8 lane Low kernel (sdmTrellisVibertiStep_V12_8Lanes_Paths16) arrives
-			// with step 3 of SDMTrellisBlock_SIMD_Paths.md. Until then report that the
-			// kernel did not run: the caller then runs the base scalar step with the 16
-			// paths init() set. That is correct output, only slow.
-			return -1;
+			ran = sdmTrellisVibertiStep_V12_8Lanes_Paths16(src, dest, filter, sample, noCandidates, maxNoPaths,
+				pathMask, trellisMask, latencyMask, stateHashTable, gen, &oBit, &minCost, &noCandidatesOut);
 		}
-		ran = sdmTrellisVibertiStep_V12_Paths16(src, dest, filter, sample, noCandidates, maxNoPaths, pathMask,
-			trellisMask, latencyMask, stateHashTable, gen, &oBit, &minCost, &noCandidatesOut);
+		else
+		{
+			ran = sdmTrellisVibertiStep_V12_Paths16(src, dest, filter, sample, noCandidates, maxNoPaths, pathMask,
+				trellisMask, latencyMask, stateHashTable, gen, &oBit, &minCost, &noCandidatesOut);
+		}
 	}
 	else if(lanes == 8)
 	{
