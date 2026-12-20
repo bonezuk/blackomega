@@ -15,8 +15,11 @@
 #include "track/model/test/TrackDBTestEnviroment.h"
 
 #include <QtConcurrent/QtConcurrentMap>
+#include <QThreadPool>
 
+#include <chrono>
 #include <cstring>
+#include <functional>
 #include <random>
 #include <vector>
 
@@ -1162,6 +1165,375 @@ TEST(FIRConvolutionAddOverlapSIMD, nonPowerOfTwo)
 			}
 		}
 		EXPECT_NEAR(out[i], expect, c_TOLERANCE) << "sample " << i;
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------
+// Step 5 - the benchmarks. Octave upscale classes only (that is what the PCMToDSD filter
+// bank uses): FIRConvolutionAddOverlapOctaveUpscale (radix-2), ...FFTWOctaveUpscale and
+// ...SIMDOctaveUpscale. Timing: std::chrono::steady_clock, one warm-up batch, two timed
+// runs, the better figure kept; the suite is run twice and the better figure of each line
+// is used (see the campaign log).
+
+namespace
+{
+
+// The global QThreadPool, used unchanged, as the codec does (PCMToDSDTrellis reads
+// maxThreadCount() the same way; Qt defaults the global pool to idealThreadCount()).
+int speedPoolThreads()
+{
+	int noThreads = QThreadPool::globalInstance()->maxThreadCount();
+	if(noThreads < 1)
+	{
+		noThreads = 1;
+	}
+	return noThreads;
+}
+
+// Warm-up, then two timed runs of run(); the better blocks_per_sec of the two is kept.
+double speedBlocksPerSec(const std::function<void()> &run, int noBlocks)
+{
+	run();	// warm up: pool threads up, caches and FFTW plans hot
+
+	double best = 0.0;
+	for(int k = 0; k < 2; k++)
+	{
+		std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+		run();
+		std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+		double seconds = std::chrono::duration<double>(t1 - t0).count();
+		double blocksPerSec = noBlocks / seconds;
+		if(blocksPerSec > best)
+		{
+			best = blocksPerSec;
+		}
+	}
+	return best;
+}
+
+// One two phase batch of the filterBankQtConcurrent pattern: transformBlock for the
+// batch's block indices in parallel on the global QThreadPool, overlapAdd in the calling
+// thread. in holds noBlocks * inputBlockSize() samples at inBase; out gets noBlocks * m_L.
+void speedRunBatch(engine::FIRConvolutionAddOverlapFFTW *filter, const tfloat64 *inBase,
+	tfloat64 *outBase, std::vector<int> &indices)
+{
+	const int inBlock = filter->inputBlockSize();
+	QtConcurrent::blockingMap(indices, [filter, inBase, inBlock](int &b) {
+		filter->transformBlock(b, inBase + b * inBlock);
+	});
+	filter->overlapAdd(outBase, static_cast<int>(indices.size()));
+}
+
+} // namespace
+
+//-------------------------------------------------------------------------------------------
+// speed_filterBankStages: the (firSize, outputSize) pairs of the DSD64 from 44.1 kHz
+// chain - PCMToDSD.cxx's c_filterDescriptions stages 2..7, the chain filterForFrequency(
+// 44100) = e_lpHalf_DSD2 builds for dsdTimes = 64. Stage s sees 44100 * 2^s input samples
+// per second and an L / 2 = 2048 * 2^s sample input block, so every stage processes
+// 44100 / 2048 = 21.5 blocks per second: one batch of maxBlocks = 64 is ~3 s of audio,
+// more than the 2 s asked for. The one thread figures use process(); the threaded figures
+// the two phase API in batches of maxBlocks = 64 (4 batches, 256 blocks, for a stable
+// window).
+
+TEST(FIRConvolutionAddOverlapSIMD, speed_filterBankStages)
+{
+	const int c_noStages = 6;
+	const engine::FIRFilterType c_filterType[c_noStages] = {
+		engine::e_lpHalf_DSD2, engine::e_lpQuarter_DSD4, engine::e_lpQuarter_DSD8,
+		engine::e_lpQuarter_DSD16, engine::e_lpQuarter_DSD32, engine::e_lpQuarter_DSD64 };
+	const int c_firSize[c_noStages] = {4097, 8193, 16385, 32769, 65537, 131073};
+	const int c_blockSize[c_noStages] = {4096, 8192, 16384, 32768, 65536, 131072};	// L
+
+	const int c_noBlocks = 64;			// one batch of maxBlocks = 64
+	const int c_threadedBlocks = 256;	// 4 batches, for the threaded figures
+
+	const int noThreads = speedPoolThreads();
+	fprintf(stdout, "TARGET %s lanes=%d QThreadPool=%d\n",
+		engine::FIRConvolutionAddOverlapSIMDOctaveUpscale::simdTargetName(),
+		engine::FIRConvolutionAddOverlapSIMDOctaveUpscale::simdLanes(), noThreads);
+
+	std::mt19937 rng(24680);
+	std::uniform_real_distribution<tfloat64> dist(-1.0, 1.0);
+
+	for(int s = 0; s < c_noStages; s++)
+	{
+		const int c_M = c_firSize[s];
+		const int c_L = c_blockSize[s];
+		const int c_inBlock = c_L / 2;	// the octave input block
+
+		int lpCoeffSize;
+		tfloat64 *lpCoeff = engine::getFIRFilterFromDB(c_filterType[s], lpCoeffSize);
+		ASSERT_TRUE(lpCoeff != NULL);
+		ASSERT_EQ(lpCoeffSize, c_M);
+
+		std::vector<tfloat64> in(c_threadedBlocks * c_inBlock);
+		for(size_t i = 0; i < in.size(); i++)
+		{
+			in[i] = dist(rng);
+		}
+		std::vector<tfloat64> out(c_threadedBlocks * c_L);
+
+		// radix-2, one thread: process() block by block.
+		{
+			engine::FIRConvolutionAddOverlapOctaveUpscale radix2;
+			ASSERT_TRUE(radix2.init(lpCoeff, c_M, c_L));
+			double bps = speedBlocksPerSec([&]() {
+				for(int b = 0; b < c_noBlocks; b++)
+				{
+					radix2.process(&in[b * c_inBlock], &out[b * c_L]);
+				}
+			}, c_noBlocks);
+			fprintf(stdout, "BENCH class=radix2 M=%d L=%d threads=1 blocks_per_sec=%.0f\n", c_M, c_L, bps);
+		}
+
+		// FFTW, one thread: process().
+		{
+			engine::FIRConvolutionAddOverlapFFTWOctaveUpscale fftw;
+			ASSERT_TRUE(fftw.init(lpCoeff, c_M, c_L));
+			double bps = speedBlocksPerSec([&]() {
+				for(int b = 0; b < c_noBlocks; b++)
+				{
+					fftw.process(&in[b * c_inBlock], &out[b * c_L]);
+				}
+			}, c_noBlocks);
+			fprintf(stdout, "BENCH class=fftw M=%d L=%d threads=1 blocks_per_sec=%.0f\n", c_M, c_L, bps);
+		}
+
+		// SIMD, one thread: process().
+		{
+			engine::FIRConvolutionAddOverlapSIMDOctaveUpscale simd;
+			ASSERT_TRUE(simd.init(lpCoeff, c_M, c_L));
+			double bps = speedBlocksPerSec([&]() {
+				for(int b = 0; b < c_noBlocks; b++)
+				{
+					simd.process(&in[b * c_inBlock], &out[b * c_L]);
+				}
+			}, c_noBlocks);
+			fprintf(stdout, "BENCH class=simd M=%d L=%d threads=1 blocks_per_sec=%.0f\n", c_M, c_L, bps);
+		}
+
+		// FFTW and SIMD, two phase API on the global QThreadPool.
+		std::vector<int> batch(c_noBlocks);
+		for(int b = 0; b < c_noBlocks; b++)
+		{
+			batch[b] = b;
+		}
+
+		{
+			engine::FIRConvolutionAddOverlapFFTWOctaveUpscale *fftw =
+				new engine::FIRConvolutionAddOverlapFFTWOctaveUpscale();
+			ASSERT_TRUE(fftw->init(lpCoeff, c_M, c_L, c_noBlocks));
+			double bps = speedBlocksPerSec([&]() {
+				for(int k = 0; k < c_threadedBlocks / c_noBlocks; k++)
+				{
+					speedRunBatch(fftw, &in[k * c_noBlocks * c_inBlock],
+						&out[k * c_noBlocks * c_L], batch);
+				}
+			}, c_threadedBlocks);
+			fprintf(stdout, "BENCH class=fftw M=%d L=%d threads=%d blocks_per_sec=%.0f\n",
+				c_M, c_L, noThreads, bps);
+			delete fftw;
+		}
+
+		{
+			engine::FIRConvolutionAddOverlapSIMDOctaveUpscale *simd =
+				new engine::FIRConvolutionAddOverlapSIMDOctaveUpscale();
+			ASSERT_TRUE(simd->init(lpCoeff, c_M, c_L, c_noBlocks));
+			double bps = speedBlocksPerSec([&]() {
+				for(int k = 0; k < c_threadedBlocks / c_noBlocks; k++)
+				{
+					speedRunBatch(simd, &in[k * c_noBlocks * c_inBlock],
+						&out[k * c_noBlocks * c_L], batch);
+				}
+			}, c_threadedBlocks);
+			fprintf(stdout, "BENCH class=simd M=%d L=%d threads=%d blocks_per_sec=%.0f\n",
+				c_M, c_L, noThreads, bps);
+			delete simd;
+		}
+
+		delete [] lpCoeff;
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+// speed_filterBankQtConcurrent: the three stage chain of the filterBankQtConcurrent test
+// - (2049, 2048), (4097, 4096), (8193, 8192) - timed the same way. One chain block is one
+// pass through the three stages, consuming the 1024 sample stage 0 input block. The
+// radix-2 chain runs with process() (the radix-2 classes have no batch API, so threads=1
+// is the only figure); the FFTW and SIMD chains also run with the two phase API on the
+// global QThreadPool.
+
+TEST(FIRConvolutionAddOverlapSIMD, speed_filterBankQtConcurrent)
+{
+	const int c_noStages = 3;
+	const engine::FIRFilterType c_filterType[c_noStages] = {engine::e_lpHalf_DSD1, engine::e_lpQuarter_DSD2, engine::e_lpQuarter_DSD4};
+	const int c_firSize[c_noStages] = {2049, 4097, 8193};
+	const int c_blockSize[c_noStages] = {2048, 4096, 8192};	// L of each stage
+
+	const int c_noBlocks = 64;			// one batch of maxBlocks = 64
+	const int c_singleBlocks = 128;		// one thread figures: ~3 s of audio at 44.1 kHz
+	const int c_threadedBlocks = 256;	// 4 batches, for the threaded figures
+
+	const int c_inputBlockSize = c_blockSize[0] / 2;	// stage 0 is an octave upscale: 1024
+
+	const int noThreads = speedPoolThreads();
+	fprintf(stdout, "TARGET %s lanes=%d QThreadPool=%d\n",
+		engine::FIRConvolutionAddOverlapSIMDOctaveUpscale::simdTargetName(),
+		engine::FIRConvolutionAddOverlapSIMDOctaveUpscale::simdLanes(), noThreads);
+
+	int lpCoeffSize;
+	tfloat64 *lpCoeff[c_noStages];
+	for(int s = 0; s < c_noStages; s++)
+	{
+		lpCoeff[s] = engine::getFIRFilterFromDB(c_filterType[s], lpCoeffSize);
+		ASSERT_TRUE(lpCoeff[s] != NULL);
+		ASSERT_EQ(lpCoeffSize, c_firSize[s]);
+	}
+
+	std::mt19937 rng(13579);
+	std::uniform_real_distribution<tfloat64> dist(-1.0, 1.0);
+
+	std::vector<tfloat64> input(c_threadedBlocks * c_inputBlockSize);
+	for(size_t i = 0; i < input.size(); i++)
+	{
+		input[i] = dist(rng);
+	}
+
+	// The one thread figures: the three stages with process(), block by block.
+	{
+		std::vector<tfloat64> s0(c_blockSize[0]), s1(c_blockSize[1]), s2(c_blockSize[2]);
+
+		// radix-2.
+		{
+			engine::FIRConvolutionAddOverlapOctaveUpscale *radix2[c_noStages];
+			for(int s = 0; s < c_noStages; s++)
+			{
+				radix2[s] = new engine::FIRConvolutionAddOverlapOctaveUpscale();
+				ASSERT_TRUE(radix2[s]->init(lpCoeff[s], c_firSize[s], c_blockSize[s]));
+			}
+			double bps = speedBlocksPerSec([&]() {
+				for(int b = 0; b < c_singleBlocks; b++)
+				{
+					radix2[0]->process(&input[b * c_inputBlockSize], &s0[0]);
+					radix2[1]->process(&s0[0], &s1[0]);
+					radix2[2]->process(&s1[0], &s2[0]);
+				}
+			}, c_singleBlocks);
+			fprintf(stdout, "BENCH class=radix2 chain=3 threads=1 blocks_per_sec=%.0f\n", bps);
+			for(int s = 0; s < c_noStages; s++)
+			{
+				delete radix2[s];
+			}
+		}
+
+		// FFTW.
+		{
+			engine::FIRConvolutionAddOverlapFFTWOctaveUpscale *fftw[c_noStages];
+			for(int s = 0; s < c_noStages; s++)
+			{
+				fftw[s] = new engine::FIRConvolutionAddOverlapFFTWOctaveUpscale();
+				ASSERT_TRUE(fftw[s]->init(lpCoeff[s], c_firSize[s], c_blockSize[s]));
+			}
+			double bps = speedBlocksPerSec([&]() {
+				for(int b = 0; b < c_singleBlocks; b++)
+				{
+					fftw[0]->process(&input[b * c_inputBlockSize], &s0[0]);
+					fftw[1]->process(&s0[0], &s1[0]);
+					fftw[2]->process(&s1[0], &s2[0]);
+				}
+			}, c_singleBlocks);
+			fprintf(stdout, "BENCH class=fftw chain=3 threads=1 blocks_per_sec=%.0f\n", bps);
+			for(int s = 0; s < c_noStages; s++)
+			{
+				delete fftw[s];
+			}
+		}
+
+		// SIMD.
+		{
+			engine::FIRConvolutionAddOverlapSIMDOctaveUpscale *simd[c_noStages];
+			for(int s = 0; s < c_noStages; s++)
+			{
+				simd[s] = new engine::FIRConvolutionAddOverlapSIMDOctaveUpscale();
+				ASSERT_TRUE(simd[s]->init(lpCoeff[s], c_firSize[s], c_blockSize[s]));
+			}
+			double bps = speedBlocksPerSec([&]() {
+				for(int b = 0; b < c_singleBlocks; b++)
+				{
+					simd[0]->process(&input[b * c_inputBlockSize], &s0[0]);
+					simd[1]->process(&s0[0], &s1[0]);
+					simd[2]->process(&s1[0], &s2[0]);
+				}
+			}, c_singleBlocks);
+			fprintf(stdout, "BENCH class=simd chain=3 threads=1 blocks_per_sec=%.0f\n", bps);
+			for(int s = 0; s < c_noStages; s++)
+			{
+				delete simd[s];
+			}
+		}
+	}
+
+	// The threaded figures: the two phase API, batches of maxBlocks = 64. stageOut[s] is
+	// stage s+1's input, aliased as in the filterBankQtConcurrent test.
+	{
+		std::vector<tfloat64> stageOut[c_noStages];
+		for(int s = 0; s < c_noStages; s++)
+		{
+			stageOut[s].resize(c_noBlocks * c_blockSize[s]);
+		}
+
+		std::vector<int> batch(c_noBlocks);
+		for(int b = 0; b < c_noBlocks; b++)
+		{
+			batch[b] = b;
+		}
+
+		engine::FIRConvolutionAddOverlapFFTWOctaveUpscale *fftw[c_noStages];
+		engine::FIRConvolutionAddOverlapSIMDOctaveUpscale *simd[c_noStages];
+		for(int s = 0; s < c_noStages; s++)
+		{
+			fftw[s] = new engine::FIRConvolutionAddOverlapFFTWOctaveUpscale();
+			ASSERT_TRUE(fftw[s]->init(lpCoeff[s], c_firSize[s], c_blockSize[s], c_noBlocks));
+			simd[s] = new engine::FIRConvolutionAddOverlapSIMDOctaveUpscale();
+			ASSERT_TRUE(simd[s]->init(lpCoeff[s], c_firSize[s], c_blockSize[s], c_noBlocks));
+		}
+
+		double bpsF = speedBlocksPerSec([&]() {
+			for(int k = 0; k < c_threadedBlocks / c_noBlocks; k++)
+			{
+				for(int s = 0; s < c_noStages; s++)
+				{
+					const tfloat64 *in = (s == 0) ? &input[k * c_noBlocks * c_inputBlockSize] : &stageOut[s - 1][0];
+					speedRunBatch(fftw[s], in, &stageOut[s][0], batch);
+				}
+			}
+		}, c_threadedBlocks);
+		fprintf(stdout, "BENCH class=fftw chain=3 threads=%d blocks_per_sec=%.0f\n", noThreads, bpsF);
+
+		double bpsS = speedBlocksPerSec([&]() {
+			for(int k = 0; k < c_threadedBlocks / c_noBlocks; k++)
+			{
+				for(int s = 0; s < c_noStages; s++)
+				{
+					const tfloat64 *in = (s == 0) ? &input[k * c_noBlocks * c_inputBlockSize] : &stageOut[s - 1][0];
+					speedRunBatch(simd[s], in, &stageOut[s][0], batch);
+				}
+			}
+		}, c_threadedBlocks);
+		fprintf(stdout, "BENCH class=simd chain=3 threads=%d blocks_per_sec=%.0f\n", noThreads, bpsS);
+
+		for(int s = 0; s < c_noStages; s++)
+		{
+			delete fftw[s];
+			delete simd[s];
+		}
+	}
+
+	for(int s = 0; s < c_noStages; s++)
+	{
+		delete [] lpCoeff[s];
 	}
 }
 

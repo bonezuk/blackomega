@@ -1,16 +1,16 @@
 # FFTWConvPlusSIMD_LOG - campaign log (spec: source/engine/FFTWConvPlusSIMD.md)
 
 ## STATE
-- linux-i7-2600K; Highway target SSE4 (128-bit vectors, 2 double lanes)
-- Steps done: 4; next: step 5 (benchmark radix-2, FFTW and SIMD)
+- DONE - all 5 steps committed on fftw_conv_work; campaign complete, no next step
+- linux-i7-2600K; Highway target SSE4 (128-bit vectors, 2 double lanes); QThreadPool T=8
+- Steps done: 1, 2, 3, 4, 5; next: none
 - fftw: 3.3.11 (fftw-3.3.11-sse2-avx-avx2-avx2_128), shared FetchContent build;
   ldd libfftw3.so.3 / libfftw3_threads.so.3 => Build/Omega/bin (both test programs)
 - Plan text SIMD: avx codelets seen (hc2cfdftv_16_avx, n2fv_64_avx)
 - AVX2/AVX3: compiled, not run. Verify on an AVX2 machine with
   --gtest_filter=FIRConvolutionAddOverlapSIMD.*
-- Step 4: FIRConvolutionAddOverlapSIMD + SIMDOctaveUpscale : the FFTW classes; shared
-  dispatched Highway kernels, octave expansion fused into the multiply, fallback bit
-  identical; targets ran: SSE4 (auto), SSE4, SSSE3, SSE2, all 2 lanes; tests 30/30 pass
+- Step 5: speed_* benchmarks - FFTW 8-9x radix-2 per block at t1, SIMD adds 3-8% over
+  FFTW; threads=8 gives 1.4-1.7x up to N=65536 but not at N=262144 (memory bound)
 
 ## Step 1 - FFTW 3.3.11 from source (FetchContent tarball); old fftw.cmake deleted
 - Removed source/build/cmake/fftw.cmake + include(fftw); integration test links FFTW::fftw3/_threads.
@@ -68,3 +68,22 @@
   LoadU/StoreU.
 - Filter FIRConvolutionAddOverlapSIMD.*:FIRConvolutionAddOverlapFFTW.*:FIRConvolutionAddOverlap.*:
   30 passed / 0 failed. perTarget ran SSE4 (auto), SSE4, SSSE3, SSE2 - all 2 lanes.
+
+## Step 5 - Benchmark: radix-2 vs FFTW vs SIMD (speed_* tests)
+- Added speed_filterBankStages (the 6 DSD64-from-44.1k stages) + speed_filterBankQtConcurrent
+  (chain=3) to FIRConvolutionAddOverlapSIMDTest.cxx; filter FIRConvolutionAddOverlapSIMD.speed_*
+  run twice as separate programs: 2 passed / 0 failed / 0 skipped each time; no fix attempts.
+- Best of the two runs per line below. Highway SSE4 (2 lanes), QThreadPool T=8; blocks_per_sec
+  t1 / T; f/r = fftw/radix2, s/f = simd/fftw, T/1 = threads=8 / threads=1 speed-up.
+- size,chain     radix2t1 fftw t1/T   simd t1/T   f/r  s/f  T/1f T/1s
+- 4097,4096      2454     20042/28891 21501/31125 8.2  1.07 1.44 1.45
+- 8193,8192      1097     9070/13992  9730/14728  8.3  1.07 1.54 1.51
+- 16385,16384    451      4056/6778   4364/7025   9.0  1.08 1.67 1.61
+- 32769,32768    204      1873/2995   1967/2994   9.2  1.05 1.60 1.52
+- 65537,65536    95       864/983     894/1058    9.1  1.03 1.14 1.18
+- 131073,131072  43       352/338     362/349     8.2  1.03 0.96 0.96
+- chain=3        620      5476/8024   5836/8381   8.8  1.07 1.47 1.44
+- Learned: FFTW beats radix-2 8-9x per block at one thread at every size; the Highway kernels
+  add 3-8% over FFTW's own arithmetic (the FFTs dominate).
+- Learned: threads=8 gives 1.4-1.7x up to N=65536 but 0.96x at N=262144 (memory bound): the
+  last DSD64 stage should stay single threaded in the codec.
