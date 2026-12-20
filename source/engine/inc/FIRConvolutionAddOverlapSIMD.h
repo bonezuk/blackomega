@@ -1,0 +1,110 @@
+//-------------------------------------------------------------------------------------------
+#ifndef __OMEGA_ENGINE_FIRCONVOLUTIONADDOVERLAPSIMD_H
+#define __OMEGA_ENGINE_FIRCONVOLUTIONADDOVERLAPSIMD_H
+//-------------------------------------------------------------------------------------------
+
+#include "engine/inc/FIRConvolutionAddOverlapFFTW.h"
+
+#include <cstdint>
+#include <vector>
+
+//-------------------------------------------------------------------------------------------
+namespace omega
+{
+namespace engine
+{
+//-------------------------------------------------------------------------------------------
+
+//---------------------------------------------------------------------------
+// FIRConvolutionAddOverlapSIMD: the FFTW class with the arithmetic done BETWEEN and
+// AROUND the FFTW calls replaced by Highway SIMD (dynamic dispatch, width agnostic,
+// ScalableTag<double>, following SDMTrellisSIMD.cxx).
+//
+// The FFTs stay with FFTW: no transform is implemented, overridden or wrapped here.
+// The forward and inverse FFTs, the plans, the buffers, init and the transformBlock /
+// overlapAdd / processBatch / process sequence are all inherited from the FFTW classes
+// and call FFTW exactly as in step 3. Only the protected virtual kernels are replaced:
+// the input copy with zero padding, the complex multiply over the interleaved bins,
+// the overlap stage, and (octave class) the spectrum expansion fused with the multiply.
+//
+// Fallback: if the dispatched Highway target is HWY_SCALAR or HWY_EMU128 (no SIMD), or
+// setSIMDEnabled(false) was called, the kernels call the FFTW base class kernels.
+//
+// Thread safety: same contract as the FFTW class - the kernels touch only their
+// arguments, so transformBlock stays thread safe for distinct blockIdx.
+//---------------------------------------------------------------------------
+
+class ENGINE_EXPORT FIRConvolutionAddOverlapSIMD : public FIRConvolutionAddOverlapFFTW
+{
+	public:
+		FIRConvolutionAddOverlapSIMD();
+		virtual ~FIRConvolutionAddOverlapSIMD();
+
+		// Force the base (FFTW class) kernels; tests use this to check the fallback
+		// path. Default true.
+		void setSIMDEnabled(bool enabled);
+		bool isSIMDEnabled() const;
+
+		// The Highway target the kernels dispatch to, and its lanes of double.
+		static const char *simdTargetName();
+		static int simdLanes();
+
+		// Target test helpers: Highway is linked statically, so the mock of the supported
+		// targets (hwy::SetSupportedTargetsForTest) is per-DSO state and the dispatch
+		// tables live in the engine DSO. Tests must force a target through engine code:
+		// calling hwy:: directly from the test binary would mock a copy of the state the
+		// engine never reads. Same pattern as sdmTrellisSetTarget in SDMTrellis.h.
+		static std::vector<int64_t> simdSupportedTargets();
+		static void simdSetTarget(int64_t target);
+
+	protected:
+		virtual void copyInputKernel(const tfloat64 *in, tfloat64 *dst);
+		virtual void multiplyKernel(tfloat64 *X, const tfloat64 *H);
+		virtual void overlapStageKernel(tfloat64 *y, tfloat64 *tail, tfloat64 *out);
+
+	private:
+		bool m_simdEnabled;
+};
+
+//---------------------------------------------------------------------------
+// The octave upscale class: the same kernels, with the spectrum expansion fused with
+// the multiply (one dispatched kernel expands the upper half and multiplies by H). The
+// inherited transformBlock sequence is unchanged: copyInputKernel, forwardTransform,
+// expandSpectrumKernel (a no-op here, the expansion happens in the fused multiply),
+// multiplyKernel (fused), inverseTransform.
+//---------------------------------------------------------------------------
+
+class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDOctaveUpscale : public FIRConvolutionAddOverlapFFTWOctaveUpscale
+{
+	public:
+		FIRConvolutionAddOverlapSIMDOctaveUpscale();
+		virtual ~FIRConvolutionAddOverlapSIMDOctaveUpscale();
+
+		void setSIMDEnabled(bool enabled);
+		bool isSIMDEnabled() const;
+
+		static const char *simdTargetName();
+		static int simdLanes();
+
+		// See FIRConvolutionAddOverlapSIMD::simdSupportedTargets / simdSetTarget.
+		static std::vector<int64_t> simdSupportedTargets();
+		static void simdSetTarget(int64_t target);
+
+	protected:
+		virtual void copyInputKernel(const tfloat64 *in, tfloat64 *dst);
+		// Fused octave upscale spectrum expansion and multiply: X[k] = conj(X[m_N / 2 - k]) * H[k]
+		// for the upper half, X[k] *= H[k] for the lower half.
+		virtual void multiplyKernel(tfloat64 *X, const tfloat64 *H);
+		// No-op when the fused multiply runs: the expansion happens there instead.
+		virtual void expandSpectrumKernel(tfloat64 *X);
+		virtual void overlapStageKernel(tfloat64 *y, tfloat64 *tail, tfloat64 *out);
+
+	private:
+		bool m_simdEnabled;
+};
+
+//-------------------------------------------------------------------------------------------
+}
+}
+//-------------------------------------------------------------------------------------------
+#endif

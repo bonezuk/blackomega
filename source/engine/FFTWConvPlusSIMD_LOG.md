@@ -1,15 +1,16 @@
 # FFTWConvPlusSIMD_LOG - campaign log (spec: source/engine/FFTWConvPlusSIMD.md)
 
 ## STATE
-- linux-i7-2600K; Highway target SSE4 (128-bit vectors)
-- Steps done: 3; next: step 4 (FIRConvolutionAddOverlapSIMD with Highway)
+- linux-i7-2600K; Highway target SSE4 (128-bit vectors, 2 double lanes)
+- Steps done: 4; next: step 5 (benchmark radix-2, FFTW and SIMD)
 - fftw: 3.3.11 (fftw-3.3.11-sse2-avx-avx2-avx2_128), shared FetchContent build;
   ldd libfftw3.so.3 / libfftw3_threads.so.3 => Build/Omega/bin (both test programs)
 - Plan text SIMD: avx codelets seen (hc2cfdftv_16_avx, n2fv_64_avx)
-- AVX2/AVX3: compiled, not run (this CPU has AVX but no AVX2)
-- Step 3: FIRConvolutionAddOverlapFFTW + OctaveUpscale on the base; batch/two phase API;
-  FFTW only in final transform overrides + init; planner mutex; 1/N (2/N octave) folded
-  into H at init (c2r unscaled); tests 15/15 pass
+- AVX2/AVX3: compiled, not run. Verify on an AVX2 machine with
+  --gtest_filter=FIRConvolutionAddOverlapSIMD.*
+- Step 4: FIRConvolutionAddOverlapSIMD + SIMDOctaveUpscale : the FFTW classes; shared
+  dispatched Highway kernels, octave expansion fused into the multiply, fallback bit
+  identical; targets ran: SSE4 (auto), SSE4, SSSE3, SSE2, all 2 lanes; tests 30/30 pass
 
 ## Step 1 - FFTW 3.3.11 from source (FetchContent tarball); old fftw.cmake deleted
 - Removed source/build/cmake/fftw.cmake + include(fftw); integration test links FFTW::fftw3/_threads.
@@ -49,3 +50,21 @@
   concurrentInit 8 instances; filterBankQtConcurrent 3 stage DSD bank 16 blocks (3 rules commented
   for Stuart); nonPowerOfTwo N=1536 vs direct convolution.
 - Filter FIRConvolutionAddOverlapFFTW.*:FIRConvolutionAddOverlap.*: 15 passed / 0 failed.
+
+## Step 4 - FIRConvolutionAddOverlapSIMD (Highway, width agnostic)
+- New inc/src FIRConvolutionAddOverlapSIMD.{h,cxx} + test FIRConvolutionAddOverlapSIMDTest.cxx
+  (TEST_SOURCE). Both classes inherit everything but the protected virtual kernels from the
+  FFTW classes; no transform overrides; the FFT work stays with FFTW.
+- Shared dispatched _Impl kernels (copyInput / multiply / overlapStage; octave = fused
+  expand+multiply, scalar mirror upper half first, shared vector multiply lower half);
+  foreach_target + HWY_EXPORT/HWY_DYNAMIC_DISPATCH, ScalableTag<double>; LoadU/StoreU
+  (caller buffers carry no alignment guarantee); fallback = FFTW base kernels (HWY_SCALAR/
+  EMU128 dispatched target, or setSIMDEnabled(false) - bit identical, EXPECT_EQ verified).
+- Highway is linked static => the SetSupportedTargetsForTest mock is per-DSO state: the
+  perTarget test forces targets through engine exports (simdSupportedTargets/simdSetTarget,
+  same pattern as sdmTrellisSetTarget).
+- Bring-up bugs fixed: overlap tail source off-by-one (fftLen + 1 - tailLen -> fftLen -
+  tailLen; read y[m_N] one past the buffer, misaligned movapd #GP); aligned Load/Store ->
+  LoadU/StoreU.
+- Filter FIRConvolutionAddOverlapSIMD.*:FIRConvolutionAddOverlapFFTW.*:FIRConvolutionAddOverlap.*:
+  30 passed / 0 failed. perTarget ran SSE4 (auto), SSE4, SSSE3, SSE2 - all 2 lanes.
