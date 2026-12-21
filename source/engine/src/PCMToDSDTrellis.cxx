@@ -8,7 +8,6 @@ namespace engine
 //-------------------------------------------------------------------------------------------
 
 PCMToDSDTrellis::PCMToDSDTrellis() : PCMToDSD(),
-    m_noBlocks(4),
     m_outSamplesPerBlock(c_defaultOutSamplesPerBlock),
     m_mutex(),
     m_isFinalise(false),
@@ -29,7 +28,6 @@ PCMToDSDTrellis::PCMToDSDTrellis() : PCMToDSD(),
 //-------------------------------------------------------------------------------------------
 
 PCMToDSDTrellis::PCMToDSDTrellis(PCMToDSD::ComputeMethod computeMethod) : PCMToDSD(computeMethod),
-    m_noBlocks(4),
     m_outSamplesPerBlock(c_defaultOutSamplesPerBlock),
     m_mutex(),
     m_isFinalise(false),
@@ -244,9 +242,8 @@ bool PCMToDSDTrellis::initSDMCPU()
     if(m_sdmTrellisBlock.init(m_dsdTimes, m_order, 31, m_noBlocks))
     {
         const int noOutSamples = m_noBlocks * m_outSamplesPerBlock;
-        m_sSArrayHost = new double [noOutSamples];
         m_outputCPU = new uint8_t [noOutSamples >> 3];
-        if(m_sSArrayHost != nullptr)
+        if(m_outputCPU != nullptr)
         {
             res = true;
         }
@@ -258,10 +255,10 @@ bool PCMToDSDTrellis::initSDMCPU()
 
 void PCMToDSDTrellis::freeSDMCPU()
 {
-    if(m_sSArrayHost != nullptr)
+    if(m_outputCPU != nullptr)
     {
-        delete [] m_sSArrayHost;
-        m_sSArrayHost = nullptr;
+        delete [] m_outputCPU;
+        m_outputCPU = nullptr;
     }
 }
 
@@ -269,6 +266,10 @@ void PCMToDSDTrellis::freeSDMCPU()
 
 bool PCMToDSDTrellis::processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector)
 {
+    std::vector<int> indices;
+    std::vector<double *> inputs;
+    std::vector<double *> inputsToFree;
+
     int req = inputRequired();
     int outCount = 0;
     int pos = 0;
@@ -276,18 +277,60 @@ bool PCMToDSDTrellis::processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector)
     while(m_inputQueue->lengthOfQueue() > 0 && pos < req && nBlocks < m_noBlocks)
     {
         double *in = m_inputQueue->pull();
-        const double *X = in;
-        int noSamples = m_outSamplesPerBlock * blocksPerInput();
-        double *oBlk = &m_sSArrayHost[m_outSamplesPerBlock * nBlocks];
-        processFilterBankCPU(in, oBlk);
-        m_inputQueue->free(in);
+        inputsToFree.push_back(in);
+        int nIBlocks = blocksPerInput();
+        for(int idx = 0; idx < nIBlocks; idx++)
+        {
+            indices.push_back(nBlocks + idx);
+            double *inBlock = &in[idx * m_noInputSamples];
+            inputs.push_back(inBlock);
+        }
         pos += m_inputQueue->arraySize();
         nBlocks += blocksPerInput();
         outCount++;
     }
 
+    double *outFStage = nullptr;
+    for(int stage = 0; stage < m_filters.size(); stage++)
+    {
+        QSharedPointer<FIRConvolutionAddOverlapSIMDOctaveUpscale> pFilter = m_filters[stage].second;
+        std::vector<double *> fInputs;
+
+        for(int idx = 0; idx < nBlocks; idx++)
+        {
+            double *in;
+            if(stage == 0)
+            {
+                in = inputs[idx];
+            }
+            else
+            {
+                FIRFilterType type = m_filters.at(stage - 1).first;
+                int blockSize = filterBlockSize(type);
+                double *fBuffer = m_buffers.at(stage - 1).get();
+                in = &fBuffer[idx * blockSize];
+            }
+            fInputs.push_back(in);
+        }
+
+        QtConcurrent::blockingMap(indices, [&](int& blockIdx) {
+            pFilter->transformBlock(blockIdx, fInputs[blockIdx]);
+        });
+
+        outFStage = m_buffers.at(stage).get();
+        pFilter->overlapAdd(outFStage, nBlocks);
+    }
+
+    for(int idx = 0; idx < inputsToFree.size(); idx++)
+    {
+        m_inputQueue->free(inputsToFree[idx]);
+    }
+
+    if(outFStage == nullptr)
+        return false;
+
     int outNoSamples = nBlocks * m_outSamplesPerBlock;
-    int outDSDBytes = m_sdmTrellisBlock.process(m_sSArrayHost, outNoSamples, m_outputCPU, outNoSamples >> 3, isLSB());
+    int outDSDBytes = m_sdmTrellisBlock.process(outFStage, outNoSamples, m_outputCPU, outNoSamples >> 3, isLSB());
 
     for(int idx = 0; idx < outCount; idx++)
     {

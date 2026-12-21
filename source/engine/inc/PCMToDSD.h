@@ -13,7 +13,7 @@
 #include "engine/inc/FFTRadix2_R2C.h"
 #include "engine/inc/FFTRadix2_C2R.h"
 #include "engine/inc/FIRFilterDB.h"
-#include "engine/inc/FIRConvolutionAddOverlap.h"
+#include "engine/inc/FIRConvolutionAddOverlapSIMD.h"
 #include "engine/inc/DeltaSigmaModulator.h"
 #include "engine/inc/FixedDataQueue.h"
 
@@ -98,7 +98,7 @@ class ENGINE_EXPORT PCMToDSD
     protected:
         ComputeMethod m_computeMethod;
         CodecDataType m_dataType;
-        QVector<QPair<FIRFilterType, QSharedPointer<FIRConvolutionAddOverlapOctaveUpscale> > > m_filters;
+        QVector<QPair<FIRFilterType, QSharedPointer<FIRConvolutionAddOverlapSIMDOctaveUpscale> > > m_filters;
         QVector<QSharedPointer<double> > m_buffers;
         DeltaSigmaModulator m_modulator;
         int m_inputFrequency;
@@ -140,6 +140,9 @@ class ENGINE_EXPORT PCMToDSD
 #endif
         mutable QMutex m_mutex;
 
+        // The number of trellis blocks that are to be processed together
+        int m_noBlocks;
+
         virtual bool initInterleavedBase(int inputFrequency, int dsdTimes, CodecDataType dataType, int channelIndex, int noChannels);
         virtual void done();
 
@@ -179,6 +182,8 @@ class ENGINE_EXPORT PCMToDSD
 
         virtual void filterBankMain();
         virtual void deltaSigmaMain();
+
+        virtual int filterBlockSize(FIRFilterType type) const;
 };
 
 //-------------------------------------------------------------------------------------------

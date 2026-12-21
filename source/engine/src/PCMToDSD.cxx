@@ -1,6 +1,8 @@
 #include "engine/inc/PCMToDSD.h"
 #include "engine/inc/FormatType.h"
 
+#include <QThreadPool>
+
 #if defined(OMEGA_CUDA)
 #include <cuda_runtime.h>
 #endif
@@ -64,7 +66,8 @@ PCMToDSD::PCMToDSD(): m_computeMethod(e_computeMethodCPU),
     m_dsmQueue(),
     m_outputQueue(),
     m_isRunning(false),
-    m_markerInc(0)
+    m_markerInc(0),
+    m_noBlocks(4)
 {
     if(isComputeMethodAvailable(e_computeMethodCUDA))
     {
@@ -78,6 +81,7 @@ PCMToDSD::PCMToDSD(): m_computeMethod(e_computeMethodCPU),
         m_threadIDs[idx] = 0;
 #endif
     }
+    m_noBlocks = QThreadPool::globalInstance()->maxThreadCount();
 }
 
 //-------------------------------------------------------------------------------------------
@@ -106,7 +110,8 @@ PCMToDSD::PCMToDSD(ComputeMethod computeMethod) : m_computeMethod(computeMethod)
 	m_dsmQueue(),
 	m_outputQueue(),
 	m_isRunning(false),
-    m_markerInc(0)
+    m_markerInc(0),
+    m_noBlocks(4)
 {
     if(!isComputeMethodAvailable(computeMethod))
     {
@@ -120,6 +125,7 @@ PCMToDSD::PCMToDSD(ComputeMethod computeMethod) : m_computeMethod(computeMethod)
 		m_threadIDs[idx] = 0;
 #endif
 	}
+    m_noBlocks = QThreadPool::globalInstance()->maxThreadCount();
 }
 
 //-------------------------------------------------------------------------------------------
@@ -284,8 +290,8 @@ bool PCMToDSD::init(int inputFrequency, int dsdTimes, bool isLSB)
             {
                 if(m_computeMethod == e_computeMethodCPU)
                 {
-                    QSharedPointer<FIRConvolutionAddOverlapOctaveUpscale> pFilter(new FIRConvolutionAddOverlapOctaveUpscale());
-                    if(pFilter->init(coeff, coeffLen, c_filterDescriptions[idx].blockSize))
+                    QSharedPointer<FIRConvolutionAddOverlapSIMDOctaveUpscale> pFilter(new FIRConvolutionAddOverlapSIMDOctaveUpscale());
+                    if(pFilter->init(coeff, coeffLen, c_filterDescriptions[idx].blockSize, m_noBlocks))
                     {
                         m_filters.append(qMakePair(type, pFilter));
                         res = true;
@@ -318,7 +324,7 @@ bool PCMToDSD::init(int inputFrequency, int dsdTimes, bool isLSB)
             for(const auto& filter : m_filters)
             {
                 idx = filterIndexOfType(filter.first);
-                QSharedPointer<double> pBuffer(new double [c_filterDescriptions[idx].blockSize]);
+                QSharedPointer<double> pBuffer(new double [c_filterDescriptions[idx].blockSize * m_noBlocks]);
                 m_buffers.append(pBuffer);
             }
         }
@@ -992,6 +998,8 @@ bool PCMToDSD::initInterleavedBase(int inputFrequency, int dsdTimes, CodecDataTy
     if(dataType == e_SampleFloat || dataType == e_SampleInt16)
         return false;
     
+    m_noBlocks = QThreadPool::globalInstance()->maxThreadCount() / noChannels;
+
     bool isLSB = (dataType == e_SampleDSD8LSB) ? true : false;
     if(!init(inputFrequency, dsdTimes, isLSB))
         return false;
@@ -1098,6 +1106,13 @@ int PCMToDSD::pullInterleaved(sample_t *out, int noPCMSamples)
 
 void PCMToDSD::finalise()
 {}
+
+//-------------------------------------------------------------------------------------------
+
+int PCMToDSD::filterBlockSize(FIRFilterType type) const
+{
+    return c_filterDescriptions[filterIndexOfType(type)].blockSize;
+}
 
 //-------------------------------------------------------------------------------------------
 } // namespace engine
