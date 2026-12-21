@@ -14,6 +14,12 @@ qt_add_resources(ENGINE_UI_RESOURCES engine.qrc)
 # thread); fftw3_threads is only needed by the integration tests, which call
 # fftw_init_threads.
 #
+# Windows exception: the threads code is built INTO fftw3.dll (Win32 threads,
+# WITH_COMBINED_THREADS on), as in FFTW's official Windows DLLs. A separate
+# fftw3_threads.dll cannot link with MSVC: it calls FFTW internals (fftw_imax,
+# fftw_mksolver, ...) that fftw3.dll does not export. FFTW::fftw3_threads is
+# then an alias of fftw3, so consumers link it the same way on every platform.
+#
 # highway.cmake (root CMakeLists.txt, before this file) forces BUILD_SHARED_LIBS
 # OFF in the cache project wide, and FFTW's CMakeLists asks for CMake 3.0, which
 # CMake 4 rejects: the fetch runs inside a function whose NORMAL variables
@@ -43,8 +49,12 @@ function(omega_fetch_fftw)
     set(ENABLE_FLOAT          OFF)   # double precision only: fftw3, not fftw3f
     set(ENABLE_LONG_DOUBLE    OFF)
     set(ENABLE_QUAD_PRECISION OFF)
-    set(ENABLE_THREADS        ON)    # separate fftw3_threads library
-    set(WITH_COMBINED_THREADS OFF)
+    set(ENABLE_THREADS        ON)
+    if(OMEGA_WIN32)
+        set(WITH_COMBINED_THREADS ON)    # threads inside fftw3.dll (see above)
+    else()
+        set(WITH_COMBINED_THREADS OFF)   # separate fftw3_threads library
+    endif()
     set(BUILD_TESTS           OFF)
     set(DISABLE_FORTRAN       ON)
     # x86 double precision SIMD codelets (ENABLE_SSE is single precision only).
@@ -65,7 +75,13 @@ omega_fetch_fftw()
 # is a configure error instead of a silent -lfftw3 that picks up a system
 # library. Link through the aliases only.
 add_library(FFTW::fftw3 ALIAS fftw3)
-add_library(FFTW::fftw3_threads ALIAS fftw3_threads)
+if(OMEGA_WIN32)
+    add_library(FFTW::fftw3_threads ALIAS fftw3)
+    set(OMEGA_FFTW_TARGETS fftw3)
+else()
+    add_library(FFTW::fftw3_threads ALIAS fftw3_threads)
+    set(OMEGA_FFTW_TARGETS fftw3 fftw3_threads)
+endif()
 
 # FFTW's CMake does not expose api/fftw3.h to consumers. BUILD_INTERFACE:
 # fftw3 is in FFTW's own install(EXPORT) set, which rejects build-tree paths.
@@ -75,12 +91,12 @@ target_include_directories(fftw3 INTERFACE $<BUILD_INTERFACE:${fftw_SOURCE_DIR}/
 target_compile_definitions(fftw3 INTERFACE $<$<BOOL:${OMEGA_WIN32}>:FFTW_DLL>)
 
 # Same output folder as engine, so the test programs find the shared libraries.
-set_target_properties(fftw3 fftw3_threads PROPERTIES
+set_target_properties(${OMEGA_FFTW_TARGETS} PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${LIBRARY_OUTPUT_PATH}"
     RUNTIME_OUTPUT_DIRECTORY "${LIBRARY_OUTPUT_PATH}")
 
 if (${TIGER_LINUX_DISTRO})
-    install(TARGETS fftw3 fftw3_threads DESTINATION lib)
+    install(TARGETS ${OMEGA_FFTW_TARGETS} DESTINATION lib)
 endif()
 # ========================================================
 
