@@ -525,7 +525,7 @@ bool PCMToDSDTrellis::initInterleaved(int inputFrequency, int dsdTimes, CodecDat
     {
         res = initSDMCPU();
     }
-    m_available -= (requiredMultipler() * inputRequired() * upscaleFactor()) / 8;
+    m_available -= reservedOutputBytes();
 
     if(res)
         res = startThreads();
@@ -559,7 +559,7 @@ void PCMToDSDTrellis::finalise()
             m_available += m_outputQueue->arraySize();
         }
     }
-    m_available += (requiredMultipler() * inputRequired() * upscaleFactor()) / 8;
+    m_available += reservedOutputBytes();
     m_isFinalise = true;
     m_mutex.unlock();
 }
@@ -576,6 +576,21 @@ int PCMToDSDTrellis::numberOfBlocks() const
 int PCMToDSDTrellis::outputSamplersPerBlock() const
 {
     return m_outSamplesPerBlock;
+}
+
+//-------------------------------------------------------------------------------------------
+
+// The output bytes held back from available() until finalise: requiredMultipler() trellis
+// launches. The product is formed in 64 bits: at DSD1024 on CUDA (1024 blocks of 524288
+// samples per launch) multiplier * inputRequired() * upscaleFactor() reaches 2^31 and more,
+// which overflowed int (to 0 or negative). Nothing was then held back, and pullInterleaved
+// waited forever for output the trellis only produces after finalise. The result, in bytes,
+// fits int.
+
+int PCMToDSDTrellis::reservedOutputBytes() const
+{
+    const int64_t bits = static_cast<int64_t>(requiredMultipler()) * static_cast<int64_t>(inputRequired()) * static_cast<int64_t>(upscaleFactor());
+    return static_cast<int>(bits / 8);
 }
 
 //-------------------------------------------------------------------------------------------
