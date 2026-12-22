@@ -15,6 +15,15 @@ namespace engine
 // per-block buffers of the calling thread.
 static std::mutex s_plannerMutex;
 
+// Planner flags for every plan of this file. FFTW_ESTIMATE picks a plan from a heuristic
+// without running trial transforms, so planning takes a millisecond or less. FFTW_MEASURE
+// times candidate plans: at the large DSD sizes (N up to 2^18 and beyond) that took seconds
+// per stream start, far too long for playback. The cost: estimated plans execute slower,
+// about 1.4x at N = 8192 and 6x at N = 262144 (Windows, Zen 2, one thread). A wisdom file
+// would give measured plans at estimate planning speed. fftw_set_timelimit is no middle
+// ground: once the limit runs out FFTW falls back to estimate-quality plans.
+static const unsigned int c_plannerFlags = FFTW_ESTIMATE;
+
 //-------------------------------------------------------------------------------------------
 // FIRConvolutionAddOverlapFFTW
 //-------------------------------------------------------------------------------------------
@@ -91,8 +100,8 @@ bool FIRConvolutionAddOverlapFFTW::init(const tfloat64 *firFilter, int firSize, 
 	// Plans, once, on block 0's buffers.
 	{
 		std::lock_guard<std::mutex> lock(s_plannerMutex);
-		m_planR2C = fftw_plan_dft_r2c_1d(forwardTransformSize(), (double *)m_in[0], (fftw_complex *)m_X[0], FFTW_MEASURE);
-		m_planC2R = fftw_plan_dft_c2r_1d(m_N, (fftw_complex *)m_X[0], (double *)m_y[0], FFTW_MEASURE);
+		m_planR2C = fftw_plan_dft_r2c_1d(forwardTransformSize(), (double *)m_in[0], (fftw_complex *)m_X[0], c_plannerFlags);
+		m_planC2R = fftw_plan_dft_c2r_1d(m_N, (fftw_complex *)m_X[0], (double *)m_y[0], c_plannerFlags);
 	}
 	if(m_planR2C == NULL || m_planC2R == NULL)
 	{
@@ -385,7 +394,7 @@ bool FIRConvolutionAddOverlapFFTWOctaveUpscale::computeFilterSpectrum(const tflo
 
 	{
 		std::lock_guard<std::mutex> lock(s_plannerMutex);
-		tempPlan = fftw_plan_dft_r2c_1d(m_N, (double *)tempIn, (fftw_complex *)tempX, FFTW_MEASURE);
+		tempPlan = fftw_plan_dft_r2c_1d(m_N, (double *)tempIn, (fftw_complex *)tempX, c_plannerFlags);
 	}
 	if(tempPlan == NULL)
 	{
