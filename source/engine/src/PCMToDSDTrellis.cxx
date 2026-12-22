@@ -274,17 +274,16 @@ bool PCMToDSDTrellis::processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector)
     int outCount = 0;
     int pos = 0;
     int nBlocks = 0;
+
+    // Two kinds of block: each input array (m_noInputSamples samples) is ONE filter bank
+    // block, whose last stage output holds blocksPerInput() trellis blocks. outCount
+    // counts filter bank blocks, nBlocks counts trellis blocks. The same as the CUDA path.
     while(m_inputQueue->lengthOfQueue() > 0 && pos < req && nBlocks < m_noBlocks)
     {
         double *in = m_inputQueue->pull();
         inputsToFree.push_back(in);
-        int nIBlocks = blocksPerInput();
-        for(int idx = 0; idx < nIBlocks; idx++)
-        {
-            indices.push_back(nBlocks + idx);
-            double *inBlock = &in[idx * m_noInputSamples];
-            inputs.push_back(inBlock);
-        }
+        indices.push_back(outCount);
+        inputs.push_back(in);
         pos += m_inputQueue->arraySize();
         nBlocks += blocksPerInput();
         outCount++;
@@ -296,7 +295,7 @@ bool PCMToDSDTrellis::processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector)
         QSharedPointer<FIRConvolutionAddOverlapSIMDOctaveUpscale> pFilter = m_filters[stage].second;
         std::vector<double *> fInputs;
 
-        for(int idx = 0; idx < nBlocks; idx++)
+        for(int idx = 0; idx < outCount; idx++)
         {
             double *in;
             if(stage == 0)
@@ -318,7 +317,7 @@ bool PCMToDSDTrellis::processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector)
         });
 
         outFStage = m_buffers.at(stage).get();
-        pFilter->overlapAdd(outFStage, nBlocks);
+        pFilter->overlapAdd(outFStage, outCount);
     }
 
     for(int idx = 0; idx < inputsToFree.size(); idx++)

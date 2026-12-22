@@ -273,11 +273,6 @@ TEST(PCMToDSDTrellis, runCodecOnTrellis_DSD512_CUDA)
     testPCMToDSDTrellisCodecRun(512, engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA);
 }
 
-TEST(PCMToDSDTrellis, runCodecOnTrellis_DSD1024_CUDA)
-{
-    testPCMToDSDTrellisCodecRun(1024, engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA);
-}
-
 //-------------------------------------------------------------------------------------------
 
 TEST(PCMToDSDTrellis, runCodecOnTrellis_DSD64_CPU)
@@ -288,6 +283,16 @@ TEST(PCMToDSDTrellis, runCodecOnTrellis_DSD64_CPU)
 TEST(PCMToDSDTrellis, runCodecOnTrellis_DSD128_CPU)
 {
     testPCMToDSDTrellisCodecRun(128, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, runCodecOnTrellis_DSD256_CPU)
+{
+	testPCMToDSDTrellisCodecRun(256, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, runCodecOnTrellis_DSD512_CPU)
+{
+	testPCMToDSDTrellisCodecRun(512, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -436,13 +441,14 @@ double sineTestDB(double rms)
 
 }
 
-void testPCMToDSDTrellisSineResidual(int inputFrequency, int dsdTimes, double amplitude, double seconds, double worstLimitDB)
+void testPCMToDSDTrellisSineResidual(int inputFrequency, int dsdTimes, double amplitude, double seconds, double worstLimitDB,
+    engine::PCMToDSD::ComputeMethod computeMethod = engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA)
 {
-    if(initCUDAOmega() < 0)
+    if(computeMethod == engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA && initCUDAOmega() < 0)
         GTEST_SKIP() << "No CUDA device available";
 
     const double c_tone = 1000.0;
-    engine::PCMToDSDTrellis trellis(engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA);
+    engine::PCMToDSDTrellis trellis(computeMethod);
     ASSERT_TRUE(trellis.initInterleaved(inputFrequency, dsdTimes, engine::e_SampleDSD8LSB, 0, 1));
     const int dsdRate = trellis.outputFrequency();
     const int baseRate = dsdRate / dsdTimes;
@@ -572,6 +578,188 @@ TEST(PCMToDSDTrellis, sineResidual_192k_DSD64_CUDA)
 TEST(PCMToDSDTrellis, sineResidual_96k_DSD64_CUDA)
 {
     testPCMToDSDTrellisSineResidual(96000, 64, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD128_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(44100, 128, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD128_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(48000, 128, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD128_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(192000, 128, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD128_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(96000, 128, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD256_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(44100, 256, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD256_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(48000, 256, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD256_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(192000, 256, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD256_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(96000, 256, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD512_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(44100, 512, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD512_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(48000, 512, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD512_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(192000, 512, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD512_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(96000, 512, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD1024_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(44100, 1024, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD1024_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(48000, 1024, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD1024_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(192000, 1024, 0.5, 4.0, -75.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD1024_CUDA)
+{
+	testPCMToDSDTrellisSineResidual(96000, 1024, 0.5, 4.0, -75.0);
+}
+
+// The CPU path: above DSD64 one filter bank block holds several trellis blocks
+// (blocksPerInput() > 1), which the CPU path once mis-counted.
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD64_CPU)
+{
+    testPCMToDSDTrellisSineResidual(44100, 64, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD64_CPU)
+{
+	testPCMToDSDTrellisSineResidual(48000, 64, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD64_CPU)
+{
+	testPCMToDSDTrellisSineResidual(192000, 64, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD64_CPU)
+{
+	testPCMToDSDTrellisSineResidual(96000, 64, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD128_CPU)
+{
+    testPCMToDSDTrellisSineResidual(44100, 128, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD128_CPU)
+{
+	testPCMToDSDTrellisSineResidual(48000, 128, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD128_CPU)
+{
+	testPCMToDSDTrellisSineResidual(192000, 128, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD128_CPU)
+{
+	testPCMToDSDTrellisSineResidual(96000, 128, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD256_CPU)
+{
+	testPCMToDSDTrellisSineResidual(44100, 256, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD256_CPU)
+{
+	testPCMToDSDTrellisSineResidual(48000, 256, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD256_CPU)
+{
+	testPCMToDSDTrellisSineResidual(192000, 256, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD256_CPU)
+{
+	testPCMToDSDTrellisSineResidual(96000, 256, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD512_CPU)
+{
+	testPCMToDSDTrellisSineResidual(44100, 512, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD512_CPU)
+{
+	testPCMToDSDTrellisSineResidual(48000, 512, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD512_CPU)
+{
+	testPCMToDSDTrellisSineResidual(192000, 512, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD512_CPU)
+{
+	testPCMToDSDTrellisSineResidual(96000, 512, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD1024_CPU)
+{
+	testPCMToDSDTrellisSineResidual(44100, 1024, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD1024_CPU)
+{
+	testPCMToDSDTrellisSineResidual(48000, 1024, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD1024_CPU)
+{
+	testPCMToDSDTrellisSineResidual(192000, 1024, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD1024_CPU)
+{
+	testPCMToDSDTrellisSineResidual(96000, 1024, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
 }
 
 //-------------------------------------------------------------------------------------------
