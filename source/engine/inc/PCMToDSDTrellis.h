@@ -55,6 +55,8 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         volatile bool m_isFinalise;
         // Order of trellis state machine
         int m_order;
+        // Use the 32 (true) or 64 (false) candidate version.
+        bool m_is32Lane;
 
 #if defined(OMEGA_CUDA)
         // Upscaled sample array, as 32-bit floats.
@@ -62,7 +64,6 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         float *m_sSArrayDevice;
         SDMTrellisBlockDataCUDA *m_sdmTrellisGPU;
         SDMTrellisBlockOutputCUDA *m_sdmTOutputGPU;
-        bool m_is32Lane;
         uint8_t *m_outputGPU;
         // Staging for the input blocks of one filter bank batch, filterBatchCUDA() blocks of
         // noInputSamples() doubles, contiguous as the batched filters want them.

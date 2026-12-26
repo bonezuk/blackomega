@@ -108,7 +108,6 @@ set ( TEST_SOURCE
 	../engine/test/FormatType8BitTest.cxx
 	../engine/test/FormatTypeFromFloatTest.cxx
 	../engine/test/InterleavedCodecTest.cxx
-	../engine/test/OmegaCUDACommonTest.cxx
 	../engine/test/OmegaDCT64Test.cxx
 	../engine/test/PCMToDSDTest.cxx
 	../engine/test/PCMToDSDTrellisTest.cxx
@@ -123,7 +122,6 @@ set ( TEST_SOURCE
 	../engine/test/SDMTrellisBlockTest.cxx
 	../engine/test/SDMTrellisBlockSIMDTest.cxx
 	../engine/test/SDMTrellisRateTest.cxx
-	../engine/test/SDMTrellisCUDATest.cxx
 
 	../engine/violetomega/test/IFFChunkTest.cxx
 	../engine/violetomega/test/IFFCommonChunkTest.cxx
@@ -235,6 +233,8 @@ if (OMEGA_USE_CUDA)
 	set ( TEST_CUDA_SOURCE
 		../engine/test/FFTRadix2CudaTest.cxx
 		../engine/test/FIRConvolutionAddOverlapCUDATest.cxx
+		../engine/test/OmegaCUDACommonTest.cxx
+		../engine/test/SDMTrellisCUDATest.cxx
 	)
 	target_sources(OmegaUnitTests PRIVATE ${TEST_CUDA_SOURCE})
 endif (OMEGA_USE_CUDA)

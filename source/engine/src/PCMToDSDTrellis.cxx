@@ -12,11 +12,11 @@ PCMToDSDTrellis::PCMToDSDTrellis() : PCMToDSD(),
     m_mutex(),
     m_isFinalise(false),
     m_order(9),
+    m_is32Lane(true),
 #if defined(OMEGA_CUDA)
     m_sSArrayDevice(nullptr),
     m_sdmTrellisGPU(nullptr),
     m_sdmTOutputGPU(nullptr),
-    m_is32Lane(true),
     m_outputGPU(nullptr),
     m_inStageDevice(nullptr),
 #endif
@@ -32,11 +32,11 @@ PCMToDSDTrellis::PCMToDSDTrellis(PCMToDSD::ComputeMethod computeMethod) : PCMToD
     m_mutex(),
     m_isFinalise(false),
     m_order(c_defaultTrellisOrder),
+    m_is32Lane(true),
 #if defined(OMEGA_CUDA)
     m_sSArrayDevice(nullptr),
     m_sdmTrellisGPU(nullptr),
     m_sdmTOutputGPU(nullptr),
-    m_is32Lane(true),
     m_outputGPU(nullptr),
     m_inStageDevice(nullptr),
 #endif
@@ -465,6 +465,7 @@ void PCMToDSDTrellis::setDefaultForTrellis(int noChannels)
 #endif
     {
         m_noBlocks = QThreadPool::globalInstance()->maxThreadCount() / noChannels;
+        m_is32Lane = true;
     }
     m_order = c_defaultTrellisOrder;
     m_outSamplesPerBlock = c_defaultOutSamplesPerBlock;
@@ -520,8 +521,8 @@ bool PCMToDSDTrellis::initInterleaved(int inputFrequency, int dsdTimes, CodecDat
                 static_cast<double>(freeBefore - freeAfter) / (1024.0 * 1024.0), static_cast<double>(freeAfter) / (1024.0 * 1024.0));
         }
     }
-#endif
     else
+#endif
     {
         res = initSDMCPU();
     }

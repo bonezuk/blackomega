@@ -14,6 +14,8 @@
 using namespace omega;
 
 //-------------------------------------------------------------------------------------------
+#if defined(OMEGA_CUDA)
+//-------------------------------------------------------------------------------------------
 
 void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMethod computeMethod)
 {
@@ -296,14 +298,18 @@ TEST(PCMToDSDTrellis, runCodecOnTrellis_DSD512_CPU)
 }
 
 //-------------------------------------------------------------------------------------------
+#endif
+//-------------------------------------------------------------------------------------------
 
 void testPCMToDSDTrellisCodecProfileRun(const int dsdTimes, engine::PCMToDSD::ComputeMethod computeMethod)
 {
 	const int c_trellisOrder = engine::PCMToDSDTrellis::c_defaultTrellisOrder;
     const int c_prefBlockSamples = engine::PCMToDSDTrellis::c_defaultOutSamplesPerBlock;
 
-    if(initCUDAOmega() < 0)
+#if defined(OMEGA_CUDA)
+    if(computeMethod == engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA && initCUDAOmega() < 0)
         GTEST_SKIP() << "No CUDA device available";
+#endif
 
     track::model::TrackDBTestEnviroment *testEnv = track::model::TrackDBTestEnviroment::instance();
     QString sourceFileName = common::DiskOps::mergeName(testEnv->getDBDirectory(), "kiss2sec_org.wav");
@@ -368,13 +374,14 @@ void testPCMToDSDTrellisCodecProfileRun(const int dsdTimes, engine::PCMToDSD::Co
 }
 
 //-------------------------------------------------------------------------------------------
+#if defined(OMEGA_CUDA)
 
 TEST(PCMToDSDTrellis, profileRunCodecOnTrellis_DSD64_CUDA)
 {
     testPCMToDSDTrellisCodecProfileRun(64, engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA);
 }
 
-//-------------------------------------------------------------------------------------------
+#endif
 //-------------------------------------------------------------------------------------------
 // The joins in the conversion. A tone goes through the whole conversion at a given input
 // rate, the DSD is demodulated back to the base rate and measured against the tone it
@@ -444,8 +451,11 @@ double sineTestDB(double rms)
 void testPCMToDSDTrellisSineResidual(int inputFrequency, int dsdTimes, double amplitude, double seconds, double worstLimitDB,
     engine::PCMToDSD::ComputeMethod computeMethod = engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA)
 {
+
+#if defined(OMEGA_CUDA)
     if(computeMethod == engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA && initCUDAOmega() < 0)
         GTEST_SKIP() << "No CUDA device available";
+#endif
 
     const double c_tone = 1000.0;
     engine::PCMToDSDTrellis trellis(computeMethod);
@@ -559,6 +569,8 @@ void testPCMToDSDTrellisSineResidual(int inputFrequency, int dsdTimes, double am
 }
 
 //-------------------------------------------------------------------------------------------
+#if defined(OMEGA_CUDA)
+//-------------------------------------------------------------------------------------------
 
 TEST(PCMToDSDTrellis, sineResidual_44k1_DSD64_CUDA)
 {
@@ -660,8 +672,13 @@ TEST(PCMToDSDTrellis, sineResidual_96k_DSD1024_CUDA)
 	testPCMToDSDTrellisSineResidual(96000, 1024, 0.5, 4.0, -75.0);
 }
 
+//-------------------------------------------------------------------------------------------
+#endif
+//-------------------------------------------------------------------------------------------
 // The CPU path: above DSD64 one filter bank block holds several trellis blocks
 // (blocksPerInput() > 1), which the CPU path once mis-counted.
+//-------------------------------------------------------------------------------------------
+
 TEST(PCMToDSDTrellis, sineResidual_44k1_DSD64_CPU)
 {
     testPCMToDSDTrellisSineResidual(44100, 64, 0.5, 4.0, -75.0, engine::PCMToDSD::ComputeMethod::e_computeMethodCPU);
