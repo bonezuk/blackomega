@@ -336,7 +336,7 @@ void OPlayer::onAudioCrossfade()
 
 void setPluginLocation(const char *appPath)
 {
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
     QFileInfo appFile(appPath);
     QDir d = appFile.absolutePath();
 	QString pluginDir;

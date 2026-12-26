@@ -112,7 +112,7 @@ void PlayerController::onStart()
 	
 	m_startFlag = true;
 	
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
 	QDir d(QApplication::applicationDirPath());
 	d.cdUp();
 	d.cd("PlugIns");

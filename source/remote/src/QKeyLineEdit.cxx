@@ -363,14 +363,14 @@ QString QKeyLineEdit::textForKeyCode(Qt::Key key)
 			}
 			break;
 		case Qt::Key_Control:
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
 			k = QChar(0x2318);
 #else
 			k = "Ctrl";
 #endif
 			break;
 		case Qt::Key_Meta:
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
 			k = "Ctrl";
 #else
 			k = QChar(0x00ff);

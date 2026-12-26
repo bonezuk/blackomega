@@ -1,5 +1,5 @@
 #include "remote/inc/KeyCodesContainer.h"
-#include <QSequentialIterable>
+#include <QMetaSequence>
 
 //-------------------------------------------------------------------------------------------
 namespace omega
@@ -339,8 +339,8 @@ void KeyCodesContainer::copy(const QVariant& v)
 	if(!v.isNull() && v.isValid() && v.canConvert<QVariantList>())
 	{
 #if QT_VERSION >= 0x050000
-		QSequentialIterable iter = v.value<QSequentialIterable>();
-		for(QSequentialIterable::const_iterator ppI=iter.begin();ppI!=iter.end();ppI++)
+		QMetaSequence::Iterable iter = v.value<QMetaSequence::Iterable>();
+		for(QMetaSequence::Iterable::const_iterator ppI=iter.begin();ppI!=iter.end();ppI++)
 		{
 			KeyCode k(*ppI);
 			if(!k.isEmpty())

@@ -10,7 +10,7 @@
 #include "engine/silveromega/inc/SilverCodec.h"
 #include "engine/whiteomega/inc/WhiteCodec.h"
 
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
 #include "common/inc/Bundle.h"
 #endif
 
@@ -88,7 +88,7 @@ bool setSpawnICSProcess(int argc, char **argv)
 
 int main(int argc,char **argv)
 {
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
 	QString pluginDir;
 #if defined(OMEGA_MAC_STORE)
     omega::common::Log::g_Log.print("Store Bundle Plugin\n");
@@ -125,7 +125,7 @@ int main(int argc,char **argv)
 		return -1;
 	}
 
-#if !defined(Q_OS_MAC)
+#if !defined(Q_OS_MACOS)
 	omega::common::loadSharedLibrary("blueomega");
 	omega::common::loadSharedLibrary("silveromega");
 	omega::common::loadSharedLibrary("blackomega");

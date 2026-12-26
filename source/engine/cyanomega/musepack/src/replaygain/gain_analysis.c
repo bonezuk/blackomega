@@ -68,7 +68,7 @@ typedef signed int      Int32_t;
 #define MAX_dB            120           // Table entries for 0...MAX_dB (normal max. values are 70...80 dB)
 
 #define MAX_ORDER               (BUTTER_ORDER > YULE_ORDER ? BUTTER_ORDER : YULE_ORDER)
-#define MAX_SAMPLES_PER_WINDOW  (size_t) (MAX_SAMP_FREQ * RMS_WINDOW_TIME)      // max. Samples per Time slice
+#define MAX_SAMPLES_PER_WINDOW  ((size_t) 48000 * 50 / 1000)    // max. Samples per Time slice: MAX_SAMP_FREQ * RMS_WINDOW_TIME, in integers so it is a constant expression
 #define ANALYZE_SIZE			(STEPS_per_dB * MAX_dB)
 #define PINK_REF                64.82 //298640883795                              // calibration value
 

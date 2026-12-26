@@ -8,7 +8,7 @@
 #include "common/inc/DiskOps.h"
 #include "common/inc/HardwareIdentification.h"
 
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
 #include "player/inc/CocoaInitializer.h"
 #endif
 
@@ -19,7 +19,7 @@
 #include "common/inc/DiskIF.h"
 #include "player/inc/QPlayerApplication.h"
 
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
 #include <sys/types.h>
 #include <sys/time.h>
 #include <sys/resource.h>
@@ -195,7 +195,7 @@ int main(int argc,char **argv)
         assert(dlopen("libwhiteomega.so", RTLD_NOW));
 #endif
 
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
 		{
 			struct rlimit limit;
 			int err;
@@ -216,7 +216,7 @@ int main(int argc,char **argv)
 		omega::player::CocoaInitializer cocoaMemPool;
 #endif
 
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
 		bool isPluginFound = false;
 		QString pluginDir;
 		if(isAppBundle(argv[0],pluginDir))

@@ -47,7 +47,7 @@ int main(int argc,char **argv)
 {
 	::omega::network::Resource::instance();
 
-#if defined(Q_OS_MAC)
+#if defined(Q_OS_MACOS)
     QFileInfo appFile(argv[0]);
     QDir d = appFile.absolutePath();
 	QString pluginDir;
