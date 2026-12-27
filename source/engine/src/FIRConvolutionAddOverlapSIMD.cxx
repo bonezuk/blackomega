@@ -85,6 +85,74 @@ void firConvCopyInputKernel_Impl_F64(const tfloat64 *in, tfloat64 *dst, int copy
 	firConvCopyInputKernel_Impl<tfloat64>(in, dst, copyLen, totalLen);
 }
 
+void firConvCopyInputKernel_Impl_F32(const tfloat32 *in, tfloat32 *dst, int copyLen, int totalLen)
+{
+	firConvCopyInputKernel_Impl<tfloat32>(in, dst, copyLen, totalLen);
+}
+
+//-------------------------------------------------------------------------------------------
+// Input conversion kernels: copy in[0 .. copyLen) from one type to the other, scalar
+// loop for the tail, then the zero padding up to totalLen. Width agnostic: the
+// vectors are the lanes of ScalableTag<double> and its Rebind to the other type (same
+// lane count), so the same source runs on every target. DemoteTo / PromoteTo give
+// exactly the same values as the C++ casts of the scalar tail.
+//-------------------------------------------------------------------------------------------
+// double in, float out: the float classes' double input overload.
+void firConvCopyInputD2FKernel_Impl(const tfloat64 *in, tfloat32 *dst, int copyLen, int totalLen)
+{
+	hn::ScalableTag<double> dd;
+	const hn::Rebind<float, decltype(dd)> df;	// as many lanes as dd
+	const int lanes = static_cast<int>(hn::Lanes(dd));
+	int i = 0;
+
+	for(; i + lanes <= copyLen; i += lanes)
+	{
+		hn::StoreU(hn::DemoteTo(df, hn::LoadU(dd, in + i)), df, dst + i);
+	}
+	for(; i < copyLen; i++)
+	{
+		dst[i] = (tfloat32)in[i];
+	}
+
+	const auto zero = hn::Zero(df);
+	for(; i + lanes <= totalLen; i += lanes)
+	{
+		hn::StoreU(zero, df, dst + i);
+	}
+	for(; i < totalLen; i++)
+	{
+		dst[i] = tfloat32(0);
+	}
+}
+
+// float in, double out: the double classes' float input overload.
+void firConvCopyInputF2DKernel_Impl(const tfloat32 *in, tfloat64 *dst, int copyLen, int totalLen)
+{
+	hn::ScalableTag<double> dd;
+	const hn::Rebind<float, decltype(dd)> df;	// as many lanes as dd
+	const int lanes = static_cast<int>(hn::Lanes(dd));
+	int i = 0;
+
+	for(; i + lanes <= copyLen; i += lanes)
+	{
+		hn::StoreU(hn::PromoteTo(dd, hn::LoadU(df, in + i)), dd, dst + i);
+	}
+	for(; i < copyLen; i++)
+	{
+		dst[i] = (tfloat64)in[i];
+	}
+
+	const auto zero = hn::Zero(dd);
+	for(; i + lanes <= totalLen; i += lanes)
+	{
+		hn::StoreU(zero, dd, dst + i);
+	}
+	for(; i < totalLen; i++)
+	{
+		dst[i] = tfloat64(0);
+	}
+}
+
 //-------------------------------------------------------------------------------------------
 // In place X[k] *= H[k] over noBins interleaved complex bins.
 template<typename T>
@@ -122,6 +190,11 @@ void firConvMultiplyKernel_Impl(T *X, const T *H, int noBins)
 void firConvMultiplyKernel_Impl_F64(tfloat64 *X, const tfloat64 *H, int noBins)
 {
 	firConvMultiplyKernel_Impl<tfloat64>(X, H, noBins);
+}
+
+void firConvMultiplyKernel_Impl_F32(tfloat32 *X, const tfloat32 *H, int noBins)
+{
+	firConvMultiplyKernel_Impl<tfloat32>(X, H, noBins);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -171,6 +244,11 @@ void firConvOverlapStageKernel_Impl_F64(tfloat64 *y, tfloat64 *tail, tfloat64 *o
 	firConvOverlapStageKernel_Impl<tfloat64>(y, tail, out, tailLen, blockLen, fftLen);
 }
 
+void firConvOverlapStageKernel_Impl_F32(tfloat32 *y, tfloat32 *tail, tfloat32 *out, int tailLen, int blockLen, int fftLen)
+{
+	firConvOverlapStageKernel_Impl<tfloat32>(y, tail, out, tailLen, blockLen, fftLen);
+}
+
 //-------------------------------------------------------------------------------------------
 // Octave upscale: fused spectrum expansion and filter multiply over the m_Nout =
 // fftLen / 2 + 1 interleaved bins of an N point spectrum.
@@ -204,6 +282,11 @@ void firConvOctaveMultiplyKernel_Impl_F64(tfloat64 *X, const tfloat64 *H, int ff
 	firConvOctaveMultiplyKernel_Impl<tfloat64>(X, H, fftLen);
 }
 
+void firConvOctaveMultiplyKernel_Impl_F32(tfloat32 *X, const tfloat32 *H, int fftLen)
+{
+	firConvOctaveMultiplyKernel_Impl<tfloat32>(X, H, fftLen);
+}
+
 //-------------------------------------------------------------------------------------------
 // The dispatched target a real SIMD target? HWY_SCALAR and HWY_EMU128 have no SIMD:
 // the kernels then report false and the FFTW base class kernels run instead.
@@ -233,6 +316,11 @@ int firConvLanes_Impl_F64()
 	return firConvLanes_Impl<tfloat64>();
 }
 
+int firConvLanes_Impl_F32()
+{
+	return firConvLanes_Impl<tfloat32>();
+}
+
 //-------------------------------------------------------------------------------------------
 } // namespace HWY_NAMESPACE
 } // namespace engine
@@ -247,20 +335,56 @@ namespace engine
 {
 
 HWY_EXPORT(firConvCopyInputKernel_Impl_F64);
+HWY_EXPORT(firConvCopyInputKernel_Impl_F32);
+HWY_EXPORT(firConvCopyInputD2FKernel_Impl);
+HWY_EXPORT(firConvCopyInputF2DKernel_Impl);
 HWY_EXPORT(firConvMultiplyKernel_Impl_F64);
+HWY_EXPORT(firConvMultiplyKernel_Impl_F32);
 HWY_EXPORT(firConvOverlapStageKernel_Impl_F64);
+HWY_EXPORT(firConvOverlapStageKernel_Impl_F32);
 HWY_EXPORT(firConvOctaveMultiplyKernel_Impl_F64);
+HWY_EXPORT(firConvOctaveMultiplyKernel_Impl_F32);
 HWY_EXPORT(firConvIsSIMDTarget_Impl);
 HWY_EXPORT(firConvTargetName_Impl);
 HWY_EXPORT(firConvLanes_Impl_F64);
+HWY_EXPORT(firConvLanes_Impl_F32);
 
 //-------------------------------------------------------------------------------------------
 // The dispatch helpers: one name per kernel, overloaded on the pointer type; each
-// calls HWY_DYNAMIC_DISPATCH of the wrapper of that type. The class template calls
-// these; the tfloat32 overloads come with the float classes.
+// calls HWY_DYNAMIC_DISPATCH of the wrapper of that type. The class templates call
+// these, for both the double and the float instantiation.
 static void firConvCopyInput(const tfloat64 *in, tfloat64 *dst, int copyLen, int totalLen)
 {
 	HWY_DYNAMIC_DISPATCH(firConvCopyInputKernel_Impl_F64)(in, dst, copyLen, totalLen);
+}
+
+static void firConvCopyInput(const tfloat32 *in, tfloat32 *dst, int copyLen, int totalLen)
+{
+	HWY_DYNAMIC_DISPATCH(firConvCopyInputKernel_Impl_F32)(in, dst, copyLen, totalLen);
+}
+
+// Input copy with conversion, overloaded on the input and the output pointer type:
+// the two same-type pairs forward to the copy kernels of that type, the two mixed
+// pairs dispatch the conversion kernels. The class templates call this from both
+// copyInputKernel overloads; resolution picks the pair for the class's own T.
+static void firConvCopyInputConvert(const tfloat64 *in, tfloat64 *dst, int copyLen, int totalLen)
+{
+	firConvCopyInput(in, dst, copyLen, totalLen);
+}
+
+static void firConvCopyInputConvert(const tfloat32 *in, tfloat32 *dst, int copyLen, int totalLen)
+{
+	firConvCopyInput(in, dst, copyLen, totalLen);
+}
+
+static void firConvCopyInputConvert(const tfloat64 *in, tfloat32 *dst, int copyLen, int totalLen)
+{
+	HWY_DYNAMIC_DISPATCH(firConvCopyInputD2FKernel_Impl)(in, dst, copyLen, totalLen);
+}
+
+static void firConvCopyInputConvert(const tfloat32 *in, tfloat64 *dst, int copyLen, int totalLen)
+{
+	HWY_DYNAMIC_DISPATCH(firConvCopyInputF2DKernel_Impl)(in, dst, copyLen, totalLen);
 }
 
 static void firConvMultiply(tfloat64 *X, const tfloat64 *H, int noBins)
@@ -268,9 +392,19 @@ static void firConvMultiply(tfloat64 *X, const tfloat64 *H, int noBins)
 	HWY_DYNAMIC_DISPATCH(firConvMultiplyKernel_Impl_F64)(X, H, noBins);
 }
 
+static void firConvMultiply(tfloat32 *X, const tfloat32 *H, int noBins)
+{
+	HWY_DYNAMIC_DISPATCH(firConvMultiplyKernel_Impl_F32)(X, H, noBins);
+}
+
 static void firConvOverlapStage(tfloat64 *y, tfloat64 *tail, tfloat64 *out, int tailLen, int blockLen, int fftLen)
 {
 	HWY_DYNAMIC_DISPATCH(firConvOverlapStageKernel_Impl_F64)(y, tail, out, tailLen, blockLen, fftLen);
+}
+
+static void firConvOverlapStage(tfloat32 *y, tfloat32 *tail, tfloat32 *out, int tailLen, int blockLen, int fftLen)
+{
+	HWY_DYNAMIC_DISPATCH(firConvOverlapStageKernel_Impl_F32)(y, tail, out, tailLen, blockLen, fftLen);
 }
 
 static void firConvOctaveMultiply(tfloat64 *X, const tfloat64 *H, int fftLen)
@@ -278,10 +412,20 @@ static void firConvOctaveMultiply(tfloat64 *X, const tfloat64 *H, int fftLen)
 	HWY_DYNAMIC_DISPATCH(firConvOctaveMultiplyKernel_Impl_F64)(X, H, fftLen);
 }
 
+static void firConvOctaveMultiply(tfloat32 *X, const tfloat32 *H, int fftLen)
+{
+	HWY_DYNAMIC_DISPATCH(firConvOctaveMultiplyKernel_Impl_F32)(X, H, fftLen);
+}
+
 // Lanes of hn::ScalableTag<T>, selected by a typed null pointer.
 static int firConvLanes(const tfloat64 *)
 {
 	return HWY_DYNAMIC_DISPATCH(firConvLanes_Impl_F64)();
+}
+
+static int firConvLanes(const tfloat32 *)
+{
+	return HWY_DYNAMIC_DISPATCH(firConvLanes_Impl_F32)();
 }
 
 //-------------------------------------------------------------------------------------------
@@ -341,7 +485,20 @@ void FIRConvolutionAddOverlapSIMDT<T>::copyInputKernel(const tfloat64 *in, T *ds
 {
 	if(m_simdEnabled && HWY_DYNAMIC_DISPATCH(firConvIsSIMDTarget_Impl)())
 	{
-		firConvCopyInput(in, dst, this->m_L, this->m_N);
+		firConvCopyInputConvert(in, dst, this->m_L, this->m_N);
+	}
+	else
+	{
+		FIRConvolutionAddOverlapFFTWT<T>::copyInputKernel(in, dst);
+	}
+}
+
+template<typename T>
+void FIRConvolutionAddOverlapSIMDT<T>::copyInputKernel(const tfloat32 *in, T *dst)
+{
+	if(m_simdEnabled && HWY_DYNAMIC_DISPATCH(firConvIsSIMDTarget_Impl)())
+	{
+		firConvCopyInputConvert(in, dst, this->m_L, this->m_N);
 	}
 	else
 	{
@@ -431,7 +588,20 @@ void FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::copyInputKernel(const tfloat
 {
 	if(m_simdEnabled && HWY_DYNAMIC_DISPATCH(firConvIsSIMDTarget_Impl)())
 	{
-		firConvCopyInput(in, dst, this->m_L / 2, this->m_N / 2);
+		firConvCopyInputConvert(in, dst, this->m_L / 2, this->m_N / 2);
+	}
+	else
+	{
+		FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::copyInputKernel(in, dst);
+	}
+}
+
+template<typename T>
+void FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::copyInputKernel(const tfloat32 *in, T *dst)
+{
+	if(m_simdEnabled && HWY_DYNAMIC_DISPATCH(firConvIsSIMDTarget_Impl)())
+	{
+		firConvCopyInputConvert(in, dst, this->m_L / 2, this->m_N / 2);
 	}
 	else
 	{
@@ -476,12 +646,14 @@ void FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::overlapStageKernel(T *y, T *
 }
 
 //-------------------------------------------------------------------------------------------
-// The double instantiations. The float classes instantiate these templates again for
-// tfloat32 with the ..._F32 wrappers.
+// The instantiations: the double classes and the float classes, both with the
+// ..._F64 and the ..._F32 wrappers above.
 //-------------------------------------------------------------------------------------------
 
 template class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDT<tfloat64>;
 template class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDOctaveUpscaleT<tfloat64>;
+template class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDT<tfloat32>;
+template class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDOctaveUpscaleT<tfloat32>;
 
 //-------------------------------------------------------------------------------------------
 } // namespace engine

@@ -196,3 +196,95 @@ TEST(FIRConvolutionAddOverlapDoubleMode, floatInputFFTW)
 }
 
 //------------------------------------------------------------------------------
+
+TEST(FIRConvolutionAddOverlapDoubleMode, floatInputSIMD)
+{
+	// The double SIMD classes accept a float input through their float overload:
+	// the same float-representable values fed as float and widened to double must
+	// give bit identical output, because the float overload's only extra step is
+	// the exact T(in[i]) conversion at the copy - the dispatched conversion kernel
+	// gives exactly the C++ cast on every target. Run on every supported target;
+	// the mock is restored to 0 (automatic) at the end.
+	const int c_M = 4097;
+	const int c_L = 4096;
+	const int c_blocks = 16;
+
+	int lpCoeffSize;
+	tfloat64 *lpCoeff = engine::getFIRFilterFromDB(engine::e_lowPassHalf_4097, lpCoeffSize);
+	ASSERT_TRUE(lpCoeff != NULL);
+	ASSERT_EQ(lpCoeffSize, c_M);
+
+	std::mt19937 rng(24680);
+	std::uniform_real_distribution<tfloat64> dist(-1.0, 1.0);
+
+	// The same values for every target, generated once.
+	std::vector<tfloat32> inFPlain((size_t)c_blocks * c_L);
+	std::vector<tfloat64> inDPlain((size_t)c_blocks * c_L);
+	for(size_t i = 0; i < inFPlain.size(); i++)
+	{
+		inFPlain[i] = (tfloat32)dist(rng);
+		inDPlain[i] = inFPlain[i];
+	}
+
+	std::vector<tfloat32> inFOct((size_t)c_blocks * (c_L / 2));
+	std::vector<tfloat64> inDOct((size_t)c_blocks * (c_L / 2));
+	for(size_t i = 0; i < inFOct.size(); i++)
+	{
+		inFOct[i] = (tfloat32)dist(rng);
+		inDOct[i] = inFOct[i];
+	}
+
+	std::vector<int64_t> targets = engine::FIRConvolutionAddOverlapSIMD::simdSupportedTargets();
+	for(int64_t target : targets)
+	{
+		engine::FIRConvolutionAddOverlapSIMD::simdSetTarget(target);
+
+		// Plain class: an input block of L samples.
+		{
+			engine::FIRConvolutionAddOverlapSIMD convD;
+			ASSERT_TRUE(convD.init(lpCoeff, c_M, c_L));
+			engine::FIRConvolutionAddOverlapSIMD convF;
+			ASSERT_TRUE(convF.init(lpCoeff, c_M, c_L));
+
+			std::vector<tfloat64> outD((size_t)c_blocks * c_L);
+			std::vector<tfloat64> outF((size_t)c_blocks * c_L);
+			for(int b = 0; b < c_blocks; b++)
+			{
+				convD.process(&inDPlain[b * c_L], &outD[b * c_L]);
+				convF.process(&inFPlain[b * c_L], &outF[b * c_L]);
+			}
+
+			for(size_t i = 0; i < outD.size(); i++)
+			{
+				EXPECT_EQ(outD[i], outF[i]) << "sample " << i;
+			}
+		}
+
+		// Octave upscale class: an input block of L / 2 samples, an output block of L.
+		{
+			engine::FIRConvolutionAddOverlapSIMDOctaveUpscale convD;
+			ASSERT_TRUE(convD.init(lpCoeff, c_M, c_L));
+			engine::FIRConvolutionAddOverlapSIMDOctaveUpscale convF;
+			ASSERT_TRUE(convF.init(lpCoeff, c_M, c_L));
+
+			std::vector<tfloat64> outD((size_t)c_blocks * c_L);
+			std::vector<tfloat64> outF((size_t)c_blocks * c_L);
+			for(int b = 0; b < c_blocks; b++)
+			{
+				convD.process(&inDOct[b * (c_L / 2)], &outD[b * c_L]);
+				convF.process(&inFOct[b * (c_L / 2)], &outF[b * c_L]);
+			}
+
+			for(size_t i = 0; i < outD.size(); i++)
+			{
+				EXPECT_EQ(outD[i], outF[i]) << "sample " << i;
+			}
+		}
+	}
+
+	engine::FIRConvolutionAddOverlapSIMD::simdSetTarget(0);
+
+	delete [] lpCoeff;
+}
+
+//------------------------------------------------------------------------------

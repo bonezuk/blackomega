@@ -60,7 +60,12 @@ class FIRConvolutionAddOverlapSIMDT : public FIRConvolutionAddOverlapFFTWT<T>
 		static void simdSetTarget(int64_t target);
 
 	protected:
+		// Re-declares the base kernel so that the float overload below does not hide
+		// it; both fall back to the FFTW class kernels of the same T.
 		virtual void copyInputKernel(const tfloat64 *in, T *dst);
+		// Float input: converted to T by the dispatched conversion kernel (scalar
+		// tail loop, then the zero padding), width agnostic.
+		virtual void copyInputKernel(const tfloat32 *in, T *dst);
 		virtual void multiplyKernel(T *X, const T *H);
 		virtual void overlapStageKernel(T *y, T *tail, T *out);
 
@@ -74,6 +79,14 @@ typedef FIRConvolutionAddOverlapSIMDT<tfloat64> FIRConvolutionAddOverlapSIMD;
 extern template class FIRConvolutionAddOverlapSIMDT<tfloat64>;
 #elif !defined(OMEGA_ENGINE_DLL)
 extern template class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDT<tfloat64>;
+#endif
+
+typedef FIRConvolutionAddOverlapSIMDT<tfloat32> FIRConvolutionAddOverlapSIMDFloat;
+
+#if !defined(OMEGA_WIN32)
+extern template class FIRConvolutionAddOverlapSIMDT<tfloat32>;
+#elif !defined(OMEGA_ENGINE_DLL)
+extern template class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDT<tfloat32>;
 #endif
 
 //---------------------------------------------------------------------------
@@ -102,7 +115,11 @@ class FIRConvolutionAddOverlapSIMDOctaveUpscaleT : public FIRConvolutionAddOverl
 		static void simdSetTarget(int64_t target);
 
 	protected:
+		// Re-declares both base kernels so that neither is hidden; both fall back to
+		// the FFTW octave class kernels of the same T. The input block is m_L / 2
+		// samples, zero padded up to m_N / 2.
 		virtual void copyInputKernel(const tfloat64 *in, T *dst);
+		virtual void copyInputKernel(const tfloat32 *in, T *dst);
 		// Fused octave upscale spectrum expansion and multiply: X[k] = conj(X[m_N / 2 - k]) * H[k]
 		// for the upper half, X[k] *= H[k] for the lower half.
 		virtual void multiplyKernel(T *X, const T *H);
@@ -120,6 +137,14 @@ typedef FIRConvolutionAddOverlapSIMDOctaveUpscaleT<tfloat64> FIRConvolutionAddOv
 extern template class FIRConvolutionAddOverlapSIMDOctaveUpscaleT<tfloat64>;
 #elif !defined(OMEGA_ENGINE_DLL)
 extern template class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDOctaveUpscaleT<tfloat64>;
+#endif
+
+typedef FIRConvolutionAddOverlapSIMDOctaveUpscaleT<tfloat32> FIRConvolutionAddOverlapSIMDOctaveUpscaleFloat;
+
+#if !defined(OMEGA_WIN32)
+extern template class FIRConvolutionAddOverlapSIMDOctaveUpscaleT<tfloat32>;
+#elif !defined(OMEGA_ENGINE_DLL)
+extern template class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDOctaveUpscaleT<tfloat32>;
 #endif
 
 //-------------------------------------------------------------------------------------------

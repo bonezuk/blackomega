@@ -3,12 +3,14 @@
 ## STATE
 
 - Machine: MacBookPro-M1Pro. Task: FIR float mode for FFTW/SIMD overlap-add convolution.
-- Steps done: 0, 1, 2, 3. Next: step 4 (SIMD float classes).
+- Steps done: 0, 1, 2, 3, 4. Next: step 5 (benchmark float against double).
 - fftw3f built from the one fetched source tree, second add_subdirectory; dual-arch
   (x86_64 arm64) in build/Omega/Release. Side effect: OmegaEnviroment.cmake calls
   find_package(Threads REQUIRED) project-wide, so FFTW's if(Threads_FOUND) also builds
   an unused fftw3f_threads; harmless, nothing links it. Left as the spec's settings give.
-- Highway targets and lanes: not yet recorded (step 4).
+- Highway targets run: arm64 native NEON only (lanes 2 tfloat64 / 4 tfloat32);
+  x86_64 under Rosetta: auto SSE4, generated SSE4 + SSSE3 (lanes 4 tfloat32).
+  SupportedAndGeneratedTargets() on arm64 returns just NEON.
 - Not run: MSVC, GCC, AVX2/AVX3. Check with --gtest_filter=FFTWBuild*:FIRConvolutionAddOverlap*:-*speed_*
 
 ## HASHES
@@ -103,3 +105,23 @@ the recorded baseline.
   expected WAV with a temporary Codec; float-vs-float stays EXPECT_EQ.
 - Gates: A 56 passed. B 17 passed (3 FFTWBuildFloat + 2 DoubleMode + 12 FFTWFloat).
   C 71 passed (x86_64, minus FFTWBuild.*). outputHash printed exactly the 24 hashes above.
+
+## Step 4 - SIMD float classes
+
+- Both SIMD classes templated on T (already were); float overloads of transformBlock /
+  processBatch / process + transformBlockImpl<InT>, same shape as step 3's FFTW classes.
+  copyInputKernel gets tfloat32/tfloat64 conversion overloads dispatched through one
+  firConvCopyInputConvert (same-type pairs forward; mixed pairs DemoteTo/PromoteTo via
+  Rebind<float, double tag>, LoadU/StoreU, scalar tail, zero pad). All kernels T-typed
+  already; _F32 wrappers + HWY_EXPORT/HWY_DYNAMIC_DISPATCH per kernel. Typedefs
+  FIRConvolutionAddOverlapSIMDFloat / SIMDOctaveUpscaleFloat, explicit instantiation,
+  extern-template blocks off Win32. setSIMDEnabled(false) falls back to the FFTW class
+  kernels of the same T (verified bit exact, fallbackMatchesFFTW).
+- New test FIRConvolutionAddOverlapSIMDFloatTest.cxx: 15 non-speed SIMD tests again on
+  the Float classes + inputTypesMatch (now over every simdSupportedTargets() target,
+  mock restored to 0) + matchesFFTW / matchesFFTWOctaveUpscale (float limit vs FFTW
+  float output) + perTarget + fallbackMatchesFFTW + chainAccuracy (6-stage DSD chain,
+  float vs double, printed TARGET chain=6 error_dB=-132.69, limit -115). Listed in
+  source/test/CMakeLists.txt; DoubleMode gains floatInputSIMD.
+- Gates: A 56 passed. B 35 passed (3 FFTWBuildFloat + 3 DoubleMode + 12 FFTWFloat +
+  17 SIMDFloat). C 89 passed (x86_64, minus FFTWBuild.*). All 24 hashes unchanged.
