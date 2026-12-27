@@ -338,10 +338,11 @@ void FIRConvolutionAddOverlapOctaveUpscale::process(const tfloat64 *in, tfloat64
 //-------------------------------------------------------------------------------------------
 // The double instantiation of the base template. The radix-2 classes above build on it
 // through the FIRConvolutionAddOverlapBase typedef; the FFTW and SIMD templates
-// instantiate it again for their own T.
+// instantiate it again for their own T, tfloat32 included (the float FFTW classes).
 //-------------------------------------------------------------------------------------------
 
 template class ENGINE_EXPORT FIRConvolutionAddOverlapBaseT<tfloat64>;
+template class ENGINE_EXPORT FIRConvolutionAddOverlapBaseT<tfloat32>;
 
 //-------------------------------------------------------------------------------------------
 } // namespace engine

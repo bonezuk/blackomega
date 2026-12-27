@@ -115,3 +115,84 @@ TEST(FIRConvolutionAddOverlapDoubleMode, outputHash)
 }
 
 //------------------------------------------------------------------------------
+
+TEST(FIRConvolutionAddOverlapDoubleMode, floatInputFFTW)
+{
+	// The double FFTW classes accept a float input through their float overload:
+	// the same float-representable values fed as float and widened to double must
+	// give bit identical output, because the float overload's only extra step is
+	// the exact T(in[i]) conversion at the copy.
+	const int c_M = 4097;
+	const int c_L = 4096;
+	const int c_blocks = 16;
+
+	int lpCoeffSize;
+	tfloat64 *lpCoeff = engine::getFIRFilterFromDB(engine::e_lowPassHalf_4097, lpCoeffSize);
+	ASSERT_TRUE(lpCoeff != NULL);
+	ASSERT_EQ(lpCoeffSize, c_M);
+
+	std::mt19937 rng(24680);
+	std::uniform_real_distribution<tfloat64> dist(-1.0, 1.0);
+
+	// Plain class: an input block of L samples.
+	{
+		std::vector<tfloat32> inF((size_t)c_blocks * c_L);
+		std::vector<tfloat64> inD((size_t)c_blocks * c_L);
+		for(size_t i = 0; i < inF.size(); i++)
+		{
+			inF[i] = (tfloat32)dist(rng);
+			inD[i] = inF[i];
+		}
+
+		engine::FIRConvolutionAddOverlapFFTW convD;
+		ASSERT_TRUE(convD.init(lpCoeff, c_M, c_L));
+		engine::FIRConvolutionAddOverlapFFTW convF;
+		ASSERT_TRUE(convF.init(lpCoeff, c_M, c_L));
+
+		std::vector<tfloat64> outD((size_t)c_blocks * c_L);
+		std::vector<tfloat64> outF((size_t)c_blocks * c_L);
+		for(int b = 0; b < c_blocks; b++)
+		{
+			convD.process(&inD[b * c_L], &outD[b * c_L]);
+			convF.process(&inF[b * c_L], &outF[b * c_L]);
+		}
+
+		for(size_t i = 0; i < outD.size(); i++)
+		{
+			EXPECT_EQ(outD[i], outF[i]) << "sample " << i;
+		}
+	}
+
+	// Octave upscale class: an input block of L / 2 samples, an output block of L.
+	{
+		std::vector<tfloat32> inF((size_t)c_blocks * (c_L / 2));
+		std::vector<tfloat64> inD((size_t)c_blocks * (c_L / 2));
+		for(size_t i = 0; i < inF.size(); i++)
+		{
+			inF[i] = (tfloat32)dist(rng);
+			inD[i] = inF[i];
+		}
+
+		engine::FIRConvolutionAddOverlapFFTWOctaveUpscale convD;
+		ASSERT_TRUE(convD.init(lpCoeff, c_M, c_L));
+		engine::FIRConvolutionAddOverlapFFTWOctaveUpscale convF;
+		ASSERT_TRUE(convF.init(lpCoeff, c_M, c_L));
+
+		std::vector<tfloat64> outD((size_t)c_blocks * c_L);
+		std::vector<tfloat64> outF((size_t)c_blocks * c_L);
+		for(int b = 0; b < c_blocks; b++)
+		{
+			convD.process(&inD[b * (c_L / 2)], &outD[b * c_L]);
+			convF.process(&inF[b * (c_L / 2)], &outF[b * c_L]);
+		}
+
+		for(size_t i = 0; i < outD.size(); i++)
+		{
+			EXPECT_EQ(outD[i], outF[i]) << "sample " << i;
+		}
+	}
+
+	delete [] lpCoeff;
+}
+
+//------------------------------------------------------------------------------

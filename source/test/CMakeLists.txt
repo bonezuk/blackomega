@@ -104,6 +104,7 @@ set ( TEST_SOURCE
 	../engine/test/FIRConvolutionAddOverlapTest.cxx
 	../engine/test/FIRConvolutionAddOverlapDoubleModeTest.cxx
 	../engine/test/FIRConvolutionAddOverlapFFTWTest.cxx
+	../engine/test/FIRConvolutionAddOverlapFFTWFloatTest.cxx
 	../engine/test/FIRConvolutionAddOverlapSIMDTest.cxx
 	../engine/test/FixedDataQueueTest.cxx
 	../engine/test/FormatTypeTest.cxx

@@ -24,6 +24,24 @@ static std::mutex s_plannerMutex;
 // ground: once the limit runs out FFTW falls back to estimate-quality plans.
 static const unsigned int c_plannerFlags = FFTW_ESTIMATE;
 
+// Pads firFilter (noTaps taps) with zeros up to noSamples into dst, in double: the
+// filter spectrum is computed in double in both modes, so the padding for the
+// temporary double plan must be double too. The base class padFilter pads into a T
+// buffer, which is not what the double temporary plan needs when T is float.
+static void padFilterDouble(const tfloat64 *firFilter, int noTaps, int noSamples, tfloat64 *dst)
+{
+	int i;
+
+	for(i = 0; i < noTaps; i++)
+	{
+		dst[i] = firFilter[i];
+	}
+	for(; i < noSamples; i++)
+	{
+		dst[i] = 0.0;
+	}
+}
+
 //-------------------------------------------------------------------------------------------
 // FIRConvolutionAddOverlapFFTWT
 //-------------------------------------------------------------------------------------------
@@ -146,12 +164,58 @@ int FIRConvolutionAddOverlapFFTWT<T>::inputBlockSize() const
 //-------------------------------------------------------------------------------------------
 
 template<typename T>
-void FIRConvolutionAddOverlapFFTWT<T>::transformBlock(int blockIdx, const tfloat64 *in)
+template<typename InT>
+void FIRConvolutionAddOverlapFFTWT<T>::transformBlockImpl(int blockIdx, const InT *in)
 {
 	this->copyInputKernel(in, m_in[blockIdx]);
 	forwardTransform(m_in[blockIdx], m_X[blockIdx]);
 	this->multiplyKernel(m_X[blockIdx], this->m_H);
 	inverseTransform(m_X[blockIdx], m_y[blockIdx]);
+}
+
+//-------------------------------------------------------------------------------------------
+
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::transformBlock(int blockIdx, const tfloat64 *in)
+{
+	transformBlockImpl(blockIdx, in);
+}
+
+//-------------------------------------------------------------------------------------------
+
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::transformBlock(int blockIdx, const tfloat32 *in)
+{
+	transformBlockImpl(blockIdx, in);
+}
+
+//-------------------------------------------------------------------------------------------
+
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::copyInputKernel(const tfloat64 *in, T *dst)
+{
+	// Re-declared so the float overload does not hide it: the base implementation
+	// copies m_L samples and zero pads up to m_N.
+	FIRConvolutionAddOverlapBaseT<T>::copyInputKernel(in, dst);
+}
+
+//-------------------------------------------------------------------------------------------
+
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::copyInputKernel(const tfloat32 *in, T *dst)
+{
+	int i;
+
+	// The only place input conversion happens: float input converted to T, no
+	// temporary buffer, then the zero padding up to m_N.
+	for(i = 0; i < this->m_L; i++)
+	{
+		dst[i] = T(in[i]);
+	}
+	for(; i < this->m_N; i++)
+	{
+		dst[i] = T(0);
+	}
 }
 
 //-------------------------------------------------------------------------------------------
@@ -186,7 +250,29 @@ void FIRConvolutionAddOverlapFFTWT<T>::processBatch(const tfloat64 *in, T *out, 
 //-------------------------------------------------------------------------------------------
 
 template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::processBatch(const tfloat32 *in, T *out, int noBlocks)
+{
+	int b;
+
+	for(b = 0; b < noBlocks; b++)
+	{
+		transformBlock(b, in + b * inputBlockSize());
+	}
+	overlapAdd(out, noBlocks);
+}
+
+//-------------------------------------------------------------------------------------------
+
+template<typename T>
 void FIRConvolutionAddOverlapFFTWT<T>::process(const tfloat64 *in, T *out)
+{
+	processBatch(in, out, 1);
+}
+
+//-------------------------------------------------------------------------------------------
+
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::process(const tfloat32 *in, T *out)
 {
 	processBatch(in, out, 1);
 }
@@ -231,9 +317,52 @@ template<typename T>
 bool FIRConvolutionAddOverlapFFTWT<T>::computeFilterSpectrum(const tfloat64 *firFilter)
 {
 	// FFTW's inverse is unscaled: fold 1 / N into H, H = DFT_N(padded filter) / N.
-	this->padFilter(firFilter, m_in[0]);
-	FFWTraits<T>::executeR2C(m_planR2C, m_in[0], m_X[0]);
-	scaleCopySpectrum(m_X[0], this->m_H, 1.0 / this->m_N);
+	// The spectrum is computed in DOUBLE in both modes (the filter taps are double):
+	// a temporary N point double plan on temporary buffers, scaled in double, cast
+	// to T only when stored into m_H. Only init pays for it.
+	tfloat64 *tempIn;
+	tfloat64 *tempX;
+	typename FFWTraits<tfloat64>::plan tempPlan;
+
+	tempIn = FFWTraits<tfloat64>::allocReal(this->m_N);
+	tempX = FFWTraits<tfloat64>::allocComplex(this->m_Nout);
+	if(tempIn == NULL || tempX == NULL)
+	{
+		if(tempIn != NULL)
+		{
+			FFWTraits<tfloat64>::free(tempIn);
+		}
+		if(tempX != NULL)
+		{
+			FFWTraits<tfloat64>::free(tempX);
+		}
+		return false;
+	}
+
+	padFilterDouble(firFilter, this->m_M, this->m_N, tempIn);
+
+	{
+		std::lock_guard<std::mutex> lock(s_plannerMutex);
+		tempPlan = FFWTraits<tfloat64>::planR2C(this->m_N, tempIn, tempX, c_plannerFlags);
+	}
+	if(tempPlan == NULL)
+	{
+		FFWTraits<tfloat64>::free(tempIn);
+		FFWTraits<tfloat64>::free(tempX);
+		return false;
+	}
+
+	FFWTraits<tfloat64>::executeR2C(tempPlan, tempIn, tempX);
+
+	{
+		std::lock_guard<std::mutex> lock(s_plannerMutex);
+		FFWTraits<tfloat64>::destroyPlan(tempPlan);
+	}
+
+	this->scaleCopySpectrum(tempX, this->m_H, 1.0 / this->m_N);
+
+	FFWTraits<tfloat64>::free(tempIn);
+	FFWTraits<tfloat64>::free(tempX);
 
 	return true;
 }
@@ -241,14 +370,16 @@ bool FIRConvolutionAddOverlapFFTWT<T>::computeFilterSpectrum(const tfloat64 *fir
 //-------------------------------------------------------------------------------------------
 
 template<typename T>
-void FIRConvolutionAddOverlapFFTWT<T>::scaleCopySpectrum(const T *src, T *dst, T scale)
+void FIRConvolutionAddOverlapFFTWT<T>::scaleCopySpectrum(const tfloat64 *src, T *dst, double scale)
 {
 	int i;
 
+	// src and scale are double: the product stays double and is cast to T only here,
+	// when it is stored into m_H.
 	for(i = 0; i < this->m_Nout; i++)
 	{
-		dst[2 * i] = src[2 * i] * scale;
-		dst[2 * i + 1] = src[2 * i + 1] * scale;
+		dst[2 * i] = T(src[2 * i] * scale);
+		dst[2 * i + 1] = T(src[2 * i + 1] * scale);
 	}
 }
 
@@ -341,13 +472,30 @@ bool FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::checkSizes() const
 //-------------------------------------------------------------------------------------------
 
 template<typename T>
-void FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::transformBlock(int blockIdx, const tfloat64 *in)
+template<typename InT>
+void FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::transformBlockImpl(int blockIdx, const InT *in)
 {
 	this->copyInputKernel(in, this->m_in[blockIdx]);
 	this->forwardTransform(this->m_in[blockIdx], this->m_X[blockIdx]);
 	this->expandSpectrumKernel(this->m_X[blockIdx]);
 	this->multiplyKernel(this->m_X[blockIdx], this->m_H);
 	this->inverseTransform(this->m_X[blockIdx], this->m_y[blockIdx]);
+}
+
+//-------------------------------------------------------------------------------------------
+
+template<typename T>
+void FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::transformBlock(int blockIdx, const tfloat64 *in)
+{
+	transformBlockImpl(blockIdx, in);
+}
+
+//-------------------------------------------------------------------------------------------
+
+template<typename T>
+void FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::transformBlock(int blockIdx, const tfloat32 *in)
+{
+	transformBlockImpl(blockIdx, in);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -361,6 +509,25 @@ void FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::copyInputKernel(const tfloat
 	for(i = 0; i < this->m_L / 2; i++)
 	{
 		dst[i] = in[i];
+	}
+	for(; i < this->m_N / 2; i++)
+	{
+		dst[i] = T(0);
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+
+template<typename T>
+void FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::copyInputKernel(const tfloat32 *in, T *dst)
+{
+	int i;
+
+	// The input block is m_L / 2 samples: float input converted to T, no temporary
+	// buffer, zero padded up to m_N / 2.
+	for(i = 0; i < this->m_L / 2; i++)
+	{
+		dst[i] = T(in[i]);
 	}
 	for(; i < this->m_N / 2; i++)
 	{
@@ -395,62 +562,66 @@ template<typename T>
 bool FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::computeFilterSpectrum(const tfloat64 *firFilter)
 {
 	// The filter is NOT zero stuffed: H = 2 / N * DFT_N(padded filter), replacing the
-	// run time out *= 2.0 of the radix-2 class. m_in[0] holds only N / 2 samples, so
-	// this needs a temporary N point plan on temporary buffers.
-	T *tempIn;
-	T *tempX;
-	typename FFWTraits<T>::plan tempPlan;
+	// run time out *= 2.0 of the radix-2 class. The spectrum is computed in DOUBLE in
+	// both modes: a temporary N point double plan on temporary double buffers
+	// (m_in[0] holds only N / 2), scaled in double, cast to T only when stored into
+	// m_H.
+	tfloat64 *tempIn;
+	tfloat64 *tempX;
+	typename FFWTraits<tfloat64>::plan tempPlan;
 
-	tempIn = FFWTraits<T>::allocReal(this->m_N);
-	tempX = FFWTraits<T>::allocComplex(this->m_Nout);
+	tempIn = FFWTraits<tfloat64>::allocReal(this->m_N);
+	tempX = FFWTraits<tfloat64>::allocComplex(this->m_Nout);
 	if(tempIn == NULL || tempX == NULL)
 	{
 		if(tempIn != NULL)
 		{
-			FFWTraits<T>::free(tempIn);
+			FFWTraits<tfloat64>::free(tempIn);
 		}
 		if(tempX != NULL)
 		{
-			FFWTraits<T>::free(tempX);
+			FFWTraits<tfloat64>::free(tempX);
 		}
 		return false;
 	}
 
-	this->padFilter(firFilter, tempIn);
+	padFilterDouble(firFilter, this->m_M, this->m_N, tempIn);
 
 	{
 		std::lock_guard<std::mutex> lock(s_plannerMutex);
-		tempPlan = FFWTraits<T>::planR2C(this->m_N, tempIn, tempX, c_plannerFlags);
+		tempPlan = FFWTraits<tfloat64>::planR2C(this->m_N, tempIn, tempX, c_plannerFlags);
 	}
 	if(tempPlan == NULL)
 	{
-		FFWTraits<T>::free(tempIn);
-		FFWTraits<T>::free(tempX);
+		FFWTraits<tfloat64>::free(tempIn);
+		FFWTraits<tfloat64>::free(tempX);
 		return false;
 	}
 
-	FFWTraits<T>::executeR2C(tempPlan, tempIn, tempX);
+	FFWTraits<tfloat64>::executeR2C(tempPlan, tempIn, tempX);
 
 	{
 		std::lock_guard<std::mutex> lock(s_plannerMutex);
-		FFWTraits<T>::destroyPlan(tempPlan);
+		FFWTraits<tfloat64>::destroyPlan(tempPlan);
 	}
 
 	this->scaleCopySpectrum(tempX, this->m_H, 2.0 / this->m_N);
 
-	FFWTraits<T>::free(tempIn);
-	FFWTraits<T>::free(tempX);
+	FFWTraits<tfloat64>::free(tempIn);
+	FFWTraits<tfloat64>::free(tempX);
 
 	return true;
 }
 
 //-------------------------------------------------------------------------------------------
-// The double instantiations. The float classes instantiate these templates again for
-// tfloat32 with FFWTraits<tfloat32>.
+// The instantiations. The float classes are the tfloat32 ones: the same templates
+// with FFWTraits<tfloat32> on the fftwf_ functions.
 //-------------------------------------------------------------------------------------------
 
 template class ENGINE_EXPORT FIRConvolutionAddOverlapFFTWT<tfloat64>;
+template class ENGINE_EXPORT FIRConvolutionAddOverlapFFTWT<tfloat32>;
 template class ENGINE_EXPORT FIRConvolutionAddOverlapFFTWOctaveUpscaleT<tfloat64>;
+template class ENGINE_EXPORT FIRConvolutionAddOverlapFFTWOctaveUpscaleT<tfloat32>;
 
 //-------------------------------------------------------------------------------------------
 } // namespace engine

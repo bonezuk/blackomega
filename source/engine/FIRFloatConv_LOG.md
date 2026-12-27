@@ -3,7 +3,7 @@
 ## STATE
 
 - Machine: MacBookPro-M1Pro. Task: FIR float mode for FFTW/SIMD overlap-add convolution.
-- Steps done: 0, 1, 2. Next: step 3 (float FFTW classes, both input types).
+- Steps done: 0, 1, 2, 3. Next: step 4 (SIMD float classes).
 - fftw3f built from the one fetched source tree, second add_subdirectory; dual-arch
   (x86_64 arm64) in build/Omega/Release. Side effect: OmegaEnviroment.cmake calls
   find_package(Threads REQUIRED) project-wide, so FFTW's if(Threads_FOUND) also builds
@@ -85,3 +85,21 @@ the recorded baseline.
 - Gate A: 56 passed. Gate B: 4 passed. Gate C (x86_64): 31 passed. outputHash printed
   exactly the 24 hashes above, arm64 and x86_64.
 - Note: the traits name is FFWTraits (spec spelling); an earlier draft mixed FFTWTraits in.
+
+## Step 3 - FFTW float classes, double or float input in both modes
+
+- FFWTraits<tfloat32> added. Both FFTW classes get double and float overloads of
+  transformBlock / processBatch / process; one private member template transformBlockImpl<InT>
+  holds the pipeline, copyInputKernel is the only conversion point (T(in[i]), then zero pad;
+  octave overrides both overloads with m_L/2 copy, m_N/2 pad). overlapAdd stays T*.
+- Filter spectrum unified: both classes compute it in a temporary double plan (padFilterDouble
+  into temp double buffers, FFWTraits<tfloat64> under s_plannerMutex), scale in double, and
+  cast to T only in scaleCopySpectrum. All 24 double hashes printed unchanged, both arches;
+  no revert of the double path needed.
+- New test FIRConvolutionAddOverlapFFTWFloatTest.cxx: the 11 FFTW tests again on the Float
+  classes plus inputTypesMatch (double and float overload bit identical on float-representable
+  input); listed in source/test/CMakeLists.txt. DoubleMode test gains floatInputFFTW (same on
+  the double classes). Float-vs-double comparisons use 2e-6 * max(1, P), P pre-scanned from the
+  expected WAV with a temporary Codec; float-vs-float stays EXPECT_EQ.
+- Gates: A 56 passed. B 17 passed (3 FFTWBuildFloat + 2 DoubleMode + 12 FFTWFloat).
+  C 71 passed (x86_64, minus FFTWBuild.*). outputHash printed exactly the 24 hashes above.
