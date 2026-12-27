@@ -3,13 +3,11 @@
 ## STATE
 
 - Machine: MacBookPro-M1Pro. Task: Apple vDSP inside the FFTW FIR overlap-add classes.
-- Steps done: 0, 1, 2. Next: step 3 (vDSP the macOS default, tests against FFTW).
-- Default library: FFTW everywhere (vDSP becomes the macOS default in step 3).
+- Steps done: 0, 1, 2, 3. Next: step 4 (benchmark vDSP against FFTW).
+- Default library: vDSP on macOS, FFTW elsewhere; --fft=fftw forces FFTW.
 - Step 0: gate A 91 passed, 0 failed; the 12 arm64 hashes printed match FIRFloatConv_LOG.md.
-- Step 1: gate A 91 passed (hashes unchanged), gate C 4 FFTvDSP tests passed,
-  gate D (x86_64) 66 passed.
-- Step 2: gates A (fftw) and A (vdsp) 91 passed each; all 24 hashes unchanged with
-  FFTW; C 4 passed; D (x86_64) 66 passed, also with --fft=vdsp.
+- Step 3: A 91 (vDSP default, hashes differ, expected); B (fftw) 91, all 24 hashes
+  match FIRFloatConv_LOG.md; C 17; C (fftw) 17; D (x86_64) 79; D (fftw) 79.
 - Not run: MSVC, GCC, real Intel Mac. Check with
   --gtest_filter=FFTWBuild*:FIRConvolutionAddOverlap*:FFTvDSP*:-*speed_*
 
@@ -56,3 +54,19 @@
 - Gates: A (fftw) and A --fft=vdsp 91 each; C 4; D (x86_64) and D --fft=vdsp 66
   each. All 24 hashes with FFTW match FIRFloatConv_LOG.md.
 - Commit: "FIR vDSP step 2: choose FFTW or vDSP in the convolution classes".
+
+## Step 3 - vDSP is the macOS default, tests against FFTW (2026-12-27)
+
+- Default flip in .cxx: s_defaultFFTLibrary e_fftLibraryVDSP under OMEGA_MACOSX,
+  e_fftLibraryFFTW otherwise, with a comment (the one place).
+- New source/engine/test/FIRConvolutionAddOverlapVDSPTest.cxx (OMEGA_MACOSX only,
+  suite FIRConvolutionAddOverlapVDSP, 13 tests, in TEST_OBJECTIVE_SOURCE):
+  defaultIsVDSP (eight classes vs defaultFFTLibrary()), selection, matchesFFTW
+  Double / Float (+Octave) vs same / double class with FFTW (1e-12 / 2e-6),
+  inputTypesMatch, batch / threaded (EXPECT_EQ), nonPowerOfTwo (M=513, vDSP),
+  fallbackToFFTW (M=1001 -> FFTW; re-init -> vDSP), concurrentInit, chainAccuracy.
+- Measured: double maxErr 1.3-2.0e-15, float ~6e-7; chain -296.25 / -132.13 dB
+  (limits -250 / -115). Gates: A 91 (vDSP, hashes differ, expected); B (fftw) 91,
+  12 arm64 hashes unchanged; C 17; C (fftw) 17; D (x86_64) 79; D (fftw) 79,
+  12 x86_64 hashes unchanged; otool: Accelerate + libfftw3 + libfftw3f.
+- Commit: "FIR vDSP step 3: vDSP is the default on macOS, tests against FFTW".

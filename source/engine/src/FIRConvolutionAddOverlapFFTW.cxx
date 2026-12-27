@@ -28,10 +28,15 @@ static const unsigned int c_plannerFlags = FFTW_ESTIMATE;
 //-------------------------------------------------------------------------------------------
 // The FFT library choice: one std::atomic behind plain ENGINE_EXPORT functions, so
 // that double and float share one default. This initialiser is the one place that
-// sets the default.
+// sets the default: vDSP on macOS (Apple's DFT, faster there), FFTW everywhere
+// else.
 //-------------------------------------------------------------------------------------------
 
+#if defined(OMEGA_MACOSX)
+static std::atomic<int> s_defaultFFTLibrary(e_fftLibraryVDSP);
+#else
 static std::atomic<int> s_defaultFFTLibrary(e_fftLibraryFFTW);
+#endif
 
 bool isFFTLibraryAvailable(FFTLibrary library)
 {
