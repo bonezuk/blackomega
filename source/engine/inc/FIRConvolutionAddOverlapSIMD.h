@@ -16,9 +16,10 @@ namespace engine
 //-------------------------------------------------------------------------------------------
 
 //---------------------------------------------------------------------------
-// FIRConvolutionAddOverlapSIMD: the FFTW class with the arithmetic done BETWEEN and
-// AROUND the FFTW calls replaced by Highway SIMD (dynamic dispatch, width agnostic,
-// ScalableTag<double>, following SDMTrellisSIMD.cxx).
+// FIRConvolutionAddOverlapSIMDT: the FFTW class template with the arithmetic done BETWEEN
+// and AROUND the FFTW calls replaced by Highway SIMD (dynamic dispatch, width agnostic,
+// ScalableTag<T>, following SDMTrellisSIMD.cxx). FIRConvolutionAddOverlapSIMD (typedef
+// below) is the double class; the float classes instantiate the template for tfloat32.
 //
 // The FFTs stay with FFTW: no transform is implemented, overridden or wrapped here.
 // The forward and inverse FFTs, the plans, the buffers, init and the transformBlock /
@@ -34,18 +35,19 @@ namespace engine
 // arguments, so transformBlock stays thread safe for distinct blockIdx.
 //---------------------------------------------------------------------------
 
-class ENGINE_EXPORT FIRConvolutionAddOverlapSIMD : public FIRConvolutionAddOverlapFFTW
+template<typename T>
+class FIRConvolutionAddOverlapSIMDT : public FIRConvolutionAddOverlapFFTWT<T>
 {
 	public:
-		FIRConvolutionAddOverlapSIMD();
-		virtual ~FIRConvolutionAddOverlapSIMD();
+		FIRConvolutionAddOverlapSIMDT();
+		virtual ~FIRConvolutionAddOverlapSIMDT();
 
 		// Force the base (FFTW class) kernels; tests use this to check the fallback
 		// path. Default true.
 		void setSIMDEnabled(bool enabled);
 		bool isSIMDEnabled() const;
 
-		// The Highway target the kernels dispatch to, and its lanes of double.
+		// The Highway target the kernels dispatch to, and its lanes of T.
 		static const char *simdTargetName();
 		static int simdLanes();
 
@@ -58,13 +60,21 @@ class ENGINE_EXPORT FIRConvolutionAddOverlapSIMD : public FIRConvolutionAddOverl
 		static void simdSetTarget(int64_t target);
 
 	protected:
-		virtual void copyInputKernel(const tfloat64 *in, tfloat64 *dst);
-		virtual void multiplyKernel(tfloat64 *X, const tfloat64 *H);
-		virtual void overlapStageKernel(tfloat64 *y, tfloat64 *tail, tfloat64 *out);
+		virtual void copyInputKernel(const tfloat64 *in, T *dst);
+		virtual void multiplyKernel(T *X, const T *H);
+		virtual void overlapStageKernel(T *y, T *tail, T *out);
 
 	private:
 		bool m_simdEnabled;
 };
+
+typedef FIRConvolutionAddOverlapSIMDT<tfloat64> FIRConvolutionAddOverlapSIMD;
+
+#if !defined(OMEGA_WIN32)
+extern template class FIRConvolutionAddOverlapSIMDT<tfloat64>;
+#elif !defined(OMEGA_ENGINE_DLL)
+extern template class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDT<tfloat64>;
+#endif
 
 //---------------------------------------------------------------------------
 // The octave upscale class: the same kernels, with the spectrum expansion fused with
@@ -74,11 +84,12 @@ class ENGINE_EXPORT FIRConvolutionAddOverlapSIMD : public FIRConvolutionAddOverl
 // multiplyKernel (fused), inverseTransform.
 //---------------------------------------------------------------------------
 
-class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDOctaveUpscale : public FIRConvolutionAddOverlapFFTWOctaveUpscale
+template<typename T>
+class FIRConvolutionAddOverlapSIMDOctaveUpscaleT : public FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>
 {
 	public:
-		FIRConvolutionAddOverlapSIMDOctaveUpscale();
-		virtual ~FIRConvolutionAddOverlapSIMDOctaveUpscale();
+		FIRConvolutionAddOverlapSIMDOctaveUpscaleT();
+		virtual ~FIRConvolutionAddOverlapSIMDOctaveUpscaleT();
 
 		void setSIMDEnabled(bool enabled);
 		bool isSIMDEnabled() const;
@@ -86,22 +97,30 @@ class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDOctaveUpscale : public FIRConvol
 		static const char *simdTargetName();
 		static int simdLanes();
 
-		// See FIRConvolutionAddOverlapSIMD::simdSupportedTargets / simdSetTarget.
+		// See FIRConvolutionAddOverlapSIMDT::simdSupportedTargets / simdSetTarget.
 		static std::vector<int64_t> simdSupportedTargets();
 		static void simdSetTarget(int64_t target);
 
 	protected:
-		virtual void copyInputKernel(const tfloat64 *in, tfloat64 *dst);
+		virtual void copyInputKernel(const tfloat64 *in, T *dst);
 		// Fused octave upscale spectrum expansion and multiply: X[k] = conj(X[m_N / 2 - k]) * H[k]
 		// for the upper half, X[k] *= H[k] for the lower half.
-		virtual void multiplyKernel(tfloat64 *X, const tfloat64 *H);
+		virtual void multiplyKernel(T *X, const T *H);
 		// No-op when the fused multiply runs: the expansion happens there instead.
-		virtual void expandSpectrumKernel(tfloat64 *X);
-		virtual void overlapStageKernel(tfloat64 *y, tfloat64 *tail, tfloat64 *out);
+		virtual void expandSpectrumKernel(T *X);
+		virtual void overlapStageKernel(T *y, T *tail, T *out);
 
 	private:
 		bool m_simdEnabled;
 };
+
+typedef FIRConvolutionAddOverlapSIMDOctaveUpscaleT<tfloat64> FIRConvolutionAddOverlapSIMDOctaveUpscale;
+
+#if !defined(OMEGA_WIN32)
+extern template class FIRConvolutionAddOverlapSIMDOctaveUpscaleT<tfloat64>;
+#elif !defined(OMEGA_ENGINE_DLL)
+extern template class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDOctaveUpscaleT<tfloat64>;
+#endif
 
 //-------------------------------------------------------------------------------------------
 }

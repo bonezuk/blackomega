@@ -3,7 +3,7 @@
 ## STATE
 
 - Machine: MacBookPro-M1Pro. Task: FIR float mode for FFTW/SIMD overlap-add convolution.
-- Steps done: 0, 1. Next: step 2 (templates, double behaviour unchanged).
+- Steps done: 0, 1, 2. Next: step 3 (float FFTW classes, both input types).
 - fftw3f built from the one fetched source tree, second add_subdirectory; dual-arch
   (x86_64 arm64) in build/Omega/Release. Side effect: OmegaEnviroment.cmake calls
   find_package(Threads REQUIRED) project-wide, so FFTW's if(Threads_FOUND) also builds
@@ -66,3 +66,22 @@ the recorded baseline.
 - Learned: FFTW's threads target follows if(Threads_FOUND), which the project-wide
   find_package(Threads REQUIRED) in OmegaEnviroment.cmake makes true for both builds,
   so fftw3f_threads is built too. Harmless; left alone.
+
+## Step 2 - templates, double behaviour unchanged
+
+- Base, FFTW and SIMD classes are class templates on T (…BaseT, …FFTWT, …FFTWOctaveUpscaleT,
+  …SIMDT, …SIMDOctaveUpscaleT); old names are typedefs of the tfloat64 instantiations.
+  Members in the .cxx, explicit instantiation `template class ENGINE_EXPORT …<tfloat64>`
+  at the end, extern template block after each class per the spec's exact form.
+- FFTW calls through FFWTraits<T> in FIRConvolutionAddOverlapFFTW.h (tfloat64 specialisation;
+  plan/complex types + the eight static functions). Planner mutex and FFTW_ESTIMATE unchanged;
+  forwardTransform / inverseTransform still final. Radix-2 classes untouched apart from the
+  base typedef.
+- Highway: each kernel once as a template on T with hn::ScalableTag<T> in HWY_NAMESPACE plus
+  a _F64 wrapper exported by HWY_EXPORT; HWY_ONCE has the dispatch helpers overloaded on the
+  pointer type (firConvCopyInput / firConvMultiply / firConvOverlapStage / firConvOctaveMultiply /
+  firConvLanes); the class templates call those. Scalar/EMU128 fallback and setSIMDEnabled
+  semantics unchanged.
+- Gate A: 56 passed. Gate B: 4 passed. Gate C (x86_64): 31 passed. outputHash printed
+  exactly the 24 hashes above, arm64 and x86_64.
+- Note: the traits name is FFWTraits (spec spelling); an earlier draft mixed FFTWTraits in.

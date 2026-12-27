@@ -1,13 +1,14 @@
 //-------------------------------------------------------------------------------------------
 // FIRConvolutionAddOverlapSIMD.cxx - Highway kernels for the FFTW convolution classes.
 //
-// The FFT work stays with FFTW (inherited from FIRConvolutionAddOverlapFFTW); only the
+// The FFT work stays with FFTW (inherited from FIRConvolutionAddOverlapFFTWT); only the
 // kernels between and around the FFTW calls are replaced here, following the dynamic
 // dispatch pattern of SDMTrellisSIMD.cxx:
 //
-//   - every kernel is compiled once per target into omega::engine::HWY_NAMESPACE
-//     (N_SSE2, N_SSSE3, N_SSE4, ...) with a D-free signature: hn::ScalableTag<double>
-//     resolves per pass to that target's full width vector (SSE4: 2 double lanes),
+//   - every kernel is a template on the arithmetic type T inside omega::engine::
+//     HWY_NAMESPACE (N_SSE2, N_SSSE3, N_SSE4, ...), compiled once per target with
+//     hn::ScalableTag<T> resolving per pass to that target's full width vector, plus a
+//     plain wrapper per type (..._F64) because HWY_EXPORT cannot take a template,
 //   - HWY_EXPORT builds the dispatch tables, HWY_DYNAMIC_DISPATCH picks the entry for
 //     the CPU the program runs on,
 //   - the vector code is width agnostic: the same source runs unchanged on SSE2 (2
@@ -41,15 +42,18 @@ namespace HWY_NAMESPACE
 namespace hn = hwy::HWY_NAMESPACE;
 
 //-------------------------------------------------------------------------------------------
-// Shared kernels. No template parameter D: hn::ScalableTag<double> resolves per pass
-// to the full width tag of that pass, so the signatures are identical everywhere and
-// HWY_EXPORT can build one dispatch table per kernel.
+// Shared kernels. A template on T, the arithmetic type: hn::ScalableTag<T> resolves per
+// pass to the full width tag of that pass, so the signatures are identical everywhere.
+// HWY_EXPORT cannot take a template, so each kernel has a plain wrapper per type
+// (..._F64) that the dispatch tables are built from; the wrappers just call the
+// template. The tfloat32 wrappers (..._F32) come with the float classes.
 
 //-------------------------------------------------------------------------------------------
 // dst[0 .. copyLen) = in[0 .. copyLen); dst[copyLen .. totalLen) = 0.
-void firConvCopyInputKernel_Impl(const tfloat64 *in, tfloat64 *dst, int copyLen, int totalLen)
+template<typename T>
+void firConvCopyInputKernel_Impl(const T *in, T *dst, int copyLen, int totalLen)
 {
-	hn::ScalableTag<double> d;
+	hn::ScalableTag<T> d;
 	const int lanes = static_cast<int>(hn::Lanes(d));
 	int i = 0;
 
@@ -72,15 +76,21 @@ void firConvCopyInputKernel_Impl(const tfloat64 *in, tfloat64 *dst, int copyLen,
 	}
 	for(; i < totalLen; i++)
 	{
-		dst[i] = 0.0;
+		dst[i] = T(0);
 	}
+}
+
+void firConvCopyInputKernel_Impl_F64(const tfloat64 *in, tfloat64 *dst, int copyLen, int totalLen)
+{
+	firConvCopyInputKernel_Impl<tfloat64>(in, dst, copyLen, totalLen);
 }
 
 //-------------------------------------------------------------------------------------------
 // In place X[k] *= H[k] over noBins interleaved complex bins.
-void firConvMultiplyKernel_Impl(tfloat64 *X, const tfloat64 *H, int noBins)
+template<typename T>
+void firConvMultiplyKernel_Impl(T *X, const T *H, int noBins)
 {
-	hn::ScalableTag<double> d;
+	hn::ScalableTag<T> d;
 	const int lanes = static_cast<int>(hn::Lanes(d));
 	const auto zero = hn::Zero(d);
 	int i = 0;
@@ -101,7 +111,7 @@ void firConvMultiplyKernel_Impl(tfloat64 *X, const tfloat64 *H, int noBins)
 	}
 	for(; i < noBins; i++)
 	{
-		tfloat64 t[2];
+		T t[2];
 		t[0] = (X[2 * i] * H[2 * i]) - (X[2 * i + 1] * H[2 * i + 1]);
 		t[1] = (X[2 * i] * H[2 * i + 1]) + (X[2 * i + 1] * H[2 * i]);
 		X[2 * i] = t[0];
@@ -109,13 +119,19 @@ void firConvMultiplyKernel_Impl(tfloat64 *X, const tfloat64 *H, int noBins)
 	}
 }
 
+void firConvMultiplyKernel_Impl_F64(tfloat64 *X, const tfloat64 *H, int noBins)
+{
+	firConvMultiplyKernel_Impl<tfloat64>(X, H, noBins);
+}
+
 //-------------------------------------------------------------------------------------------
 // The overlap stage for one block, same semantics as the base class kernel:
 // y[i] += tail[i] for i < tailLen; out[0 .. blockLen) = y[0 .. blockLen);
 // tail[j] = y[fftLen - tailLen + j] for j < tailLen (the base reads y[m_N + 1 - m_M + j]).
-void firConvOverlapStageKernel_Impl(tfloat64 *y, tfloat64 *tail, tfloat64 *out, int tailLen, int blockLen, int fftLen)
+template<typename T>
+void firConvOverlapStageKernel_Impl(T *y, T *tail, T *out, int tailLen, int blockLen, int fftLen)
 {
-	hn::ScalableTag<double> d;
+	hn::ScalableTag<T> d;
 	const int lanes = static_cast<int>(hn::Lanes(d));
 	int i;
 
@@ -150,6 +166,11 @@ void firConvOverlapStageKernel_Impl(tfloat64 *y, tfloat64 *tail, tfloat64 *out, 
 	}
 }
 
+void firConvOverlapStageKernel_Impl_F64(tfloat64 *y, tfloat64 *tail, tfloat64 *out, int tailLen, int blockLen, int fftLen)
+{
+	firConvOverlapStageKernel_Impl<tfloat64>(y, tail, out, tailLen, blockLen, fftLen);
+}
+
 //-------------------------------------------------------------------------------------------
 // Octave upscale: fused spectrum expansion and filter multiply over the m_Nout =
 // fftLen / 2 + 1 interleaved bins of an N point spectrum.
@@ -161,20 +182,26 @@ void firConvOverlapStageKernel_Impl(tfloat64 *y, tfloat64 *tail, tfloat64 *out, 
 // wrote and that are not multiplied yet, because the lower half runs afterwards.
 // The lower half bins 0 .. (N / 2) / 2 are the plain complex multiply, the same
 // shared vector loop as the non-octave class.
-void firConvOctaveMultiplyKernel_Impl(tfloat64 *X, const tfloat64 *H, int fftLen)
+template<typename T>
+void firConvOctaveMultiplyKernel_Impl(T *X, const T *H, int fftLen)
 {
 	int i;
 	const int halfLen = fftLen / 2;
 
 	for(i = (halfLen / 2) + 1; i <= halfLen; i++)
 	{
-		const tfloat64 srcRe = X[fftLen - 2 * i];
-		const tfloat64 srcIm = X[fftLen - 2 * i + 1];
+		const T srcRe = X[fftLen - 2 * i];
+		const T srcIm = X[fftLen - 2 * i + 1];
 		X[2 * i] = srcRe * H[2 * i] + srcIm * H[2 * i + 1];
 		X[2 * i + 1] = srcRe * H[2 * i + 1] - srcIm * H[2 * i];
 	}
 
-	firConvMultiplyKernel_Impl(X, H, (halfLen / 2) + 1);
+	firConvMultiplyKernel_Impl<T>(X, H, (halfLen / 2) + 1);
+}
+
+void firConvOctaveMultiplyKernel_Impl_F64(tfloat64 *X, const tfloat64 *H, int fftLen)
+{
+	firConvOctaveMultiplyKernel_Impl<tfloat64>(X, H, fftLen);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -194,10 +221,16 @@ const char *firConvTargetName_Impl()
 	return hwy::TargetName(HWY_TARGET);
 }
 
+template<typename T>
 int firConvLanes_Impl()
 {
-	hn::ScalableTag<double> d;
+	hn::ScalableTag<T> d;
 	return static_cast<int>(hn::Lanes(d));
+}
+
+int firConvLanes_Impl_F64()
+{
+	return firConvLanes_Impl<tfloat64>();
 }
 
 //-------------------------------------------------------------------------------------------
@@ -213,181 +246,242 @@ namespace omega
 namespace engine
 {
 
-HWY_EXPORT(firConvCopyInputKernel_Impl);
-HWY_EXPORT(firConvMultiplyKernel_Impl);
-HWY_EXPORT(firConvOverlapStageKernel_Impl);
-HWY_EXPORT(firConvOctaveMultiplyKernel_Impl);
+HWY_EXPORT(firConvCopyInputKernel_Impl_F64);
+HWY_EXPORT(firConvMultiplyKernel_Impl_F64);
+HWY_EXPORT(firConvOverlapStageKernel_Impl_F64);
+HWY_EXPORT(firConvOctaveMultiplyKernel_Impl_F64);
 HWY_EXPORT(firConvIsSIMDTarget_Impl);
 HWY_EXPORT(firConvTargetName_Impl);
-HWY_EXPORT(firConvLanes_Impl);
+HWY_EXPORT(firConvLanes_Impl_F64);
 
 //-------------------------------------------------------------------------------------------
-// FIRConvolutionAddOverlapSIMD: the same kernels as the FFTW class, replaced by the
-// dispatched Highway implementations. The dispatch check is not cached in a member
-// because tests change the supported targets after construction.
+// The dispatch helpers: one name per kernel, overloaded on the pointer type; each
+// calls HWY_DYNAMIC_DISPATCH of the wrapper of that type. The class template calls
+// these; the tfloat32 overloads come with the float classes.
+static void firConvCopyInput(const tfloat64 *in, tfloat64 *dst, int copyLen, int totalLen)
+{
+	HWY_DYNAMIC_DISPATCH(firConvCopyInputKernel_Impl_F64)(in, dst, copyLen, totalLen);
+}
 
-FIRConvolutionAddOverlapSIMD::FIRConvolutionAddOverlapSIMD() :
+static void firConvMultiply(tfloat64 *X, const tfloat64 *H, int noBins)
+{
+	HWY_DYNAMIC_DISPATCH(firConvMultiplyKernel_Impl_F64)(X, H, noBins);
+}
+
+static void firConvOverlapStage(tfloat64 *y, tfloat64 *tail, tfloat64 *out, int tailLen, int blockLen, int fftLen)
+{
+	HWY_DYNAMIC_DISPATCH(firConvOverlapStageKernel_Impl_F64)(y, tail, out, tailLen, blockLen, fftLen);
+}
+
+static void firConvOctaveMultiply(tfloat64 *X, const tfloat64 *H, int fftLen)
+{
+	HWY_DYNAMIC_DISPATCH(firConvOctaveMultiplyKernel_Impl_F64)(X, H, fftLen);
+}
+
+// Lanes of hn::ScalableTag<T>, selected by a typed null pointer.
+static int firConvLanes(const tfloat64 *)
+{
+	return HWY_DYNAMIC_DISPATCH(firConvLanes_Impl_F64)();
+}
+
+//-------------------------------------------------------------------------------------------
+// FIRConvolutionAddOverlapSIMDT: the same kernels as the FFTW class template, replaced
+// by the dispatched Highway implementations. The dispatch check is not cached in a
+// member because tests change the supported targets after construction.
+
+template<typename T>
+FIRConvolutionAddOverlapSIMDT<T>::FIRConvolutionAddOverlapSIMDT() :
 	m_simdEnabled(true)
 {
 }
 
-FIRConvolutionAddOverlapSIMD::~FIRConvolutionAddOverlapSIMD()
+template<typename T>
+FIRConvolutionAddOverlapSIMDT<T>::~FIRConvolutionAddOverlapSIMDT()
 {
 }
 
-void FIRConvolutionAddOverlapSIMD::setSIMDEnabled(bool enabled)
+template<typename T>
+void FIRConvolutionAddOverlapSIMDT<T>::setSIMDEnabled(bool enabled)
 {
 	m_simdEnabled = enabled;
 }
 
-bool FIRConvolutionAddOverlapSIMD::isSIMDEnabled() const
+template<typename T>
+bool FIRConvolutionAddOverlapSIMDT<T>::isSIMDEnabled() const
 {
 	return m_simdEnabled;
 }
 
-const char *FIRConvolutionAddOverlapSIMD::simdTargetName()
+template<typename T>
+const char *FIRConvolutionAddOverlapSIMDT<T>::simdTargetName()
 {
 	return HWY_DYNAMIC_DISPATCH(firConvTargetName_Impl)();
 }
 
-int FIRConvolutionAddOverlapSIMD::simdLanes()
+template<typename T>
+int FIRConvolutionAddOverlapSIMDT<T>::simdLanes()
 {
-	return HWY_DYNAMIC_DISPATCH(firConvLanes_Impl)();
+	return firConvLanes((const T *)NULL);
 }
 
-std::vector<int64_t> FIRConvolutionAddOverlapSIMD::simdSupportedTargets()
+template<typename T>
+std::vector<int64_t> FIRConvolutionAddOverlapSIMDT<T>::simdSupportedTargets()
 {
 	return hwy::SupportedAndGeneratedTargets();
 }
 
-void FIRConvolutionAddOverlapSIMD::simdSetTarget(int64_t target)
+template<typename T>
+void FIRConvolutionAddOverlapSIMDT<T>::simdSetTarget(int64_t target)
 {
 	hwy::SetSupportedTargetsForTest(target);
 }
 
-void FIRConvolutionAddOverlapSIMD::copyInputKernel(const tfloat64 *in, tfloat64 *dst)
+template<typename T>
+void FIRConvolutionAddOverlapSIMDT<T>::copyInputKernel(const tfloat64 *in, T *dst)
 {
 	if(m_simdEnabled && HWY_DYNAMIC_DISPATCH(firConvIsSIMDTarget_Impl)())
 	{
-		HWY_DYNAMIC_DISPATCH(firConvCopyInputKernel_Impl)(in, dst, m_L, m_N);
+		firConvCopyInput(in, dst, this->m_L, this->m_N);
 	}
 	else
 	{
-		FIRConvolutionAddOverlapFFTW::copyInputKernel(in, dst);
+		FIRConvolutionAddOverlapFFTWT<T>::copyInputKernel(in, dst);
 	}
 }
 
-void FIRConvolutionAddOverlapSIMD::multiplyKernel(tfloat64 *X, const tfloat64 *H)
+template<typename T>
+void FIRConvolutionAddOverlapSIMDT<T>::multiplyKernel(T *X, const T *H)
 {
 	if(m_simdEnabled && HWY_DYNAMIC_DISPATCH(firConvIsSIMDTarget_Impl)())
 	{
-		HWY_DYNAMIC_DISPATCH(firConvMultiplyKernel_Impl)(X, H, m_Nout);
+		firConvMultiply(X, H, this->m_Nout);
 	}
 	else
 	{
-		FIRConvolutionAddOverlapFFTW::multiplyKernel(X, H);
+		FIRConvolutionAddOverlapFFTWT<T>::multiplyKernel(X, H);
 	}
 }
 
-void FIRConvolutionAddOverlapSIMD::overlapStageKernel(tfloat64 *y, tfloat64 *tail, tfloat64 *out)
+template<typename T>
+void FIRConvolutionAddOverlapSIMDT<T>::overlapStageKernel(T *y, T *tail, T *out)
 {
 	if(m_simdEnabled && HWY_DYNAMIC_DISPATCH(firConvIsSIMDTarget_Impl)())
 	{
-		HWY_DYNAMIC_DISPATCH(firConvOverlapStageKernel_Impl)(y, tail, out, m_M - 1, m_L, m_N);
+		firConvOverlapStage(y, tail, out, this->m_M - 1, this->m_L, this->m_N);
 	}
 	else
 	{
-		FIRConvolutionAddOverlapFFTW::overlapStageKernel(y, tail, out);
+		FIRConvolutionAddOverlapFFTWT<T>::overlapStageKernel(y, tail, out);
 	}
 }
 
 //-------------------------------------------------------------------------------------------
-// FIRConvolutionAddOverlapSIMDOctaveUpscale: the same, with the fused octave multiply
+// FIRConvolutionAddOverlapSIMDOctaveUpscaleT: the same, with the fused octave multiply
 // and a no-op spectrum expansion (the expansion happens in the fused multiply).
 
-FIRConvolutionAddOverlapSIMDOctaveUpscale::FIRConvolutionAddOverlapSIMDOctaveUpscale() :
+template<typename T>
+FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::FIRConvolutionAddOverlapSIMDOctaveUpscaleT() :
 	m_simdEnabled(true)
 {
 }
 
-FIRConvolutionAddOverlapSIMDOctaveUpscale::~FIRConvolutionAddOverlapSIMDOctaveUpscale()
+template<typename T>
+FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::~FIRConvolutionAddOverlapSIMDOctaveUpscaleT()
 {
 }
 
-void FIRConvolutionAddOverlapSIMDOctaveUpscale::setSIMDEnabled(bool enabled)
+template<typename T>
+void FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::setSIMDEnabled(bool enabled)
 {
 	m_simdEnabled = enabled;
 }
 
-bool FIRConvolutionAddOverlapSIMDOctaveUpscale::isSIMDEnabled() const
+template<typename T>
+bool FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::isSIMDEnabled() const
 {
 	return m_simdEnabled;
 }
 
-const char *FIRConvolutionAddOverlapSIMDOctaveUpscale::simdTargetName()
+template<typename T>
+const char *FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::simdTargetName()
 {
 	return HWY_DYNAMIC_DISPATCH(firConvTargetName_Impl)();
 }
 
-int FIRConvolutionAddOverlapSIMDOctaveUpscale::simdLanes()
+template<typename T>
+int FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::simdLanes()
 {
-	return HWY_DYNAMIC_DISPATCH(firConvLanes_Impl)();
+	return firConvLanes((const T *)NULL);
 }
 
-std::vector<int64_t> FIRConvolutionAddOverlapSIMDOctaveUpscale::simdSupportedTargets()
+template<typename T>
+std::vector<int64_t> FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::simdSupportedTargets()
 {
 	return hwy::SupportedAndGeneratedTargets();
 }
 
-void FIRConvolutionAddOverlapSIMDOctaveUpscale::simdSetTarget(int64_t target)
+template<typename T>
+void FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::simdSetTarget(int64_t target)
 {
 	hwy::SetSupportedTargetsForTest(target);
 }
 
-void FIRConvolutionAddOverlapSIMDOctaveUpscale::copyInputKernel(const tfloat64 *in, tfloat64 *dst)
+template<typename T>
+void FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::copyInputKernel(const tfloat64 *in, T *dst)
 {
 	if(m_simdEnabled && HWY_DYNAMIC_DISPATCH(firConvIsSIMDTarget_Impl)())
 	{
-		HWY_DYNAMIC_DISPATCH(firConvCopyInputKernel_Impl)(in, dst, m_L / 2, m_N / 2);
+		firConvCopyInput(in, dst, this->m_L / 2, this->m_N / 2);
 	}
 	else
 	{
-		FIRConvolutionAddOverlapFFTWOctaveUpscale::copyInputKernel(in, dst);
+		FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::copyInputKernel(in, dst);
 	}
 }
 
-void FIRConvolutionAddOverlapSIMDOctaveUpscale::multiplyKernel(tfloat64 *X, const tfloat64 *H)
+template<typename T>
+void FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::multiplyKernel(T *X, const T *H)
 {
 	if(m_simdEnabled && HWY_DYNAMIC_DISPATCH(firConvIsSIMDTarget_Impl)())
 	{
-		HWY_DYNAMIC_DISPATCH(firConvOctaveMultiplyKernel_Impl)(X, H, m_N);
+		firConvOctaveMultiply(X, H, this->m_N);
 	}
 	else
 	{
-		FIRConvolutionAddOverlapFFTWOctaveUpscale::multiplyKernel(X, H);
+		FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::multiplyKernel(X, H);
 	}
 }
 
-void FIRConvolutionAddOverlapSIMDOctaveUpscale::expandSpectrumKernel(tfloat64 *X)
+template<typename T>
+void FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::expandSpectrumKernel(T *X)
 {
 	// No-op when the fused multiply runs: the expansion happens there instead.
 	if(!(m_simdEnabled && HWY_DYNAMIC_DISPATCH(firConvIsSIMDTarget_Impl)()))
 	{
-		FIRConvolutionAddOverlapFFTWOctaveUpscale::expandSpectrumKernel(X);
+		FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::expandSpectrumKernel(X);
 	}
 }
 
-void FIRConvolutionAddOverlapSIMDOctaveUpscale::overlapStageKernel(tfloat64 *y, tfloat64 *tail, tfloat64 *out)
+template<typename T>
+void FIRConvolutionAddOverlapSIMDOctaveUpscaleT<T>::overlapStageKernel(T *y, T *tail, T *out)
 {
 	if(m_simdEnabled && HWY_DYNAMIC_DISPATCH(firConvIsSIMDTarget_Impl)())
 	{
-		HWY_DYNAMIC_DISPATCH(firConvOverlapStageKernel_Impl)(y, tail, out, m_M - 1, m_L, m_N);
+		firConvOverlapStage(y, tail, out, this->m_M - 1, this->m_L, this->m_N);
 	}
 	else
 	{
-		FIRConvolutionAddOverlapFFTWOctaveUpscale::overlapStageKernel(y, tail, out);
+		FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::overlapStageKernel(y, tail, out);
 	}
 }
+
+//-------------------------------------------------------------------------------------------
+// The double instantiations. The float classes instantiate these templates again for
+// tfloat32 with the ..._F32 wrappers.
+//-------------------------------------------------------------------------------------------
+
+template class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDT<tfloat64>;
+template class ENGINE_EXPORT FIRConvolutionAddOverlapSIMDOctaveUpscaleT<tfloat64>;
 
 //-------------------------------------------------------------------------------------------
 } // namespace engine

@@ -10,9 +10,9 @@ namespace engine
 //-------------------------------------------------------------------------------------------
 
 // The FFTW planner is not thread safe: instances may be created from several threads at
-// once, so every fftw_plan_* and fftw_destroy_plan call goes through this mutex. Execution
-// (fftw_execute_dft_r2c / fftw_execute_dft_c2r) needs no lock: it only touches the
-// per-block buffers of the calling thread.
+// once, so every plan and destroy_plan call of FFWTraits<T> goes through this mutex,
+// for both precisions. Execution (executeR2C / executeC2R) needs no lock: it only
+// touches the per-block buffers of the calling thread.
 static std::mutex s_plannerMutex;
 
 // Planner flags for every plan of this file. FFTW_ESTIMATE picks a plan from a heuristic
@@ -25,10 +25,11 @@ static std::mutex s_plannerMutex;
 static const unsigned int c_plannerFlags = FFTW_ESTIMATE;
 
 //-------------------------------------------------------------------------------------------
-// FIRConvolutionAddOverlapFFTW
+// FIRConvolutionAddOverlapFFTWT
 //-------------------------------------------------------------------------------------------
 
-FIRConvolutionAddOverlapFFTW::FIRConvolutionAddOverlapFFTW() :
+template<typename T>
+FIRConvolutionAddOverlapFFTWT<T>::FIRConvolutionAddOverlapFFTWT() :
 	m_maxBlocks(0),
 	m_planR2C(NULL),
 	m_planC2R(NULL),
@@ -39,14 +40,16 @@ FIRConvolutionAddOverlapFFTW::FIRConvolutionAddOverlapFFTW() :
 
 //-------------------------------------------------------------------------------------------
 
-FIRConvolutionAddOverlapFFTW::~FIRConvolutionAddOverlapFFTW()
+template<typename T>
+FIRConvolutionAddOverlapFFTWT<T>::~FIRConvolutionAddOverlapFFTWT()
 {
-	FIRConvolutionAddOverlapFFTW::done();
+	FIRConvolutionAddOverlapFFTWT<T>::done();
 }
 
 //-------------------------------------------------------------------------------------------
 
-bool FIRConvolutionAddOverlapFFTW::init(const tfloat64 *firFilter, int firSize, int outputSize, int maxBlocks)
+template<typename T>
+bool FIRConvolutionAddOverlapFFTWT<T>::init(const tfloat64 *firFilter, int firSize, int outputSize, int maxBlocks)
 {
 	int b;
 	bool res;
@@ -56,7 +59,7 @@ bool FIRConvolutionAddOverlapFFTW::init(const tfloat64 *firFilter, int firSize, 
 		return false;
 	}
 
-	if(!FIRConvolutionAddOverlapBase::init(firFilter, firSize, outputSize))
+	if(!FIRConvolutionAddOverlapBaseT<T>::init(firFilter, firSize, outputSize))
 	{
 		return false;
 	}
@@ -68,9 +71,9 @@ bool FIRConvolutionAddOverlapFFTW::init(const tfloat64 *firFilter, int firSize, 
 
 	m_maxBlocks = maxBlocks;
 
-	m_in = new tfloat64 *[m_maxBlocks];
-	m_X = new tfloat64 *[m_maxBlocks];
-	m_y = new tfloat64 *[m_maxBlocks];
+	m_in = new T *[m_maxBlocks];
+	m_X = new T *[m_maxBlocks];
+	m_y = new T *[m_maxBlocks];
 	if(m_in == NULL || m_X == NULL || m_y == NULL)
 	{
 		return false;
@@ -82,14 +85,14 @@ bool FIRConvolutionAddOverlapFFTW::init(const tfloat64 *firFilter, int firSize, 
 		m_y[b] = NULL;
 	}
 
-	// Every buffer of every block is its own fftw_alloc_* allocation, so all blocks have
+	// Every buffer of every block is its own FFWTraits<T> allocation, so all blocks have
 	// the alignment the plans are made with.
 	res = true;
 	for(b = 0; b < m_maxBlocks; b++)
 	{
-		m_in[b] = (tfloat64 *)fftw_alloc_real(forwardTransformSize());
-		m_X[b] = (tfloat64 *)fftw_alloc_complex(m_Nout);
-		m_y[b] = (tfloat64 *)fftw_alloc_real(m_N);
+		m_in[b] = FFWTraits<T>::allocReal(forwardTransformSize());
+		m_X[b] = FFWTraits<T>::allocComplex(this->m_Nout);
+		m_y[b] = FFWTraits<T>::allocReal(this->m_N);
 		res = res && (m_in[b] != NULL && m_X[b] != NULL && m_y[b] != NULL);
 	}
 	if(!res)
@@ -100,8 +103,8 @@ bool FIRConvolutionAddOverlapFFTW::init(const tfloat64 *firFilter, int firSize, 
 	// Plans, once, on block 0's buffers.
 	{
 		std::lock_guard<std::mutex> lock(s_plannerMutex);
-		m_planR2C = fftw_plan_dft_r2c_1d(forwardTransformSize(), (double *)m_in[0], (fftw_complex *)m_X[0], c_plannerFlags);
-		m_planC2R = fftw_plan_dft_c2r_1d(m_N, (fftw_complex *)m_X[0], (double *)m_y[0], c_plannerFlags);
+		m_planR2C = FFWTraits<T>::planR2C(forwardTransformSize(), m_in[0], m_X[0], c_plannerFlags);
+		m_planC2R = FFWTraits<T>::planC2R(this->m_N, m_X[0], m_y[0], c_plannerFlags);
 	}
 	if(m_planR2C == NULL || m_planC2R == NULL)
 	{
@@ -118,38 +121,43 @@ bool FIRConvolutionAddOverlapFFTW::init(const tfloat64 *firFilter, int firSize, 
 
 //-------------------------------------------------------------------------------------------
 
-bool FIRConvolutionAddOverlapFFTW::init(const tfloat64 *firFilter, int firSize, int outputSize)
+template<typename T>
+bool FIRConvolutionAddOverlapFFTWT<T>::init(const tfloat64 *firFilter, int firSize, int outputSize)
 {
 	return init(firFilter, firSize, outputSize, 1);
 }
 
 //-------------------------------------------------------------------------------------------
 
-int FIRConvolutionAddOverlapFFTW::maxBlocks() const
+template<typename T>
+int FIRConvolutionAddOverlapFFTWT<T>::maxBlocks() const
 {
 	return m_maxBlocks;
 }
 
 //-------------------------------------------------------------------------------------------
 
-int FIRConvolutionAddOverlapFFTW::inputBlockSize() const
+template<typename T>
+int FIRConvolutionAddOverlapFFTWT<T>::inputBlockSize() const
 {
-	return m_L;
+	return this->m_L;
 }
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapFFTW::transformBlock(int blockIdx, const tfloat64 *in)
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::transformBlock(int blockIdx, const tfloat64 *in)
 {
-	copyInputKernel(in, m_in[blockIdx]);
+	this->copyInputKernel(in, m_in[blockIdx]);
 	forwardTransform(m_in[blockIdx], m_X[blockIdx]);
-	multiplyKernel(m_X[blockIdx], m_H);
+	this->multiplyKernel(m_X[blockIdx], this->m_H);
 	inverseTransform(m_X[blockIdx], m_y[blockIdx]);
 }
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapFFTW::overlapAdd(tfloat64 *out, int noBlocks)
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::overlapAdd(T *out, int noBlocks)
 {
 	int b;
 
@@ -157,13 +165,14 @@ void FIRConvolutionAddOverlapFFTW::overlapAdd(tfloat64 *out, int noBlocks)
 	// block is kept for the next call.
 	for(b = 0; b < noBlocks; b++)
 	{
-		overlapStageKernel(m_y[b], m_tail, out + b * m_L);
+		this->overlapStageKernel(m_y[b], this->m_tail, out + b * this->m_L);
 	}
 }
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapFFTW::processBatch(const tfloat64 *in, tfloat64 *out, int noBlocks)
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::processBatch(const tfloat64 *in, T *out, int noBlocks)
 {
 	int b;
 
@@ -176,60 +185,67 @@ void FIRConvolutionAddOverlapFFTW::processBatch(const tfloat64 *in, tfloat64 *ou
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapFFTW::process(const tfloat64 *in, tfloat64 *out)
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::process(const tfloat64 *in, T *out)
 {
 	processBatch(in, out, 1);
 }
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapFFTW::forwardTransform(const tfloat64 *in, tfloat64 *X)
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::forwardTransform(const T *in, T *X)
 {
-	fftw_execute_dft_r2c(m_planR2C, (tfloat64 *)in, (fftw_complex *)X);
+	FFWTraits<T>::executeR2C(m_planR2C, in, X);
 }
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapFFTW::inverseTransform(const tfloat64 *X, tfloat64 *y)
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::inverseTransform(const T *X, T *y)
 {
 	// c2r destroys its input (FFTW default); X is recomputed for every block.
-	fftw_execute_dft_c2r(m_planC2R, (fftw_complex *)X, (tfloat64 *)y);
+	FFWTraits<T>::executeC2R(m_planC2R, X, y);
 }
 
 //-------------------------------------------------------------------------------------------
 
-int FIRConvolutionAddOverlapFFTW::forwardTransformSize() const
+template<typename T>
+int FIRConvolutionAddOverlapFFTWT<T>::forwardTransformSize() const
 {
-	return m_N;
+	return this->m_N;
 }
 
 //-------------------------------------------------------------------------------------------
 
-bool FIRConvolutionAddOverlapFFTW::checkSizes() const
+template<typename T>
+bool FIRConvolutionAddOverlapFFTWT<T>::checkSizes() const
 {
 	// N need not be a power of 2 for FFTW.
-	return m_N >= 16;
+	return this->m_N >= 16;
 }
 
 //-------------------------------------------------------------------------------------------
 
-bool FIRConvolutionAddOverlapFFTW::computeFilterSpectrum(const tfloat64 *firFilter)
+template<typename T>
+bool FIRConvolutionAddOverlapFFTWT<T>::computeFilterSpectrum(const tfloat64 *firFilter)
 {
 	// FFTW's inverse is unscaled: fold 1 / N into H, H = DFT_N(padded filter) / N.
-	padFilter(firFilter, m_in[0]);
-	fftw_execute_dft_r2c(m_planR2C, (tfloat64 *)m_in[0], (fftw_complex *)m_X[0]);
-	scaleCopySpectrum(m_X[0], m_H, 1.0 / m_N);
+	this->padFilter(firFilter, m_in[0]);
+	FFWTraits<T>::executeR2C(m_planR2C, m_in[0], m_X[0]);
+	scaleCopySpectrum(m_X[0], this->m_H, 1.0 / this->m_N);
 
 	return true;
 }
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapFFTW::scaleCopySpectrum(const tfloat64 *src, tfloat64 *dst, tfloat64 scale)
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::scaleCopySpectrum(const T *src, T *dst, T scale)
 {
 	int i;
 
-	for(i = 0; i < m_Nout; i++)
+	for(i = 0; i < this->m_Nout; i++)
 	{
 		dst[2 * i] = src[2 * i] * scale;
 		dst[2 * i + 1] = src[2 * i + 1] * scale;
@@ -238,20 +254,21 @@ void FIRConvolutionAddOverlapFFTW::scaleCopySpectrum(const tfloat64 *src, tfloat
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapFFTW::done()
+template<typename T>
+void FIRConvolutionAddOverlapFFTWT<T>::done()
 {
 	int b;
 
 	if(m_planR2C != NULL)
 	{
 		std::lock_guard<std::mutex> lock(s_plannerMutex);
-		fftw_destroy_plan(m_planR2C);
+		FFWTraits<T>::destroyPlan(m_planR2C);
 		m_planR2C = NULL;
 	}
 	if(m_planC2R != NULL)
 	{
 		std::lock_guard<std::mutex> lock(s_plannerMutex);
-		fftw_destroy_plan(m_planC2R);
+		FFWTraits<T>::destroyPlan(m_planC2R);
 		m_planC2R = NULL;
 	}
 	if(m_in != NULL)
@@ -260,15 +277,15 @@ void FIRConvolutionAddOverlapFFTW::done()
 		{
 			if(m_in[b] != NULL)
 			{
-				fftw_free(m_in[b]);
+				FFWTraits<T>::free(m_in[b]);
 			}
 			if(m_X[b] != NULL)
 			{
-				fftw_free(m_X[b]);
+				FFWTraits<T>::free(m_X[b]);
 			}
 			if(m_y[b] != NULL)
 			{
-				fftw_free(m_y[b]);
+				FFWTraits<T>::free(m_y[b]);
 			}
 		}
 		delete [] m_in;
@@ -280,73 +297,81 @@ void FIRConvolutionAddOverlapFFTW::done()
 	}
 	m_maxBlocks = 0;
 
-	FIRConvolutionAddOverlapBase::done();
+	FIRConvolutionAddOverlapBaseT<T>::done();
 }
 
 //-------------------------------------------------------------------------------------------
-// FIRConvolutionAddOverlapFFTWOctaveUpscale
+// FIRConvolutionAddOverlapFFTWOctaveUpscaleT
 //-------------------------------------------------------------------------------------------
 
-FIRConvolutionAddOverlapFFTWOctaveUpscale::FIRConvolutionAddOverlapFFTWOctaveUpscale()
+template<typename T>
+FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::FIRConvolutionAddOverlapFFTWOctaveUpscaleT()
 {}
 
 //-------------------------------------------------------------------------------------------
 
-FIRConvolutionAddOverlapFFTWOctaveUpscale::~FIRConvolutionAddOverlapFFTWOctaveUpscale()
+template<typename T>
+FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::~FIRConvolutionAddOverlapFFTWOctaveUpscaleT()
 {}
 
 //-------------------------------------------------------------------------------------------
 
-int FIRConvolutionAddOverlapFFTWOctaveUpscale::inputBlockSize() const
+template<typename T>
+int FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::inputBlockSize() const
 {
-	return m_L / 2;
+	return this->m_L / 2;
 }
 
 //-------------------------------------------------------------------------------------------
 
-int FIRConvolutionAddOverlapFFTWOctaveUpscale::forwardTransformSize() const
+template<typename T>
+int FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::forwardTransformSize() const
 {
-	return m_N / 2;
+	return this->m_N / 2;
 }
 
 //-------------------------------------------------------------------------------------------
 
-bool FIRConvolutionAddOverlapFFTWOctaveUpscale::checkSizes() const
+template<typename T>
+bool FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::checkSizes() const
 {
-	return (m_N >= 16) && ((m_N % 2) == 0);
+	return (this->m_N >= 16) && ((this->m_N % 2) == 0);
 }
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapFFTWOctaveUpscale::transformBlock(int blockIdx, const tfloat64 *in)
+template<typename T>
+void FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::transformBlock(int blockIdx, const tfloat64 *in)
 {
-	copyInputKernel(in, m_in[blockIdx]);
-	forwardTransform(m_in[blockIdx], m_X[blockIdx]);
-	expandSpectrumKernel(m_X[blockIdx]);
-	multiplyKernel(m_X[blockIdx], m_H);
-	inverseTransform(m_X[blockIdx], m_y[blockIdx]);
+	this->copyInputKernel(in, this->m_in[blockIdx]);
+	this->forwardTransform(this->m_in[blockIdx], this->m_X[blockIdx]);
+	this->expandSpectrumKernel(this->m_X[blockIdx]);
+	this->multiplyKernel(this->m_X[blockIdx], this->m_H);
+	this->inverseTransform(this->m_X[blockIdx], this->m_y[blockIdx]);
 }
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapFFTWOctaveUpscale::copyInputKernel(const tfloat64 *in, tfloat64 *dst)
+template<typename T>
+void FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::copyInputKernel(const tfloat64 *in, T *dst)
 {
 	int i;
 
 	// The input block is m_L / 2 samples, zero padded up to m_N / 2.
-	for(i = 0; i < m_L / 2; i++)
+	for(i = 0; i < this->m_L / 2; i++)
 	{
 		dst[i] = in[i];
 	}
-	for(; i < m_N / 2; i++)
+	for(; i < this->m_N / 2; i++)
 	{
-		dst[i] = 0.0;
+		dst[i] = T(0);
 	}
 }
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapFFTWOctaveUpscale::expandSpectrumKernel(tfloat64 *X)
+template<typename T>
+void FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::expandSpectrumKernel(T *X)
 {
 	int i;
 
@@ -355,10 +380,10 @@ void FIRConvolutionAddOverlapFFTWOctaveUpscale::expandSpectrumKernel(tfloat64 *X
 	// N / 4 < k <= N / 2 use X[k] = conj(X[N / 2 - k]), which includes X[N / 2] =
 	// conj(X[0]) = Xh[0]. Reads bins <= N / 4 - 1, writes start at bin N / 4 + 1:
 	// safe in place.
-	for(i = (m_N / 2) / 2 + 1; i <= m_N / 2; i++)
+	for(i = (this->m_N / 2) / 2 + 1; i <= this->m_N / 2; i++)
 	{
-		tfloat64 re = X[m_N - 2 * i];
-		tfloat64 im = X[m_N - 2 * i + 1];
+		T re = X[this->m_N - 2 * i];
+		T im = X[this->m_N - 2 * i + 1];
 		X[2 * i] = re;
 		X[2 * i + 1] = -im;
 	}
@@ -366,57 +391,66 @@ void FIRConvolutionAddOverlapFFTWOctaveUpscale::expandSpectrumKernel(tfloat64 *X
 
 //-------------------------------------------------------------------------------------------
 
-bool FIRConvolutionAddOverlapFFTWOctaveUpscale::computeFilterSpectrum(const tfloat64 *firFilter)
+template<typename T>
+bool FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::computeFilterSpectrum(const tfloat64 *firFilter)
 {
 	// The filter is NOT zero stuffed: H = 2 / N * DFT_N(padded filter), replacing the
 	// run time out *= 2.0 of the radix-2 class. m_in[0] holds only N / 2 samples, so
 	// this needs a temporary N point plan on temporary buffers.
-	tfloat64 *tempIn;
-	tfloat64 *tempX;
-	fftw_plan tempPlan;
+	T *tempIn;
+	T *tempX;
+	typename FFWTraits<T>::plan tempPlan;
 
-	tempIn = (tfloat64 *)fftw_alloc_real(m_N);
-	tempX = (tfloat64 *)fftw_alloc_complex(m_Nout);
+	tempIn = FFWTraits<T>::allocReal(this->m_N);
+	tempX = FFWTraits<T>::allocComplex(this->m_Nout);
 	if(tempIn == NULL || tempX == NULL)
 	{
 		if(tempIn != NULL)
 		{
-			fftw_free(tempIn);
+			FFWTraits<T>::free(tempIn);
 		}
 		if(tempX != NULL)
 		{
-			fftw_free(tempX);
+			FFWTraits<T>::free(tempX);
 		}
 		return false;
 	}
 
-	padFilter(firFilter, tempIn);
+	this->padFilter(firFilter, tempIn);
 
 	{
 		std::lock_guard<std::mutex> lock(s_plannerMutex);
-		tempPlan = fftw_plan_dft_r2c_1d(m_N, (double *)tempIn, (fftw_complex *)tempX, c_plannerFlags);
+		tempPlan = FFWTraits<T>::planR2C(this->m_N, tempIn, tempX, c_plannerFlags);
 	}
 	if(tempPlan == NULL)
 	{
-		fftw_free(tempIn);
-		fftw_free(tempX);
+		FFWTraits<T>::free(tempIn);
+		FFWTraits<T>::free(tempX);
 		return false;
 	}
 
-	fftw_execute_dft_r2c(tempPlan, (tfloat64 *)tempIn, (fftw_complex *)tempX);
+	FFWTraits<T>::executeR2C(tempPlan, tempIn, tempX);
 
 	{
 		std::lock_guard<std::mutex> lock(s_plannerMutex);
-		fftw_destroy_plan(tempPlan);
+		FFWTraits<T>::destroyPlan(tempPlan);
 	}
 
-	scaleCopySpectrum(tempX, m_H, 2.0 / m_N);
+	this->scaleCopySpectrum(tempX, this->m_H, 2.0 / this->m_N);
 
-	fftw_free(tempIn);
-	fftw_free(tempX);
+	FFWTraits<T>::free(tempIn);
+	FFWTraits<T>::free(tempX);
 
 	return true;
 }
+
+//-------------------------------------------------------------------------------------------
+// The double instantiations. The float classes instantiate these templates again for
+// tfloat32 with FFWTraits<tfloat32>.
+//-------------------------------------------------------------------------------------------
+
+template class ENGINE_EXPORT FIRConvolutionAddOverlapFFTWT<tfloat64>;
+template class ENGINE_EXPORT FIRConvolutionAddOverlapFFTWOctaveUpscaleT<tfloat64>;
 
 //-------------------------------------------------------------------------------------------
 } // namespace engine

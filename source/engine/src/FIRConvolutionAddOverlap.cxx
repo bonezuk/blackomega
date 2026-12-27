@@ -8,10 +8,11 @@ namespace engine
 //-------------------------------------------------------------------------------------------
 
 //-------------------------------------------------------------------------------------------
-// FIRConvolutionAddOverlapBase
+// FIRConvolutionAddOverlapBaseT
 //-------------------------------------------------------------------------------------------
 
-FIRConvolutionAddOverlapBase::FIRConvolutionAddOverlapBase() : m_M(0),
+template<typename T>
+FIRConvolutionAddOverlapBaseT<T>::FIRConvolutionAddOverlapBaseT() : m_M(0),
 	m_L(0),
 	m_N(0),
 	m_Nout(0),
@@ -21,14 +22,16 @@ FIRConvolutionAddOverlapBase::FIRConvolutionAddOverlapBase() : m_M(0),
 
 //-------------------------------------------------------------------------------------------
 
-FIRConvolutionAddOverlapBase::~FIRConvolutionAddOverlapBase()
+template<typename T>
+FIRConvolutionAddOverlapBaseT<T>::~FIRConvolutionAddOverlapBaseT()
 {
-	FIRConvolutionAddOverlapBase::done();
+	FIRConvolutionAddOverlapBaseT<T>::done();
 }
 
 //-------------------------------------------------------------------------------------------
 
-bool FIRConvolutionAddOverlapBase::init(const tfloat64 *firFilter, int firSize, int outputSize)
+template<typename T>
+bool FIRConvolutionAddOverlapBaseT<T>::init(const tfloat64 *firFilter, int firSize, int outputSize)
 {
 	int i;
 
@@ -38,8 +41,8 @@ bool FIRConvolutionAddOverlapBase::init(const tfloat64 *firFilter, int firSize, 
 
 	m_Nout = (m_N / 2) + 1;
 
-	m_H = new tfloat64 [m_Nout * 2];
-	m_tail = new tfloat64 [m_M - 1];
+	m_H = new T [m_Nout * 2];
+	m_tail = new T [m_M - 1];
 	if(m_H == NULL || m_tail == NULL)
 	{
 		return false;
@@ -47,7 +50,7 @@ bool FIRConvolutionAddOverlapBase::init(const tfloat64 *firFilter, int firSize, 
 	
 	for(i = 0; i < m_M - 1; i++)
 	{
-		m_tail[i] = 0.0;
+		m_tail[i] = T(0);
 	}
 
 	return true;
@@ -55,7 +58,8 @@ bool FIRConvolutionAddOverlapBase::init(const tfloat64 *firFilter, int firSize, 
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapBase::done()
+template<typename T>
+void FIRConvolutionAddOverlapBaseT<T>::done()
 {
 	if(m_H != NULL)
 	{
@@ -71,7 +75,8 @@ void FIRConvolutionAddOverlapBase::done()
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapBase::copyInputKernel(const tfloat64 *in, tfloat64 *dst)
+template<typename T>
+void FIRConvolutionAddOverlapBaseT<T>::copyInputKernel(const tfloat64 *in, T *dst)
 {
 	int i;
 
@@ -81,21 +86,22 @@ void FIRConvolutionAddOverlapBase::copyInputKernel(const tfloat64 *in, tfloat64 
 	}
 	for(; i < m_N; i++)
 	{
-		dst[i] = 0.0;
+		dst[i] = T(0);
 	}
 }
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapBase::multiplyKernel(tfloat64 *X, const tfloat64 *H)
+template<typename T>
+void FIRConvolutionAddOverlapBaseT<T>::multiplyKernel(T *X, const T *H)
 {
 	int i;
-	tfloat64(*Xc)[2] = reinterpret_cast<tfloat64(*)[2]>(X);
-	const tfloat64(*Hc)[2] = reinterpret_cast<const tfloat64(*)[2]>(H);
+	T(*Xc)[2] = reinterpret_cast<T(*)[2]>(X);
+	const T(*Hc)[2] = reinterpret_cast<const T(*)[2]>(H);
 
 	for(i = 0; i < m_Nout; i++)
 	{
-		tfloat64 t[2];
+		T t[2];
 		t[0] = (Xc[i][0] * Hc[i][0]) - (Xc[i][1] * Hc[i][1]);
 		t[1] = (Xc[i][0] * Hc[i][1]) + (Xc[i][1] * Hc[i][0]);
 		Xc[i][0] = t[0];
@@ -105,7 +111,8 @@ void FIRConvolutionAddOverlapBase::multiplyKernel(tfloat64 *X, const tfloat64 *H
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapBase::overlapStageKernel(tfloat64 *y, tfloat64 *tail, tfloat64 *out)
+template<typename T>
+void FIRConvolutionAddOverlapBaseT<T>::overlapStageKernel(T *y, T *tail, T *out)
 {
 	int i, j;
 
@@ -127,7 +134,8 @@ void FIRConvolutionAddOverlapBase::overlapStageKernel(tfloat64 *y, tfloat64 *tai
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapBase::padFilter(const tfloat64 *firFilter, tfloat64 *dst)
+template<typename T>
+void FIRConvolutionAddOverlapBaseT<T>::padFilter(const tfloat64 *firFilter, T *dst)
 {
 	int i;
 
@@ -137,13 +145,14 @@ void FIRConvolutionAddOverlapBase::padFilter(const tfloat64 *firFilter, tfloat64
 	}
 	for(; i < m_N; i++)
 	{
-		dst[i] = 0.0;
+		dst[i] = T(0);
 	}
 }
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapBase::filterSpectrum(const tfloat64 *firFilter, tfloat64 *dst)
+template<typename T>
+void FIRConvolutionAddOverlapBaseT<T>::filterSpectrum(const tfloat64 *firFilter, T *dst)
 {
 	padFilter(firFilter, dst);
 	forwardTransform(dst, m_H);
@@ -151,7 +160,8 @@ void FIRConvolutionAddOverlapBase::filterSpectrum(const tfloat64 *firFilter, tfl
 
 //-------------------------------------------------------------------------------------------
 
-void FIRConvolutionAddOverlapBase::convolution(tfloat64 *X, tfloat64 *y, tfloat64 *out)
+template<typename T>
+void FIRConvolutionAddOverlapBaseT<T>::convolution(T *X, T *y, T *out)
 {
 	multiplyKernel(X, m_H);
 	inverseTransform(X, y);
@@ -324,6 +334,14 @@ void FIRConvolutionAddOverlapOctaveUpscale::process(const tfloat64 *in, tfloat64
 		out[i] *= 2.0;
 	}
 }
+
+//-------------------------------------------------------------------------------------------
+// The double instantiation of the base template. The radix-2 classes above build on it
+// through the FIRConvolutionAddOverlapBase typedef; the FFTW and SIMD templates
+// instantiate it again for their own T.
+//-------------------------------------------------------------------------------------------
+
+template class ENGINE_EXPORT FIRConvolutionAddOverlapBaseT<tfloat64>;
 
 //-------------------------------------------------------------------------------------------
 } // namespace engine
