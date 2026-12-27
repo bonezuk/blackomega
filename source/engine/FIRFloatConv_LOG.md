@@ -1,0 +1,68 @@
+# FIRFloatConv LOG
+
+## STATE
+
+- Machine: MacBookPro-M1Pro. Task: FIR float mode for FFTW/SIMD overlap-add convolution.
+- Steps done: 0, 1. Next: step 2 (templates, double behaviour unchanged).
+- fftw3f built from the one fetched source tree, second add_subdirectory; dual-arch
+  (x86_64 arm64) in build/Omega/Release. Side effect: OmegaEnviroment.cmake calls
+  find_package(Threads REQUIRED) project-wide, so FFTW's if(Threads_FOUND) also builds
+  an unused fftw3f_threads; harmless, nothing links it. Left as the spec's settings give.
+- Highway targets and lanes: not yet recorded (step 4).
+- Not run: MSVC, GCC, AVX2/AVX3. Check with --gtest_filter=FFTWBuild*:FIRConvolutionAddOverlap*:-*speed_*
+
+## HASHES
+
+Step 1, outputHash (FIRConvolutionAddOverlapDoubleMode), never changed afterwards.
+arm64 (native) then x86_64 (Rosetta). Classes in table order; L = block length.
+
+arm64:
+
+	HASH FIRConvolutionAddOverlapFFTW L=2048 cdf5b51e15b34845
+	HASH FIRConvolutionAddOverlapFFTWOctaveUpscale L=2048 b840853d990ebc95
+	HASH FIRConvolutionAddOverlapSIMD L=2048 a44c27f09be11f10
+	HASH FIRConvolutionAddOverlapSIMDOctaveUpscale L=2048 75b75d9f7c8501ce
+	HASH FIRConvolutionAddOverlapFFTW L=8192 76ddf60f367171c2
+	HASH FIRConvolutionAddOverlapFFTWOctaveUpscale L=8192 f046d934bfa57731
+	HASH FIRConvolutionAddOverlapSIMD L=8192 f0ecec938368bea3
+	HASH FIRConvolutionAddOverlapSIMDOctaveUpscale L=8192 d86c730338f7999f
+	HASH FIRConvolutionAddOverlapFFTW L=65536 917b4f43b2b34f2f
+	HASH FIRConvolutionAddOverlapFFTWOctaveUpscale L=65536 15250b6f5198a8a1
+	HASH FIRConvolutionAddOverlapSIMD L=65536 9fab65d4f13e97b6
+	HASH FIRConvolutionAddOverlapSIMDOctaveUpscale L=65536 fc0f1fd4243ae3fc
+
+x86_64 (Rosetta):
+
+	HASH FIRConvolutionAddOverlapFFTW L=2048 283827e263c0d289
+	HASH FIRConvolutionAddOverlapFFTWOctaveUpscale L=2048 3fd14665cea0b635
+	HASH FIRConvolutionAddOverlapSIMD L=2048 283827e263c0d289
+	HASH FIRConvolutionAddOverlapSIMDOctaveUpscale L=2048 3fd14665cea0b635
+	HASH FIRConvolutionAddOverlapFFTW L=8192 7d2fe3a1bd7d2c35
+	HASH FIRConvolutionAddOverlapFFTWOctaveUpscale L=8192 47ad28c699b2c87c
+	HASH FIRConvolutionAddOverlapSIMD L=8192 7d2fe3a1bd7d2c35
+	HASH FIRConvolutionAddOverlapSIMDOctaveUpscale L=8192 47ad28c699b2c87c
+	HASH FIRConvolutionAddOverlapFFTW L=65536 e507bde5990c80d1
+	HASH FIRConvolutionAddOverlapFFTWOctaveUpscale L=65536 7d79290db8aa0eac
+	HASH FIRConvolutionAddOverlapSIMD L=65536 e507bde5990c80d1
+	HASH FIRConvolutionAddOverlapSIMDOctaveUpscale L=65536 7d79290db8aa0eac
+
+Note: on x86_64 the SIMD classes hash identically to the FFTW classes (same arithmetic
+bit for bit there); on arm64 they differ (the NEON kernels round differently). Both are
+the recorded baseline.
+
+## Step 1 - build fftw3f, record double output hashes
+
+- source/engine/CMakeLists.txt: omega_fetch_fftwf() adds the fetched tree a second time
+  (binary dir _deps/fftwf-build), ENABLE_FLOAT ON, ENABLE_THREADS OFF, x86 SSE/SSE2/AVX/
+  AVX2 per the same processor test, nothing on arm64, no NEON. Alias FFTW::fftw3f,
+  include dir, FFTW_DLL, output folder, install, engine links it PUBLIC next to fftw3.
+  Top comment corrected. New tests: FFTWBuildFloatTest.cxx (version, roundTrip,
+  simdCodelets), FIRConvolutionAddOverlapDoubleModeTest.cxx (outputHash, 4 classes x
+  3 pairs, FNV-1a 64); both listed in source/test/CMakeLists.txt.
+- Gate A: 56 passed, 0 failed. Gate B: 4 passed (3 FFTWBuildFloat + 1 outputHash).
+  Gate C (x86_64, FIRConvolutionAddOverlap* of A and B): 31 passed, 0 failed.
+- outputHash run in arm64 and x86_64; all 24 hashes above. lipo -archs: x86_64 arm64
+  for libfftw3f.
+- Learned: FFTW's threads target follows if(Threads_FOUND), which the project-wide
+  find_package(Threads REQUIRED) in OmegaEnviroment.cmake makes true for both builds,
+  so fftw3f_threads is built too. Harmless; left alone.

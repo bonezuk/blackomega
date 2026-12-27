@@ -1,0 +1,117 @@
+#include "gtest/gtest.h"
+
+#include "engine/inc/FIRFilterDB.h"
+#include "engine/inc/FIRConvolutionAddOverlapFFTW.h"
+#include "engine/inc/FIRConvolutionAddOverlapSIMD.h"
+
+#include <cstdint>
+#include <iomanip>
+#include <iostream>
+#include <random>
+#include <vector>
+
+using namespace omega;
+
+//------------------------------------------------------------------------------
+// The four double FFTW / SIMD classes must keep their exact output through the
+// template conversion of steps 2 to 4. This test hashes the output of each of
+// them for three filter / block pairs. It expects nothing about the hash value
+// (FFTW plans and compilers differ); it only pins that init succeeds and the
+// pipeline runs. The hashes are recorded in FIRFloatConv_LOG.md and every
+// later step must print exactly these.
+
+namespace
+{
+
+//------------------------------------------------------------------------------
+// FNV-1a, 64 bit, over the raw bytes of data.
+uint64_t fnv1a64(uint64_t hash, const void *data, size_t noBytes)
+{
+	const unsigned char *bytes = (const unsigned char *)data;
+	for(size_t i = 0; i < noBytes; i++)
+	{
+		hash ^= bytes[i];
+		hash *= 0x00000100000001B3ULL;
+	}
+	return hash;
+}
+
+//------------------------------------------------------------------------------
+// One class on one filter / block pair: init with maxBlocks = 1, then 8 blocks
+// of the same random input through process(), and a 64 bit FNV-1a hash over
+// all the output bytes.
+template<typename T>
+void hashOneClass(const char *name, const tfloat64 *taps, int filterLen, int L,
+				  const std::vector<tfloat64> &input, int noBlocks)
+{
+	T conv;
+	if(!conv.init(taps, filterLen, L, 1))
+	{
+		ADD_FAILURE() << name << ": init failed";
+		return;
+	}
+
+	const int inPerBlock = conv.inputBlockSize();
+	uint64_t hash = 0xcbf29ce484222325ULL; // FNV-1a 64 bit offset basis
+	std::vector<tfloat64> out(L);
+	for(int b = 0; b < noBlocks; b++)
+	{
+		conv.process(&input[b * inPerBlock], &out[0]);
+		hash = fnv1a64(hash, &out[0], (size_t)L * sizeof(tfloat64));
+	}
+
+	std::cout << "HASH " << name << " L=" << L << " "
+			  << std::hex << std::setw(16) << std::setfill('0') << hash << std::dec
+			  << std::endl;
+}
+
+} // namespace
+
+//------------------------------------------------------------------------------
+
+TEST(FIRConvolutionAddOverlapDoubleMode, outputHash)
+{
+	const int c_noBlocks = 8;
+	const int c_seed = 4242;
+
+	struct FilterBlockPair
+	{
+		engine::FIRFilterType type;
+		int L;
+	};
+	const FilterBlockPair c_pairs[] = {
+		{ engine::e_lpHalf_DSD1, 2048 },
+		{ engine::e_lpQuarter_DSD4, 8192 },
+		{ engine::e_lpQuarter_DSD32, 65536 },
+	};
+
+	for(int p = 0; p < 3; p++)
+	{
+		int filterLen = 0;
+		tfloat64 *taps = engine::getFIRFilterFromDB(c_pairs[p].type, filterLen);
+		ASSERT_TRUE(taps != NULL);
+		ASSERT_TRUE(filterLen > 0);
+
+		const int L = c_pairs[p].L;
+
+		// The same input for every class: 8 blocks of c_seed random values in
+		// [-1, 1]. Each class reads its own inputBlockSize() samples per block
+		// (L for the plain classes, L / 2 for the octave upscale ones).
+		std::mt19937 gen(c_seed);
+		std::uniform_real_distribution<tfloat64> dist(-1.0, 1.0);
+		std::vector<tfloat64> input((size_t)c_noBlocks * L);
+		for(size_t i = 0; i < input.size(); i++)
+		{
+			input[i] = dist(gen);
+		}
+
+		hashOneClass<engine::FIRConvolutionAddOverlapFFTW>("FIRConvolutionAddOverlapFFTW", taps, filterLen, L, input, c_noBlocks);
+		hashOneClass<engine::FIRConvolutionAddOverlapFFTWOctaveUpscale>("FIRConvolutionAddOverlapFFTWOctaveUpscale", taps, filterLen, L, input, c_noBlocks);
+		hashOneClass<engine::FIRConvolutionAddOverlapSIMD>("FIRConvolutionAddOverlapSIMD", taps, filterLen, L, input, c_noBlocks);
+		hashOneClass<engine::FIRConvolutionAddOverlapSIMDOctaveUpscale>("FIRConvolutionAddOverlapSIMDOctaveUpscale", taps, filterLen, L, input, c_noBlocks);
+
+		delete [] taps;
+	}
+}
+
+//------------------------------------------------------------------------------

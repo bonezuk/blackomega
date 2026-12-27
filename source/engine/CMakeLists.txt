@@ -7,8 +7,9 @@ qt_add_resources(ENGINE_UI_RESOURCES engine.qrc)
 
 # ====================== FFTW (FetchContent) ======================
 # FFTW 3.3.11 is the ONLY FFTW in the project: built here from the release
-# TARBALL (the GitHub repository has no generated codelets), double precision
-# (fftw3, not fftw3f), shared, pthreads in a separate fftw3_threads library
+# TARBALL (the GitHub repository has no generated codelets), ONE source tree
+# built TWICE from that one download - double precision (fftw3) and single
+# precision (fftw3f) - shared, pthreads in a separate fftw3_threads library
 # (WITH_COMBINED_THREADS off), Fortran off, FFTW's own tests off. The engine
 # itself stays single threaded (the caller runs one filter-bank block per
 # thread); fftw3_threads is only needed by the integration tests, which call
@@ -71,10 +72,40 @@ function(omega_fetch_fftw)
 endfunction()
 omega_fetch_fftw()
 
+# Single precision (fftw3f): FFTW builds one precision per build, so the SAME
+# fetched source tree is added a second time with its own binary dir. Everything
+# is set inside the function, so nothing leaks into the rest of the build.
+function(omega_fetch_fftwf)
+    set(BUILD_SHARED_LIBS ON)
+    set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+
+    set(ENABLE_FLOAT          ON)    # single precision: fftw3f
+    set(ENABLE_LONG_DOUBLE    OFF)
+    set(ENABLE_QUAD_PRECISION OFF)
+    set(ENABLE_THREADS        OFF)   # the engine never calls fftwf_init_threads
+    set(BUILD_TESTS           OFF)
+    set(DISABLE_FORTRAN       ON)
+    # x86 single precision SIMD codelets (ENABLE_SSE is the single precision
+    # one, hence set here but not in the double build above). FFTW detects the
+    # CPU at run time, so enabling AVX2 on an AVX-only CPU is safe. arm64
+    # (macOS) gets none of these. No NEON: FFTW 3.3.11 has no NEON codelets.
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|i.86|x86)$")
+        set(ENABLE_SSE ON)
+        set(ENABLE_SSE2 ON)
+        set(ENABLE_AVX  ON)
+        set(ENABLE_AVX2 ON)
+    endif()
+
+    add_subdirectory(${fftw_SOURCE_DIR} ${CMAKE_BINARY_DIR}/_deps/fftwf-build)
+endfunction()
+omega_fetch_fftwf()
+
 # Aliases. A name with :: must be a CMake target, so a typo or a missing target
 # is a configure error instead of a silent -lfftw3 that picks up a system
 # library. Link through the aliases only.
 add_library(FFTW::fftw3 ALIAS fftw3)
+add_library(FFTW::fftw3f ALIAS fftw3f)
 if(OMEGA_WIN32)
     add_library(FFTW::fftw3_threads ALIAS fftw3)
     set(OMEGA_FFTW_TARGETS fftw3)
@@ -85,18 +116,22 @@ endif()
 
 # FFTW's CMake does not expose api/fftw3.h to consumers. BUILD_INTERFACE:
 # fftw3 is in FFTW's own install(EXPORT) set, which rejects build-tree paths.
+# The same fftw3.h declares both precisions, so fftw3f gets the same include
+# directory and the same Windows definition.
 target_include_directories(fftw3 INTERFACE $<BUILD_INTERFACE:${fftw_SOURCE_DIR}/api>)
+target_include_directories(fftw3f INTERFACE $<BUILD_INTERFACE:${fftw_SOURCE_DIR}/api>)
 # Windows: dllimport for data symbols such as fftw_version (fftw3_threads
 # inherits this through its link to fftw3).
 target_compile_definitions(fftw3 INTERFACE $<$<BOOL:${OMEGA_WIN32}>:FFTW_DLL>)
+target_compile_definitions(fftw3f INTERFACE $<$<BOOL:${OMEGA_WIN32}>:FFTW_DLL>)
 
 # Same output folder as engine, so the test programs find the shared libraries.
-set_target_properties(${OMEGA_FFTW_TARGETS} PROPERTIES
+set_target_properties(${OMEGA_FFTW_TARGETS} fftw3f PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${LIBRARY_OUTPUT_PATH}"
     RUNTIME_OUTPUT_DIRECTORY "${LIBRARY_OUTPUT_PATH}")
 
 if (${TIGER_LINUX_DISTRO})
-    install(TARGETS ${OMEGA_FFTW_TARGETS} DESTINATION lib)
+    install(TARGETS ${OMEGA_FFTW_TARGETS} fftw3f DESTINATION lib)
 endif()
 # ========================================================
 
@@ -187,10 +222,11 @@ target_link_libraries(engine PRIVATE
 )
 
 # FIRConvolutionAddOverlapFFTW.h is a public engine header and includes
-# <fftw3.h>, so consumers need the FFTW include path and the FFTW_DLL
-# definition: link PUBLIC. The engine never calls fftw_init_threads, so it
-# does NOT link fftw3_threads.
-target_link_libraries(engine PUBLIC FFTW::fftw3)
+# <fftw3.h>, which declares both precisions, so consumers need the FFTW
+# include path and the FFTW_DLL definition: link both precisions PUBLIC. The
+# engine never calls fftw_init_threads or fftwf_init_threads, so it does NOT
+# link fftw3_threads.
+target_link_libraries(engine PUBLIC FFTW::fftw3 FFTW::fftw3f)
 
 # engine's public headers include <cuda_runtime.h>, so anything that includes
 # them (audioio, player, tests...) needs the CUDA include path: link it PUBLIC.

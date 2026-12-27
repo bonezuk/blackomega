@@ -98,9 +98,11 @@ set ( TEST_SOURCE
 	../engine/test/FFTRadix2Test.cxx
 	../engine/test/FFTRadix2R2CC2RTest.cxx
 	../engine/test/FFTWBuildTest.cxx
+	../engine/test/FFTWBuildFloatTest.cxx
 	../engine/test/FIRFilterTest.cxx
 	../engine/test/FIRFilterDBTest.cxx
 	../engine/test/FIRConvolutionAddOverlapTest.cxx
+	../engine/test/FIRConvolutionAddOverlapDoubleModeTest.cxx
 	../engine/test/FIRConvolutionAddOverlapFFTWTest.cxx
 	../engine/test/FIRConvolutionAddOverlapSIMDTest.cxx
 	../engine/test/FixedDataQueueTest.cxx
