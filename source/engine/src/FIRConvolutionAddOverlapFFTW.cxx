@@ -1,5 +1,6 @@
 #include "engine/inc/FIRConvolutionAddOverlapFFTW.h"
 
+#include <atomic>
 #include <mutex>
 
 //-------------------------------------------------------------------------------------------
@@ -23,6 +24,67 @@ static std::mutex s_plannerMutex;
 // would give measured plans at estimate planning speed. fftw_set_timelimit is no middle
 // ground: once the limit runs out FFTW falls back to estimate-quality plans.
 static const unsigned int c_plannerFlags = FFTW_ESTIMATE;
+
+//-------------------------------------------------------------------------------------------
+// The FFT library choice: one std::atomic behind plain ENGINE_EXPORT functions, so
+// that double and float share one default. This initialiser is the one place that
+// sets the default.
+//-------------------------------------------------------------------------------------------
+
+static std::atomic<int> s_defaultFFTLibrary(e_fftLibraryFFTW);
+
+bool isFFTLibraryAvailable(FFTLibrary library)
+{
+	if(library == e_fftLibraryFFTW)
+	{
+		return true;
+	}
+	if(library == e_fftLibraryVDSP)
+	{
+#if defined(OMEGA_MACOSX)
+		return true;
+#else
+		return false;
+#endif
+	}
+	return false;
+}
+
+//-------------------------------------------------------------------------------------------
+
+FFTLibrary defaultFFTLibrary()
+{
+	return (FFTLibrary)s_defaultFFTLibrary.load();
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool setDefaultFFTLibrary(FFTLibrary library)
+{
+	if(!isFFTLibraryAvailable(library))
+	{
+		return false;
+	}
+	s_defaultFFTLibrary.store((int)library);
+	return true;
+}
+
+//-------------------------------------------------------------------------------------------
+
+const char *fftLibraryName(FFTLibrary library)
+{
+	if(library == e_fftLibraryFFTW)
+	{
+		return "fftw";
+	}
+	if(library == e_fftLibraryVDSP)
+	{
+		return "vdsp";
+	}
+	return NULL;
+}
+
+//-------------------------------------------------------------------------------------------
 
 // Pads firFilter (noTaps taps) with zeros up to noSamples into dst, in double: the
 // filter spectrum is computed in double in both modes, so the padding for the
@@ -51,6 +113,13 @@ FIRConvolutionAddOverlapFFTWT<T>::FIRConvolutionAddOverlapFFTWT() :
 	m_maxBlocks(0),
 	m_planR2C(NULL),
 	m_planC2R(NULL),
+	m_chosenLibrary(defaultFFTLibrary()),
+	m_libraryInUse(e_fftLibraryFFTW),
+	m_isInitialised(false),
+#if defined(OMEGA_MACOSX)
+	m_fftForward(NULL),
+	m_fftInverse(NULL),
+#endif
 	m_in(NULL),
 	m_X(NULL),
 	m_y(NULL)
@@ -62,6 +131,31 @@ template<typename T>
 FIRConvolutionAddOverlapFFTWT<T>::~FIRConvolutionAddOverlapFFTWT()
 {
 	FIRConvolutionAddOverlapFFTWT<T>::done();
+}
+
+//-------------------------------------------------------------------------------------------
+
+template<typename T>
+bool FIRConvolutionAddOverlapFFTWT<T>::setFFTLibrary(FFTLibrary library)
+{
+	if(!isFFTLibraryAvailable(library))
+	{
+		return false;
+	}
+	if(m_isInitialised)
+	{
+		return false;
+	}
+	m_chosenLibrary = library;
+	return true;
+}
+
+//-------------------------------------------------------------------------------------------
+
+template<typename T>
+FFTLibrary FIRConvolutionAddOverlapFFTWT<T>::fftLibrary() const
+{
+	return m_isInitialised ? m_libraryInUse : m_chosenLibrary;
 }
 
 //-------------------------------------------------------------------------------------------
@@ -118,21 +212,54 @@ bool FIRConvolutionAddOverlapFFTWT<T>::init(const tfloat64 *firFilter, int firSi
 		return false;
 	}
 
-	// Plans, once, on block 0's buffers.
+	// The library really in use: vDSP when it was chosen and BOTH lengths are
+	// supported, FFTW otherwise. Never mix the two libraries in one object.
+	m_libraryInUse = e_fftLibraryFFTW;
+#if defined(OMEGA_MACOSX)
+	if(m_chosenLibrary == e_fftLibraryVDSP)
 	{
+		// vDSP setup create / destroy is not thread safe across objects: the mutex
+		// that guards the FFTW planner guards it too.
 		std::lock_guard<std::mutex> lock(s_plannerMutex);
-		m_planR2C = FFWTraits<T>::planR2C(forwardTransformSize(), m_in[0], m_X[0], c_plannerFlags);
-		m_planC2R = FFWTraits<T>::planC2R(this->m_N, m_X[0], m_y[0], c_plannerFlags);
+		m_fftForward = new FFTvDSP<T>();
+		m_fftInverse = new FFTvDSP<T>();
+		if(m_fftForward != NULL && m_fftInverse != NULL &&
+			m_fftForward->init(forwardTransformSize()) && m_fftInverse->init(this->m_N))
+		{
+			m_libraryInUse = e_fftLibraryVDSP;
+		}
+		else
+		{
+			// Either length is not supported: release both and use FFTW for
+			// everything.
+			delete m_fftForward;
+			m_fftForward = NULL;
+			delete m_fftInverse;
+			m_fftInverse = NULL;
+		}
 	}
-	if(m_planR2C == NULL || m_planC2R == NULL)
+#endif
+
+	// Plans, once, on block 0's buffers. With vDSP in use, no FFTW plans at all.
+	if(m_libraryInUse == e_fftLibraryFFTW)
 	{
-		return false;
+		{
+			std::lock_guard<std::mutex> lock(s_plannerMutex);
+			m_planR2C = FFWTraits<T>::planR2C(forwardTransformSize(), m_in[0], m_X[0], c_plannerFlags);
+			m_planC2R = FFWTraits<T>::planC2R(this->m_N, m_X[0], m_y[0], c_plannerFlags);
+		}
+		if(m_planR2C == NULL || m_planC2R == NULL)
+		{
+			return false;
+		}
 	}
 
 	if(!computeFilterSpectrum(firFilter))
 	{
 		return false;
 	}
+
+	m_isInitialised = true;
 
 	return true;
 }
@@ -282,6 +409,15 @@ void FIRConvolutionAddOverlapFFTWT<T>::process(const tfloat32 *in, T *out)
 template<typename T>
 void FIRConvolutionAddOverlapFFTWT<T>::forwardTransform(const T *in, T *X)
 {
+#if defined(OMEGA_MACOSX)
+	if(m_libraryInUse == e_fftLibraryVDSP)
+	{
+		// vDSP's forward gives 2 * DFT: the factor is folded into m_H, so there is
+		// no scaling pass here.
+		m_fftForward->forward(in, X);
+		return;
+	}
+#endif
 	FFWTraits<T>::executeR2C(m_planR2C, in, X);
 }
 
@@ -290,6 +426,14 @@ void FIRConvolutionAddOverlapFFTWT<T>::forwardTransform(const T *in, T *X)
 template<typename T>
 void FIRConvolutionAddOverlapFFTWT<T>::inverseTransform(const T *X, T *y)
 {
+#if defined(OMEGA_MACOSX)
+	if(m_libraryInUse == e_fftLibraryVDSP)
+	{
+		// vDSP's inverse leaves X unchanged (the FFTW c2r destroys its input).
+		m_fftInverse->inverse(X, y);
+		return;
+	}
+#endif
 	// c2r destroys its input (FFTW default); X is recomputed for every block.
 	FFWTraits<T>::executeC2R(m_planC2R, X, y);
 }
@@ -340,6 +484,34 @@ bool FIRConvolutionAddOverlapFFTWT<T>::computeFilterSpectrum(const tfloat64 *fir
 	}
 
 	padFilterDouble(firFilter, this->m_M, this->m_N, tempIn);
+
+#if defined(OMEGA_MACOSX)
+	// With vDSP in use, the spectrum is computed with FFTvDSP<tfloat64> of size N
+	// (its forward gives 2 * DFT here too), and m_H is half of the FFTW m_H: the
+	// scale below is therefore a quarter of the FFTW one. If this init fails, the
+	// FFTW path computes the spectrum.
+	if(m_libraryInUse == e_fftLibraryVDSP)
+	{
+		FFTvDSP<tfloat64> specFft;
+		bool specOk;
+		{
+			std::lock_guard<std::mutex> lock(s_plannerMutex);
+			specOk = specFft.init(this->m_N);
+		}
+		if(specOk)
+		{
+			specFft.forward(tempIn, tempX);
+			{
+				std::lock_guard<std::mutex> lock(s_plannerMutex);
+				specFft.done();
+			}
+			this->scaleCopySpectrum(tempX, this->m_H, 0.25 / this->m_N);
+			FFWTraits<tfloat64>::free(tempIn);
+			FFWTraits<tfloat64>::free(tempX);
+			return true;
+		}
+	}
+#endif
 
 	{
 		std::lock_guard<std::mutex> lock(s_plannerMutex);
@@ -402,6 +574,23 @@ void FIRConvolutionAddOverlapFFTWT<T>::done()
 		FFWTraits<T>::destroyPlan(m_planC2R);
 		m_planC2R = NULL;
 	}
+#if defined(OMEGA_MACOSX)
+	// The vDSP objects, if init set them up. Their destructors destroy the setups:
+	// that too goes through the planner mutex.
+	if(m_fftForward != NULL)
+	{
+		std::lock_guard<std::mutex> lock(s_plannerMutex);
+		delete m_fftForward;
+		m_fftForward = NULL;
+	}
+	if(m_fftInverse != NULL)
+	{
+		std::lock_guard<std::mutex> lock(s_plannerMutex);
+		delete m_fftInverse;
+		m_fftInverse = NULL;
+	}
+#endif
+	m_isInitialised = false;
 	if(m_in != NULL)
 	{
 		for(b = 0; b < m_maxBlocks; b++)
@@ -586,6 +775,34 @@ bool FIRConvolutionAddOverlapFFTWOctaveUpscaleT<T>::computeFilterSpectrum(const 
 	}
 
 	padFilterDouble(firFilter, this->m_M, this->m_N, tempIn);
+
+#if defined(OMEGA_MACOSX)
+	// With vDSP in use, the spectrum is computed with FFTvDSP<tfloat64> of size N
+	// (its forward gives 2 * DFT here too), and m_H is half of the FFTW m_H: the
+	// scale below is therefore a quarter of the FFTW one. If this init fails, the
+	// FFTW path computes the spectrum.
+	if(this->m_libraryInUse == e_fftLibraryVDSP)
+	{
+		FFTvDSP<tfloat64> specFft;
+		bool specOk;
+		{
+			std::lock_guard<std::mutex> lock(s_plannerMutex);
+			specOk = specFft.init(this->m_N);
+		}
+		if(specOk)
+		{
+			specFft.forward(tempIn, tempX);
+			{
+				std::lock_guard<std::mutex> lock(s_plannerMutex);
+				specFft.done();
+			}
+			this->scaleCopySpectrum(tempX, this->m_H, 0.5 / this->m_N);
+			FFWTraits<tfloat64>::free(tempIn);
+			FFWTraits<tfloat64>::free(tempX);
+			return true;
+		}
+	}
+#endif
 
 	{
 		std::lock_guard<std::mutex> lock(s_plannerMutex);

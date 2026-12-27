@@ -6,6 +6,7 @@
 
 #include "common/inc/CommonFunctions.h"
 #include "engine/inc/Codec.h"
+#include "engine/inc/FIRConvolutionAddOverlapFFTW.h"
 #include "engine/blackomega/inc/MPCodec.h"
 #include "engine/silveromega/inc/SilverCodec.h"
 #include "engine/whiteomega/inc/WhiteCodec.h"
@@ -19,6 +20,8 @@
 
 #include <QApplication>
 #include <QSettings>
+
+#include <iostream>
 
 //-------------------------------------------------------------------------------------------
 
@@ -160,6 +163,38 @@ int main(int argc,char **argv)
 
     ::testing::InitGoogleTest(&argc,argv);
 	::testing::InitGoogleMock(&argc,argv);
+
+	// --fft=fftw or --fft=vdsp: the default FFT library of the convolution classes.
+	// An unknown or unavailable library is an error. The TARGET line reports the
+	// default the tests will run with, with or without the option.
+	for(int i = 1; i < argc; i++)
+	{
+		QString a = QString::fromUtf8(argv[i]);
+		if(a.toLower().startsWith("--fft="))
+		{
+			QString name = a.mid(6).toLower();
+			if(name == "fftw")
+			{
+				omega::engine::setDefaultFFTLibrary(omega::engine::e_fftLibraryFFTW);
+			}
+			else if(name == "vdsp")
+			{
+				if(!omega::engine::setDefaultFFTLibrary(omega::engine::e_fftLibraryVDSP))
+				{
+					std::cout << "FFT library vdsp is not available on this platform" << std::endl;
+					return -1;
+				}
+			}
+			else
+			{
+				std::cout << "Unknown FFT library '" << name.toStdString()
+						  << "': use --fft=fftw or --fft=vdsp" << std::endl;
+				return -1;
+			}
+		}
+	}
+	std::cout << "TARGET fft=" << omega::engine::fftLibraryName(omega::engine::defaultFFTLibrary()) << std::endl;
+
 	::testing::AddGlobalTestEnvironment(new GlobalEnviroment);
 	
 	omega::track::model::TrackDBTestEnviroment *pTrackDBTest = omega::track::model::TrackDBTestEnviroment::instance();

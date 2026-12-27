@@ -10,11 +10,37 @@
 // FFWTraits<tfloat32> below. There is no separate fftw3f.h.
 #include <fftw3.h>
 
+#if defined(OMEGA_MACOSX)
+// FFTvDSP.h declares the Apple vDSP wrapper the classes below can use instead
+// of FFTW. The header is empty on every other platform; the include is guarded
+// so that nothing macOS only leaks into other platforms' builds.
+#include "engine/inc/FFTvDSP.h"
+#endif
+
 //-------------------------------------------------------------------------------------------
 namespace omega
 {
 namespace engine
 {
+//-------------------------------------------------------------------------------------------
+
+//-------------------------------------------------------------------------------------------
+// The FFT library choice, on ALL platforms. The convolution classes use FFTW by
+// default; on macOS they can also use Apple's vDSP DFT (Accelerate framework)
+// through the FFTvDSP wrapper. The functions are plain ENGINE_EXPORT functions
+// over one std::atomic in the .cxx, not static members of the class templates:
+// there would then be one default for double and another for float.
+//-------------------------------------------------------------------------------------------
+
+enum FFTLibrary { e_fftLibraryFFTW = 0, e_fftLibraryVDSP };
+
+// vDSP: only on macOS.
+ENGINE_EXPORT bool isFFTLibraryAvailable(FFTLibrary library);
+ENGINE_EXPORT FFTLibrary defaultFFTLibrary();
+// false if the library is not available: the default does not change.
+ENGINE_EXPORT bool setDefaultFFTLibrary(FFTLibrary library);
+ENGINE_EXPORT const char *fftLibraryName(FFTLibrary library);
+
 //-------------------------------------------------------------------------------------------
 
 //-------------------------------------------------------------------------------------------
@@ -147,6 +173,12 @@ struct FFWTraits<tfloat32>
 // SIMD classes replace the arithmetic kernels, not the transforms. FFTW stays
 // single threaded (no fftw_init_threads / fftw_plan_with_nthreads); parallelism comes
 // from the caller.
+//
+// The FFT library is per object: FFTW everywhere, or on macOS vDSP through the
+// FFTvDSP wrapper (setFFTLibrary before init; the constructor takes the choice
+// from defaultFFTLibrary()). With vDSP in use no FFTW plans are made, and the
+// factor 2 of vDSP's forward transform is folded into m_H: m_H is then half of
+// what it is with FFTW, with no scaling pass at run time.
 //-------------------------------------------------------------------------------------------
 
 template<typename T>
@@ -158,6 +190,15 @@ class FIRConvolutionAddOverlapFFTWT : public FIRConvolutionAddOverlapBaseT<T>
 		
 		bool init(const tfloat64 *firFilter, int firSize, int outputSize, int maxBlocks);
 		virtual bool init(const tfloat64 *firFilter, int firSize, int outputSize);
+
+		// The FFT library of this object. setFFTLibrary works before init() only:
+		// false if the library is not available, or if the object is already
+		// initialised. The constructor takes the choice from defaultFFTLibrary();
+		// changing the default later does not touch objects that exist.
+		bool setFFTLibrary(FFTLibrary library);
+		// Before init: the choice. After init: the library really in use (vDSP was
+		// chosen but a length is not supported: FFTW).
+		FFTLibrary fftLibrary() const;
 
 		int maxBlocks() const;
 		// The input block length: m_L for the plain class, m_L / 2 for the octave upscale.
@@ -185,6 +226,20 @@ class FIRConvolutionAddOverlapFFTWT : public FIRConvolutionAddOverlapBaseT<T>
 		// not thread safe: the .cxx wraps every plan call in a static mutex.
 		typename FFWTraits<T>::plan m_planR2C;
 		typename FFWTraits<T>::plan m_planC2R;
+		// The library state: m_chosenLibrary is the choice (the default at
+		// construction, or setFFTLibrary); m_libraryInUse is what init really set
+		// up; m_isInitialised is true between a successful init and done().
+		FFTLibrary m_chosenLibrary;
+		FFTLibrary m_libraryInUse;
+		bool m_isInitialised;
+#if defined(OMEGA_MACOSX)
+		// The vDSP transforms, NULL unless init set up vDSP (both forwardTransformSize()
+		// and m_N supported). Created and released under the planner mutex: vDSP setup
+		// create / destroy is not thread safe across objects. Execution only reads the
+		// setups, so forward / inverse need no lock.
+		FFTvDSP<T> *m_fftForward;
+		FFTvDSP<T> *m_fftInverse;
+#endif
 		// Per block buffers, [m_maxBlocks] entries each, owned by this class.
 		T **m_in;	// forwardTransformSize() reals per block
 		T **m_X;		// m_Nout interleaved complex bins per block
