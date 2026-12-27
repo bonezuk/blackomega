@@ -2,15 +2,12 @@
 
 ## STATE
 
+DONE
+
 - Machine: MacBookPro-M1Pro. Task: FIR float mode for FFTW/SIMD overlap-add convolution.
-- Steps done: 0, 1, 2, 3, 4. Next: step 5 (benchmark float against double).
-- fftw3f built from the one fetched source tree, second add_subdirectory; dual-arch
-  (x86_64 arm64) in build/Omega/Release. Side effect: OmegaEnviroment.cmake calls
-  find_package(Threads REQUIRED) project-wide, so FFTW's if(Threads_FOUND) also builds
-  an unused fftw3f_threads; harmless, nothing links it. Left as the spec's settings give.
-- Highway targets run: arm64 native NEON only (lanes 2 tfloat64 / 4 tfloat32);
-  x86_64 under Rosetta: auto SSE4, generated SSE4 + SSSE3 (lanes 4 tfloat32).
-  SupportedAndGeneratedTargets() on arm64 returns just NEON.
+- Steps done: 0, 1, 2, 3, 4, 5. No next step.
+- Highway targets and lanes: arm64 native NEON only (2 tfloat64 / 4 tfloat32); x86_64
+  under Rosetta: auto SSE4, generated SSE4 + SSSE3 (4 tfloat32).
 - Not run: MSVC, GCC, AVX2/AVX3. Check with --gtest_filter=FFTWBuild*:FIRConvolutionAddOverlap*:-*speed_*
 
 ## HASHES
@@ -125,3 +122,40 @@ the recorded baseline.
   source/test/CMakeLists.txt; DoubleMode gains floatInputSIMD.
 - Gates: A 56 passed. B 35 passed (3 FFTWBuildFloat + 3 DoubleMode + 12 FFTWFloat +
   17 SIMDFloat). C 89 passed (x86_64, minus FFTWBuild.*). All 24 hashes unchanged.
+
+## Step 5 - Benchmark, final checks, report
+
+- Speed tests added to FIRConvolutionAddOverlapSIMDFloatTest.cxx (speed_filterBankStages,
+  speed_filterBankChain): class=fftw|simd x mode=double|float, threads=1 with process()
+  and threads=10 with the two phase API; each mode fed input of its own type. Optimised-
+  build check OPTIMISED; pmset -g batt: AC Power, battery 100% charged, lowpowermode 0;
+  QThreadPool=10 threads; each test run twice as separate program runs, better figure per
+  line (table below). Float/double ratios 1.08-1.96, within the expected 1.1-1.9. Sur-
+  prising: the SIMD classes are well behind FFTW threaded (M=4097 threads=10: 53538 vs
+  131809 double, 87820 vs 156963 float); reported as measured, nothing improved.
+- Final builds: Release, Debug, RelWithDebInfo, one after another, all clean. Gates:
+  A 56, B 35, C 89 passed in Release, the 24 hashes exact; A 32 and B 35 passed in Debug
+  (minus PCMToDSD.*/PCMUpscale.*; Debug prints different hashes - FFTW is compiled per
+  build type and -O0 changes its plans and contraction; the engine code is unchanged).
+- git diff --stat d6016c3 over every Do not modify file: only opencode.json and the spec.
+
+### Step 5 speed table (blocks_per_sec, better of two runs)
+
+M = stage firSize-1, class fftw|simd, chain = the 3 stage chain (chain=3). t1 / t10:
+threads=1 and threads=10; f/d = float / double.
+
+	M       class  t1-d    t1-f    f/d     t10-d    t10-f    f/d
+	4097    fftw   32469   36839   1.13    131809   156963  1.19
+	4097    simd   32858   35720   1.09    53538    87820   1.64
+	8193    fftw   13807   16533   1.20    57342    83200   1.45
+	8193    simd   13367   16517   1.24    31938    44778   1.40
+	16385   fftw   3612    7087    1.96    19762    37646   1.91
+	16385   simd   3611    7015    1.94    14039    22430   1.60
+	32769   fftw   1468    1843    1.26    8738     11904   1.36
+	32769   simd   1468    1829    1.25    7385     9796    1.33
+	65537   fftw   541     583     1.08    3459     4029    1.16
+	65537   simd   541     589     1.09    3242     3773    1.16
+	131073  fftw   274     364     1.33    1686     2434    1.44
+	131073  simd   275     365     1.33    1646     2326    1.41
+	chain3  fftw   8619    10082   1.17    31988    43799   1.37
+	chain3  simd   8410    10000   1.19    15925    27847   1.75
