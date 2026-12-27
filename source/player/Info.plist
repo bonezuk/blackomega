@@ -30,5 +30,7 @@
 	<string>Copyright 1999 - 2024 ©  Stuart A. MacLean. All rights reserved.</string>
 	<key>CFBundleIdentifier</key>
 	<string>uk.co.blackomega.blackomega</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.4.0</string>
 </dict>
 </plist>

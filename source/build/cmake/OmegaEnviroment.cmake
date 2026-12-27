@@ -138,6 +138,8 @@ elseif (OMEGA_MACOSX)
 	add_definitions(-DOMEGA_MACOSX)
 	add_compile_options(-Wignored-attributes)
 	add_compile_options(-Wextra-tokens)
+	# Warn on calls newer than CMAKE_OSX_DEPLOYMENT_TARGET made without an availability check
+	add_compile_options(-Wunguarded-availability)
 	set(CMAKE_MACOSX_RPATH 0)	
 	set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libc++ -std=c++14")
 	set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -stdlib=libc++")

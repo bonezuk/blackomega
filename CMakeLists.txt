@@ -4,6 +4,15 @@ if (POLICY CMP0020)
 	cmake_policy(SET CMP0020 NEW)
 endif (POLICY CMP0020)
 
+# Oldest macOS the app runs on: 14.4 is what Qt 6.12 needs. Must be set before project().
+# Newer APIs, such as Metal 4 (macOS 26), need an availability check at run time. Keep
+# LSMinimumSystemVersion the same in source/player/Info.plist and
+# source/player/appstore/Info.plist. Other platforms ignore it. FORCE, because CMake puts an
+# empty value in the cache; a value given by the user is kept.
+if (NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+	set(CMAKE_OSX_DEPLOYMENT_TARGET "14.4" CACHE STRING "Oldest macOS version the build runs on" FORCE)
+endif (NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+
 set(OMEGA_USE_CUDA FALSE CACHE BOOL "Build in CUDA functionality")
 if (OMEGA_USE_CUDA)
 	project(BlackOmega LANGUAGES C CXX CUDA)
