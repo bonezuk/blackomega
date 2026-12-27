@@ -64,10 +64,10 @@ def get_qt6_plugin_directory():
 	return os.path.realpath(os.path.join(get_qt6_root_directory(), "macos", "plugins"))
 
 def get_build_lib_path():
-    return os.path.realpath(os.path.join(get_root_project_directory(), "Build", "Omega", "lib"))
+    return os.path.realpath(os.path.join(get_root_project_directory(), "Build", "Omega", "Release"))
 
 def get_build_lib_path_ucase():
-    return os.path.realpath(os.path.join(get_root_project_directory(), "Build", "Omega", "lib"))
+    return os.path.realpath(os.path.join(get_root_project_directory(), "Build", "Omega", "Release"))
 
 def copy_qt6_framework(libName):
 	print("Copy " + libName + ".framework")

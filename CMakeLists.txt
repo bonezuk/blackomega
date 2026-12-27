@@ -23,16 +23,24 @@ include(OmegaEnviroment)
 
 set(TIGER_ROOT_DIRECTORY "${PROJECT_SOURCE_DIR}/Build/Omega")
 
-if ((${CMAKE_GENERATOR} MATCHES "NMake Makefiles") OR (${CMAKE_GENERATOR} MATCHES "Ninja"))
+# macOS and Linux: each build type has its own directory (Debug, Release, RelWithDebInfo),
+# so one build never overwrites the binaries of another. Multi-config generators (Xcode,
+# Visual Studio) append the build type themselves. Windows Ninja and NMake builds stay in
+# bin, which the release scripts and installers read.
+get_property(OMEGA_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if (OMEGA_WIN32 AND ((${CMAKE_GENERATOR} MATCHES "NMake Makefiles") OR (${CMAKE_GENERATOR} MATCHES "Ninja")))
 	set(BINARY_OUTPUT_DIRECTORY "bin")
 	set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${TIGER_ROOT_DIRECTORY}/${BINARY_OUTPUT_DIRECTORY}")
-elseif (${CMAKE_GENERATOR} MATCHES "Unix Makefiles")
+elseif (OMEGA_WIN32 AND (${CMAKE_GENERATOR} MATCHES "Unix Makefiles"))
 	set(BINARY_OUTPUT_DIRECTORY "lib")
 	set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${TIGER_ROOT_DIRECTORY}/${BINARY_OUTPUT_DIRECTORY}")
-else (${CMAKE_GENERATOR} MATCHES "NMake Makefiles")
+elseif (OMEGA_WIN32 OR OMEGA_MULTI_CONFIG)
 	set(BINARY_OUTPUT_DIRECTORY "${CMAKE_BUILD_TYPE}")
 	set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${TIGER_ROOT_DIRECTORY}")
-endif ((${CMAKE_GENERATOR} MATCHES "NMake Makefiles") OR (${CMAKE_GENERATOR} MATCHES "Ninja"))
+else ()
+	set(BINARY_OUTPUT_DIRECTORY "${CMAKE_BUILD_TYPE}")
+	set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${TIGER_ROOT_DIRECTORY}/${BINARY_OUTPUT_DIRECTORY}")
+endif ()
 
 set(EXECUTABLE_OUTPUT_PATH "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
 set(LIBRARY_OUTPUT_PATH "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")

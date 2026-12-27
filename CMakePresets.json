@@ -22,6 +22,17 @@
 				"TIGER_DEBUG_BUILD": { "type": "BOOL", "value": "OFF" },
 				"CMAKE_BUILD_TYPE": "Release"
 			}
+		},
+		{
+			"name": "omega-relwithdebinfo",
+			"hidden": true,
+			"displayName": "RelWithDebInfo (TIGER_DEBUG_BUILD=OFF: optimised, with debug info)",
+			"generator": "Ninja",
+			"binaryDir": "${sourceDir}/build/${presetName}",
+			"cacheVariables": {
+				"TIGER_DEBUG_BUILD": { "type": "BOOL", "value": "OFF" },
+				"CMAKE_BUILD_TYPE": "RelWithDebInfo"
+			}
 		}
 	]
 }

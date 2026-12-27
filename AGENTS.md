@@ -26,14 +26,19 @@ source/docs/engine/. Read an archived file only when the current task spec tells
 
 ## Builds
 
-- Each machine has a Debug and a Release build, configured from CMake presets: shared ones in
-  CMakePresets.json, that machine's own in CMakeUserPresets.json (not in git). Their names
-  are in AGENTS.local.md.
+- Each machine has a Debug and a Release build (RelWithDebInfo is optional), configured from
+  CMake presets: shared ones in CMakePresets.json, that machine's own in
+  CMakeUserPresets.json (not in git). Their names are in AGENTS.local.md.
 - TIGER_DEBUG_BUILD decides the build type: source/build/cmake/OmegaEnviroment.cmake sets
   CMAKE_BUILD_TYPE from it, so -DCMAKE_BUILD_TYPE on its own is IGNORED. ON means -O0 and
   OMEGA_DEBUG defined, whatever the folder is called. A Release build must have it OFF.
-- With the Ninja generator, Debug and Release BOTH write their binaries to Build/Omega/bin,
-  so building one overwrites the other's binaries.
+- With TIGER_DEBUG_BUILD=OFF, either CMAKE_BUILD_TYPE=RelWithDebInfo or
+  OMEGA_RELEASE_WITH_DEBUG=ON gives an optimised build with debug info.
+- On macOS and Linux each build type writes its binaries to its own folder:
+  Build/Omega/Debug, Build/Omega/Release or Build/Omega/RelWithDebInfo. A Build/Omega/bin or
+  Build/Omega/lib there is left over from before this and is out of date: never run it.
+- On Windows with Ninja, Debug and Release BOTH write to Build/Omega/bin, so building one
+  overwrites the other's binaries, and ninja does not notice.
 - Never time anything on a Debug build: timings at -O0 are meaningless, and SIMD code looks
   slower than scalar there because Highway ops are not inlined. Before ANY timing, run the
   optimised-build check in AGENTS.local.md. If it fails, stop and report.

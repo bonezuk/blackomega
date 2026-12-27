@@ -60,7 +60,7 @@ def get_plugins_resources_directory():
     return os.path.realpath(os.path.join(get_app_bundle_directory(), "Contents", "Resources"))
 
 def get_build_lib_path():
-    return os.path.realpath(os.path.join(get_root_project_directory(), "Build", "Omega", "lib"))
+    return os.path.realpath(os.path.join(get_root_project_directory(), "Build", "Omega", "Release"))
 
 def get_qt5_libname(libName):
     name = "lib" + libName
