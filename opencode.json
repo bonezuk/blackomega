@@ -2,6 +2,28 @@
 	"$schema": "https://opencode.ai/config.json",
 	"instructions": ["AGENTS.local.md"],
 	"permissions": [
-		{ "action": "question", "resource": "*", "effect": "deny" }
+		{ "action": "question", "resource": "*", "effect": "deny" },
+		{ "action": "shell", "resource": "git push *", "effect": "deny" },
+		{ "action": "shell", "resource": "git -C * push *", "effect": "deny" },
+		{ "action": "shell", "resource": "git reset *", "effect": "deny" },
+		{ "action": "shell", "resource": "git -C * reset *", "effect": "deny" },
+		{ "action": "shell", "resource": "git rebase *", "effect": "deny" },
+		{ "action": "shell", "resource": "git stash *", "effect": "deny" },
+		{ "action": "shell", "resource": "git clean *", "effect": "deny" },
+		{ "action": "shell", "resource": "git merge *", "effect": "deny" },
+		{ "action": "shell", "resource": "git pull *", "effect": "deny" },
+		{ "action": "shell", "resource": "git cherry-pick *", "effect": "deny" },
+		{ "action": "shell", "resource": "git revert *", "effect": "deny" },
+		{ "action": "shell", "resource": "git checkout *", "effect": "deny" },
+		{ "action": "shell", "resource": "git switch *", "effect": "deny" },
+		{ "action": "shell", "resource": "git branch *", "effect": "deny" },
+		{ "action": "shell", "resource": "git commit *--amend*", "effect": "deny" },
+		{ "action": "shell", "resource": "git add -A*", "effect": "deny" },
+		{ "action": "shell", "resource": "git add --all*", "effect": "deny" },
+		{ "action": "shell", "resource": "git add .", "effect": "deny" },
+		{ "action": "shell", "resource": "git commit -a*", "effect": "deny" },
+		{ "action": "shell", "resource": "git branch", "effect": "allow" },
+		{ "action": "shell", "resource": "git branch --show-current", "effect": "allow" },
+		{ "action": "shell", "resource": "git branch --list *", "effect": "allow" }
 	]
 }
