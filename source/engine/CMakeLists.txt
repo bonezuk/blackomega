@@ -3,6 +3,12 @@
 file(GLOB ENGINE_HEADER inc/*.h)
 file(GLOB ENGINE_SOURCE src/*.cxx)
 
+if (OMEGA_MACOSX)
+    # FFTvDSP.mm wraps Apple's vDSP DFT (Accelerate framework): macOS only, and
+    # added by name because the glob above picks up .cxx files only.
+    list(APPEND ENGINE_SOURCE src/FFTvDSP.mm)
+endif()
+
 qt_add_resources(ENGINE_UI_RESOURCES engine.qrc)
 
 # ====================== FFTW (FetchContent) ======================
@@ -220,6 +226,12 @@ target_link_libraries(engine PRIVATE
     $<$<BOOL:${OMEGA_WIN32}>:winmm>
     hwy
 )
+
+# FFTvDSP.mm calls the vDSP DFT routines of the Accelerate framework. Only the
+# engine does: the header declares no Apple types, so PRIVATE is enough.
+if (OMEGA_MACOSX)
+    target_link_libraries(engine PRIVATE ${ACCELERATE_FRAMEWORK_UNIT})
+endif()
 
 # FIRConvolutionAddOverlapFFTW.h is a public engine header and includes
 # <fftw3.h>, which declares both precisions, so consumers need the FFTW

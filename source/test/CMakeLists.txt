@@ -206,6 +206,7 @@ if (OMEGA_MACOSX)
 		../audioio/test/AOCoreAudioTest.cxx
 		../audioio/test/AOQueryCoreAudioTest.cxx
 		../audioio/test/CoreAudioMockIF.cxx
+		../engine/test/FFTvDSPTest.cxx
 	)
 endif (OMEGA_MACOSX)
 
