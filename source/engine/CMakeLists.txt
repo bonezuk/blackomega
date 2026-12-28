@@ -302,9 +302,11 @@ target_link_libraries(engine PRIVATE
 # FFTvDSP.mm calls the vDSP DFT routines of the Accelerate framework. Only the
 # engine does: the header declares no Apple types, so PRIVATE is enough.
 # FIRConvolutionAddOverlapMetal.mm calls Metal and MPSGraph, likewise PRIVATE.
+# SDMTrellisMetal.mm asks IOKit for the number of GPU cores.
 if (OMEGA_MACOSX)
     target_link_libraries(engine PRIVATE ${ACCELERATE_FRAMEWORK_UNIT}
-        ${METAL_FRAMEWORK_UNIT} ${METALPERFORMANCESHADERS_FRAMEWORK_UNIT} ${METALPERFORMANCESHADERSGRAPH_FRAMEWORK_UNIT})
+        ${METAL_FRAMEWORK_UNIT} ${METALPERFORMANCESHADERS_FRAMEWORK_UNIT} ${METALPERFORMANCESHADERSGRAPH_FRAMEWORK_UNIT}
+        ${IOKIT_FRAMEWORK_UNIT})
 endif()
 
 # FIRConvolutionAddOverlapFFTW.h is a public engine header and includes

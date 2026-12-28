@@ -2,9 +2,9 @@
 
 ## STATE
 
-- Running.
+- DONE.
 - Machine: MacBookPro-M1Pro.
-- Steps done: 0 to 8. Next: 9, the final checks.
+- Steps done: 0 to 9.
 - Final version: V7 for both path counts. Low 437 M steps/s, High 266 M steps/s (512 trellises); High V7 is as fast as V6. Iterations stopped after 3 without an improvement.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
@@ -195,3 +195,31 @@
   stops some of those. Gate C now runs as one process. Earlier gate C passes were with 6 processes.
 - Tried: segments of twice the length. No faster, so taken back.
 - Gates: A 132 passed, B, C, D 56 passed each.
+
+## Step 9 - final checks (2026-12-28)
+
+- Release, Debug and RelWithDebInfo build, no warnings from the new files.
+- sdmTrellisMetalQueryBlockDimensions was still missing. It is 24 SIMD-groups per GPU core: 384 blocks
+  for High and 768 for Low on 16 cores, both within 1.1% of the highest speed measured with 32 to 2048
+  blocks. The number of cores comes from IOKit, which the engine now links. New test
+  queryBlockDimensions.
+- Gates in Release: A 132 passed; B, C, D 57 passed each. Gate B in Debug: 57 passed.
+- M steps/s by number of blocks (DSD256, blocks of 65536):
+
+| Blocks | 32 | 64 | 128 | 256 | 384 | 512 | 640 | 768 | 1024 | 1536 | 2048 |
+|--------|----|----|-----|-----|-----|-----|-----|-----|------|------|------|
+| Low | 46 | 94 | 181 | 273 | 381 | 437 | 464 | 467 | 425 | 471 | 466 |
+| High | 46 | 90 | 143 | 234 | 269 | 265 | 242 | 258 | 253 | 264 | 269 |
+
+- speed_Rates, whole pipeline, multiple of real time in stereo, version 1 and now (two runs, within 0.5%):
+
+| Rate | Low V1 | Low now | High V1 | High now |
+|------|--------|---------|---------|----------|
+| DSD64 | 4.83 | 6.59 | 3.97 | 6.47 |
+| DSD128 | 4.12 | 5.47 | 3.38 | 5.31 |
+| DSD256 | 3.99 | 5.26 | 2.39 | 4.37 |
+| DSD512 | 3.69 | 5.42 | 1.51 | 3.63 |
+| DSD1024 | 1.78 | 2.84 | 0.85 | 1.81 |
+
+- CPU for comparison, SDMTrellisBlockSIMD with 4 lanes at DSD64, M output samples/s: Low 4.3 on 1 thread
+  and 32.4 on 10, High 2.2 and 16.5. Stereo needs 5.6 at DSD64, 45 at DSD512 and 90 at DSD1024.

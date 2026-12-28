@@ -158,6 +158,10 @@ ENGINE_EXPORT bool initSDMTrellisBlockMetal(int dsdRate, int order, bool isClans
 ENGINE_EXPORT int sdmTrellisMetalCalcBlockSize(SDMTrellisBlockDataMetal *pBlock, int noSamples);
 ENGINE_EXPORT int sdmTrellisMetalBlockOutputSize(const SDMTrellisBlockDataMetal *pBlock, int idx);
 
+/* The number of blocks per channel that fills the GPU: with more of them it does not get through
+   noticeably more samples in the same time. -1 without a GPU or without channels. */
+ENGINE_EXPORT int sdmTrellisMetalQueryBlockDimensions(int noChannels, SDMTrellisMetalPaths paths);
+
 /* See SDMTrellis::integratorInvariant. */
 ENGINE_EXPORT double sdmTrellisMetalIntegratorInvariant(const SDMTrellisDataMetal *pData);
 

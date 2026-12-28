@@ -11,6 +11,7 @@
 #import <Metal/Metal.h>
 
 #include <dispatch/dispatch.h>
+#include <IOKit/IOKitLib.h>
 
 #include <algorithm>
 #include <atomic>
@@ -166,6 +167,49 @@ bool isSDMTrellisMetalAvailable()
 {
 	std::call_once(g_sdmTrellisMetalOnce, sdmTrellisMetalBuildContext);
 	return g_sdmTrellisMetal.isAvailable;
+}
+
+//-------------------------------------------------------------------------------------------
+// The number of cores of the GPU. Metal does not tell, but the driver does. If it does not, the
+// number that a small one has.
+//-------------------------------------------------------------------------------------------
+
+static int sdmTrellisMetalNoCores()
+{
+	int noCores = 0;
+	const io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IORegistryEntryIDMatching(omegaMetalDevice().registryID));
+	if(service != IO_OBJECT_NULL)
+	{
+		CFTypeRef value = IORegistryEntrySearchCFProperty(service, kIOServicePlane, CFSTR("gpu-core-count"), kCFAllocatorDefault,
+			kIORegistryIterateRecursively | kIORegistryIterateParents);
+		if(value != nullptr)
+		{
+			if(CFGetTypeID(value) != CFNumberGetTypeID() || !CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberIntType, &noCores))
+			{
+				noCores = 0;
+			}
+			CFRelease(value);
+		}
+		IOObjectRelease(service);
+	}
+	return (noCores > 0) ? noCores : 8;
+}
+
+//-------------------------------------------------------------------------------------------
+// Measured on an M1 Pro with 16 cores: with 24 SIMD-groups per core the speed is within 1% of the
+// highest, for 32 paths (384 blocks) as for 16 (768 blocks, two in a SIMD-group). A core has room
+// for 32, but that is no faster.
+//-------------------------------------------------------------------------------------------
+
+int sdmTrellisMetalQueryBlockDimensions(int noChannels, SDMTrellisMetalPaths paths)
+{
+	constexpr int c_groupsPerCore = 24;
+	if(noChannels <= 0 || (paths != e_sdmMetalPathsLow && paths != e_sdmMetalPathsHigh) || !isSDMTrellisMetalAvailable())
+	{
+		return -1;
+	}
+	const int blocksPerGroup = 32 / static_cast<int>(paths);
+	return (std::max)((sdmTrellisMetalNoCores() * c_groupsPerCore * blocksPerGroup) / noChannels, 1);
 }
 
 //-------------------------------------------------------------------------------------------

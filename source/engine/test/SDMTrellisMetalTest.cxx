@@ -1889,6 +1889,23 @@ TEST_F(SDMTrellisMetalTest, invalidArguments)
 }
 
 //-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisMetalTest, queryBlockDimensions)
+{
+	const int high = sdmTrellisMetalQueryBlockDimensions(1, e_sdmMetalPathsHigh);
+	const int low = sdmTrellisMetalQueryBlockDimensions(1, e_sdmMetalPathsLow);
+	printf("Blocks that fill the GPU: %d with 16 paths, %d with 32\n", low, high);
+	EXPECT_GE(high, 24);
+	EXPECT_EQ(high % 24, 0);
+	EXPECT_EQ(low, 2 * high);
+	EXPECT_EQ(sdmTrellisMetalQueryBlockDimensions(2, e_sdmMetalPathsHigh), high / 2);
+	EXPECT_EQ(sdmTrellisMetalQueryBlockDimensions(2, e_sdmMetalPathsLow), high);
+	EXPECT_EQ(sdmTrellisMetalQueryBlockDimensions(1 << 20, e_sdmMetalPathsLow), 1);
+	EXPECT_EQ(sdmTrellisMetalQueryBlockDimensions(0, e_sdmMetalPathsHigh), -1);
+	EXPECT_EQ(sdmTrellisMetalQueryBlockDimensions(-1, e_sdmMetalPathsLow), -1);
+}
+
+//-------------------------------------------------------------------------------------------
 // Benchmarks. Only on an optimised build, on mains power and with nothing else running.
 //-------------------------------------------------------------------------------------------
 
