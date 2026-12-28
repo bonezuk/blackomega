@@ -2,8 +2,9 @@
 
 ## STATE
 
+DONE.
 - Machine: MacBookPro-M1Pro. Task: Apple vDSP inside the FFTW FIR overlap-add classes.
-- Steps done: 0, 1, 2, 3, 4. Next: step 5 (final checks and report).
+- Steps done: 0, 1, 2, 3, 4, 5. None next.
 - Default library: vDSP on macOS, FFTW elsewhere; --fft=fftw forces FFTW.
 - Step 0: gate A 91 passed, 0 failed; the 12 arm64 hashes printed match FIRFloatConv_LOG.md.
 - Not run: MSVC, GCC, real Intel Mac. Check with
@@ -128,3 +129,20 @@ the double FFTW figure of the same size and threads.
 L=2097152 | double |       1 |    15 |    25 |      1.67 |                 3.80
 L=2097152 | float  |       1 |    22 |    57 |      2.59 |                 3.80
 ```
+## Step 5 - final checks (2026-12-28)
+
+- Built everything in Release, Debug and RelWithDebInfo, all clean; gates re-run
+  after the CMake fix below, all three rebuilt.
+- Release: A 91; B (fftw) 91, the 12 arm64 hashes match FIRFloatConv_LOG.md;
+  C 17; D (x86_64, Rosetta) 79, all passed.
+- Debug (no PCMToDSD.*/PCMUpscale.*): A 67, B (fftw) 67, C 17, all passed. Debug
+  hashes not compared: the -O0 FFTW figures are a known per-build-type artifact
+  from the FFTWFloat task; the code is unchanged since.
+- Fix: FIRConvolutionAddOverlapVDSPTest.cxx was in the unconditional TEST_SOURCE
+  list (step 3); moved to TEST_OBJECTIVE_SOURCE under if (OMEGA_MACOSX). The
+  other three macOS files were already placed correctly.
+- FIRConvolutionAddOverlapFFTW.h/.cxx and TestMain.cxx: every FFTvDSP use is
+  inside #if defined(OMEGA_MACOSX); outside it only the portable enum and names.
+- git diff 0b372d0..HEAD: no do-not-modify file changed except TestMain.cxx (the
+  --fft option); the CMake changes are only the four allowed additions.
+- Commit: "FIR vDSP step 5: final checks".
