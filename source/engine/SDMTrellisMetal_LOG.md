@@ -5,7 +5,7 @@
 - Running.
 - Machine: MacBookPro-M1Pro.
 - Steps done: 0 to 6. Next: 7, the iterations.
-- Best version: Low V2, 359 M steps/s; High V2, 246 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
+- Best version: Low V3, 370 M steps/s; High V2, 246 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
 
@@ -14,7 +14,8 @@
 | No. | Idea | Low ratio | High ratio | Result | Commit |
 |-----|------|-----------|------------|--------|--------|
 | 1 | A lane per path, table for duplicates, rank by counting, push | - | - | start: 272 / 100 M steps/s | step 6 |
-| 2 | Search the cost that separates the survivors; move only second survivors | 1.316, 1.316 | 2.446, 2.447 | improved, both | this one |
+| 2 | Search the cost that separates the survivors; move only second survivors | 1.316, 1.316 | 2.446, 2.447 | improved, both | f9385f3 |
+| 3 | Less threadgroup memory; minimum by fixed shuffles for Low | 1.032, 1.031 | 1.019, 1.010 | improved, Low | this one |
 
 ## Step 0 - check the start (2026-12-28)
 
@@ -105,3 +106,15 @@
   blocks, 0 of 1557 at 0.9 and 0.8. Stuart's decision: High block tests at 0.8 as well, and new test
   stabilityAtHighLevel_High.
 - Gates B, C: 56 passed. Level 1.1: Low CPU 24 of 173, Metal 75 of 692; High CPU 9 of 173, Metal 55 of 692.
+
+## Iteration 3 - threadgroup memory (2026-12-28)
+
+- Cost of one more operation per SIMD-group and step at 512 trellises, High: simd_shuffle from a lane found
+  at run time 0.64 ns, simd_min 0.27, a try of the search 0.23, 16 bytes to threadgroup memory and back
+  0.14, ballot with popcount 0.12, simd_shuffle_xor 0.09, multiply-add 0.02. Barriers: nothing.
+- A core runs 32 threadgroups at once if each has at most 2048 bytes. V2 Low has 2560. Now 2048 at order 9:
+  states as 16 bits, sums share the memory of the costs, samples in chunks half as long.
+- At 1024 trellises, as at DSD1024: Low 1.40 times V2. At 64: Low 1.00, High 0.98.
+- Tried and slower: table of half the size with a verdict passed between pairs (0.97), several thresholds
+  per try (0.70), interpolation (0.76). Same bits as V2 without fast math.
+- High stays at V2. Gates B, C: 56 passed.

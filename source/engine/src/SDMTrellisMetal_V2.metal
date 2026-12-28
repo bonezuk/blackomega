@@ -236,7 +236,7 @@ static inline uint sdmViterbiStep(thread const float *d, float2 c, thread float 
 
 #define SDM_KERNEL(name) name##_V2
 #define SDM_SELECTS
-#define SDM_INPUT_IN_THREADGROUP
+#define SDM_INPUT_IN_THREADGROUP 32
 #include "SDMTrellisMetalKernels.h"
 
 //-------------------------------------------------------------------------------------------

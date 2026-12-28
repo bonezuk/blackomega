@@ -3,7 +3,8 @@
 // one function at a time, for one version of the step. Included at the end of a
 // SDMTrellisMetal_V<n>.metal, which defines the functions and SDM_KERNEL. SDM_SELECTS: the version
 // has sdmSelect instead of sdmRank. SDM_INPUT_IN_THREADGROUP: the samples go to the lanes
-// through threadgroup memory instead of simd_shuffle.
+// through threadgroup memory instead of simd_shuffle, so many at a time.
+// SDM_SUMS_IN_COSTS: the memory for the costs also serves for the sums at the start.
 //-------------------------------------------------------------------------------------------
 
 // All blocks, one segment of the steps. One SIMD-group per threadgroup, with one block (32 paths)
@@ -54,6 +55,8 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 	}
 	bool active = (end > pos);
 
+	SDM_DECLARE_MEMORY(mem, table, sub, params.step.order);
+
 	float s[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 	float cost = 0.0f;
 	uint path = 0x55555555;
@@ -61,7 +64,11 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 	device SDMTrellisMetalSavedPath &store = saved[(group * 32) + lane];
 	if(pos == 0)
 	{
+#if defined(SDM_SUMS_IN_COSTS)
+		threadgroup ulong *sums = (threadgroup ulong *)mem.costs;
+#else
 		threadgroup ulong sums[32];
+#endif
 		for(int i = 0; i < perGroup; i++)
 		{
 			if((firstBlk + i) > 0 && (firstBlk + i) < noBlocks)
@@ -110,9 +117,11 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 		word = words[pos >> 5] & ((1u << (pos & 31)) - 1);
 	}
 
-	SDM_DECLARE_MEMORY(mem, table, sub, params.step.order);
 #if defined(SDM_INPUT_IN_THREADGROUP)
-	threadgroup float samples[32];
+	threadgroup float samples[SDM_INPUT_IN_THREADGROUP];
+	const int samplesPerRead = SDM_INPUT_IN_THREADGROUP / perGroup;
+#else
+	const int samplesPerRead = NP;
 #endif
 
 	for(int phase = 0; phase < 2; phase++)
@@ -120,17 +129,20 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 		const int phaseEnd = (phase == 0) ? firstEnd : lastEnd;
 		while(pos < phaseEnd)
 		{
-			// Each lane reads one sample, for the next NP steps.
-			const int count = min(NP, phaseEnd - pos);
+			// Each of the first lanes reads one sample, for as many steps.
+			const int count = min(samplesPerRead, phaseEnd - pos);
 			const float chunk = (active && (int)l < count) ? (x[pos + (int)l] * params.sum.gain) : 0.0f;
 #if defined(SDM_INPUT_IN_THREADGROUP)
-			samples[lane] = chunk;
+			if((int)l < samplesPerRead)
+			{
+				samples[(sub * samplesPerRead) + (int)l] = chunk;
+			}
 			simdgroup_barrier(mem_flags::mem_threadgroup);
 #endif
 			for(int k = 0; k < count; k++)
 			{
 #if defined(SDM_INPUT_IN_THREADGROUP)
-				const float xStep = samples[sdmBase(lane) + k];
+				const float xStep = samples[(sub * samplesPerRead) + k];
 #else
 				const float xStep = simd_shuffle(chunk, (ushort)(sdmBase(lane) + k));
 #endif
