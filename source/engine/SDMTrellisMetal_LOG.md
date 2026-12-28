@@ -5,7 +5,7 @@
 - Running.
 - Machine: MacBookPro-M1Pro.
 - Steps done: 0 to 6. Next: 7, the iterations.
-- Best version: Low V7, 437 M steps/s; High V6, 266 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
+- Best version: Low V7, 437 M steps/s; High V6, 266 M steps/s (512 trellises). Iterations in a row without an improvement: 1.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
 
@@ -19,7 +19,8 @@
 | 4 | Fewer branches: first tries of the search unrolled | 1.106, 1.105 | 1.019, 1.020 | improved, Low | fab3ebf |
 | 5 | Output word once per read of samples; next sample early (Low) | 1.041, 1.041 | 1.041, 1.040 | improved, both | 814cce0 |
 | 6 | First tries of the search without bounds | 1.015, 1.014 | 1.049, 1.043 | improved, High | 5a55b17 |
-| 7 | V6 with quad shuffles and integer comparison of costs | 1.028, 1.028 | 1.001, 1.014 | improved, Low | this one |
+| 7 | V6 with quad shuffles and integer comparison of costs | 1.028, 1.028 | 1.001, 1.014 | improved, Low | 1301518 |
+| 8 | Start the search from a smoothed threshold, corrected for the live candidates | 0.999, 0.999 | 0.977, 0.978 | no improvement | this one |
 
 ## Step 0 - check the start (2026-12-28)
 
@@ -159,3 +160,10 @@
   the first tries fail (Low 0.99, High 1.00), costs and state in one float4 (0.99). Samples in chunks of
   32 give Low 1.4%, but then it needs more than 2048 bytes, which costs far more at 1024 trellises.
 - Same bits as V2 without fast math. Gates B, C: 56 passed.
+
+## Iteration 8 - a better start for the search (2026-12-28)
+
+- From 32768 recorded steps: the last threshold misses the next by 1.90 rms (Low), a smoothed one by 0.67,
+  with the number of live candidates 0.52; High 3.05, 1.09, 0.91. But it saves only 0.1 to 0.2 of the 4.5
+  to 4.8 tries, as the last few are needed to get the count exactly right, and it costs as much.
+- Gate B: 56 passed. No improvement, 1 in a row.
