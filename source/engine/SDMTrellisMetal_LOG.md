@@ -5,7 +5,7 @@
 - Running.
 - Machine: MacBookPro-M1Pro.
 - Steps done: 0 to 6. Next: 7, the iterations.
-- Best version: Low V1, 272 M steps/s; High V1, 100 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
+- Best version: Low V2, 359 M steps/s; High V2, 246 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
 
@@ -14,6 +14,7 @@
 | No. | Idea | Low ratio | High ratio | Result | Commit |
 |-----|------|-----------|------------|--------|--------|
 | 1 | A lane per path, table for duplicates, rank by counting, push | - | - | start: 272 / 100 M steps/s | step 6 |
+| 2 | Search the cost that separates the survivors; move only second survivors | 1.316, 1.316 | 2.446, 2.447 | improved, both | this one |
 
 ## Step 0 - check the start (2026-12-28)
 
@@ -88,3 +89,19 @@
   DSD128 4.12 / 3.38 (64), DSD256 3.99 / 2.39 (128), DSD512 3.69 / 1.51 (512), DSD1024 1.78 / 0.85 (1024).
 - So DSD1024 High is not yet fast enough. All but the trellis takes 359 ms of it, against 6664 ms.
 - Gates B, C, D: 55 passed each, no validation messages.
+
+## Iteration 2 - select, do not rank (2026-12-28)
+
+- Measured on V1 by leaving parts out, High: ranking 65% of the step, duplicates 27%, push 18%.
+- Statistics, Low / High: 28.7 / 54.1 live candidates, 2.1 / 5.2 paths with two survivors.
+- So: ballots search the cost with exactly N keys below it, from that of the last step; only the second
+  survivor of a path moves. Reads by simd_shuffle from a lane found at run time are slow: they go through
+  threadgroup memory now. Tried and slower: sorting network (High 1.38), pull with simd_shuffle (0.98),
+  duplicates by ballots.
+- Exact: with ties broken by path instead of lane, and no fast math, V1 and V2 give the same bits for 512
+  trellises of 65536 steps, Low and High.
+- Fixed: lastTrellis took the first lanes, but survivors can now have gaps (found by runContinues_Low).
+- runBlockTrellisDSD512_High lost block 7 at full scale. 32 paths do so too, V1 and V2 each 1 of 1557
+  blocks, 0 of 1557 at 0.9 and 0.8. Stuart's decision: High block tests at 0.8 as well, and new test
+  stabilityAtHighLevel_High.
+- Gates B, C: 56 passed. Level 1.1: Low CPU 24 of 173, Metal 75 of 692; High CPU 9 of 173, Metal 55 of 692.

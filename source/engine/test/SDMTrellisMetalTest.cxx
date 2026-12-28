@@ -876,14 +876,14 @@ static bool sdmMetalTestRunCPU(SDMTrellisMetalCPU& cpu, const SDMTrellisBlockDat
 
 //-------------------------------------------------------------------------------------------
 
-// The CUDA test plays a full scale tone. With 16 paths the modulator itself, on the CPU as on
-// the GPU, now and then becomes unstable at that level (at DSD512 about 1 block of 200), and an
-// unstable block cannot be compared. So with 16 paths the level is 0.8. See also
-// stabilityAtHighLevel_Low.
+// The CUDA test plays a full scale tone. At that level the modulator itself, on the CPU as on the
+// GPU, now and then becomes unstable: at DSD512 with 16 paths about 1 block of 200, with 32 paths
+// about 1 of 1500. An unstable block cannot be compared, so the level is 0.8. See also
+// stabilityAtHighLevel.
 
 static void sdmMetalTestRunBlockTrellis(int dsdRate, SDMTrellisMetalPaths paths)
 {
-	const std::vector<float> pcm = sdmMetalTestSine(dsdRate * 44100, 200.0, (paths == e_sdmMetalPathsLow) ? 0.8f : 1.0f);
+	const std::vector<float> pcm = sdmMetalTestSine(dsdRate * 44100, 200.0, 0.8f);
 	SDMMetalRun metal;
 	ASSERT_TRUE(metal.init(dsdRate, pcm, dsdRate * 2048));
 	const int noBlocks = metal.block->noBlocks;
@@ -955,11 +955,11 @@ static bool sdmMetalTestIsUnstable(const std::vector<uint8_t>& bits, const float
 }
 
 //-------------------------------------------------------------------------------------------
-// Above full scale the modulator with 16 paths loses about one block in seven. The GPU must not
+// Above full scale the modulator loses about one block in 8 (16 paths) or 15 (32). The GPU must not
 // lose more than the CPU does, but for chance: 3 standard deviations. The GPU runs more tones
 // than the CPU, as it is faster.
 
-TEST_F(SDMTrellisMetalTest, stabilityAtHighLevel_Low)
+static void sdmMetalTestStability(SDMTrellisMetalPaths paths)
 {
 	const int c_dsdRate = 512;
 	const int c_noTones = 4;
@@ -975,7 +975,7 @@ TEST_F(SDMTrellisMetalTest, stabilityAtHighLevel_Low)
 		{
 			SDMTrellisMetalCPU cpu;
 			ASSERT_TRUE(cpu.init(c_dsdRate, 9, 32, noBlocks));
-			cpu.setMaxPathsOfAll(e_sdmMetalPathsLow);
+			cpu.setMaxPathsOfAll(paths);
 			std::vector<std::vector<uint8_t> > bits;
 			ASSERT_TRUE(sdmMetalTestRunCPU(cpu, metal.block.get(), pcm, bits));
 			for(int blk = 0; blk < noBlocks; blk++)
@@ -984,19 +984,29 @@ TEST_F(SDMTrellisMetalTest, stabilityAtHighLevel_Low)
 			}
 			noBlocksCPU += noBlocks;
 		}
-		ASSERT_TRUE(metal.run(e_sdmMetalPathsLow));
+		ASSERT_TRUE(metal.run(paths));
 		for(int blk = 0; blk < noBlocks; blk++)
 		{
 			noUnstableMetal += sdmMetalTestIsUnstable(metal.bits(blk), &pcm[metal.block->block[blk].start], gain) ? 1 : 0;
 		}
 		noBlocksMetal += noBlocks;
 	}
-	printf("Unstable blocks at level 1.1: CPU %d of %d, Metal %d of %d\n", noUnstableCPU, noBlocksCPU, noUnstableMetal, noBlocksMetal);
+	printf("%d paths, unstable blocks at level 1.1: CPU %d of %d, Metal %d of %d\n", static_cast<int>(paths), noUnstableCPU, noBlocksCPU, noUnstableMetal, noBlocksMetal);
 	const double rateCPU = static_cast<double>(noUnstableCPU) / noBlocksCPU;
 	const double rateMetal = static_cast<double>(noUnstableMetal) / noBlocksMetal;
 	const double deviation = sqrt((rateCPU * (1.0 - rateCPU) / noBlocksCPU) + (rateMetal * (1.0 - rateMetal) / noBlocksMetal));
 	EXPECT_GT(noUnstableCPU, 0);
 	EXPECT_LE(rateMetal, rateCPU + (3.0 * deviation));
+}
+
+TEST_F(SDMTrellisMetalTest, stabilityAtHighLevel_Low)
+{
+	sdmMetalTestStability(e_sdmMetalPathsLow);
+}
+
+TEST_F(SDMTrellisMetalTest, stabilityAtHighLevel_High)
+{
+	sdmMetalTestStability(e_sdmMetalPathsHigh);
 }
 
 //-------------------------------------------------------------------------------------------

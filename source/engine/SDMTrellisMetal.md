@@ -269,9 +269,9 @@ changes; if it adds a function, it adds a test.
 | invalidArguments                            |                              | orders 3 and 14, unknown rate, 0 and 4097 blocks, too small input or output: refused |
 
 Changed during step 4, with Stuart's agreement: with 16 paths the runBlockTrellis tests play the tone at
-0.8 of full scale, limit unchanged. At full scale the modulator with 16 paths itself becomes unstable now
+0.8 of full scale, limit unchanged, and since iteration 2 those with 32 paths too. At full scale the modulator with 16 paths itself becomes unstable now
 and then, on the CPU as on the GPU. The test stabilityAtHighLevel_Low is added: Metal must not become
-unstable more often than the CPU.
+unstable more often than the CPU. stabilityAtHighLevel_High is the same for 32 paths.
 Changed during step 5, with Stuart's agreement: in pipelineEndToEnd at DSD64 the windows with a join in
 them have the limit -80 dB, as the joins in SDMTrellisBlockTest; all other windows, and DSD256, keep -90 dB.
 At DSD64 the joins of the CPU version leave as much. The tests joinQualityDSD64_Low and _High are added:

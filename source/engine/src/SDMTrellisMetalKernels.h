@@ -1,7 +1,9 @@
 //-------------------------------------------------------------------------------------------
 // SDMTrellisMetalKernels.h: the kernel that runs the trellis and the kernels that test its step
 // one function at a time, for one version of the step. Included at the end of a
-// SDMTrellisMetal_V<n>.metal, which defines the functions and SDM_KERNEL.
+// SDMTrellisMetal_V<n>.metal, which defines the functions and SDM_KERNEL. SDM_SELECTS: the version
+// has sdmSelect instead of sdmRank. SDM_INPUT_IN_THREADGROUP: the samples go to the lanes
+// through threadgroup memory instead of simd_shuffle.
 //-------------------------------------------------------------------------------------------
 
 // All blocks, one segment of the steps. One SIMD-group per threadgroup, with one block (32 paths)
@@ -101,12 +103,17 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 	const device float *x = in + start;
 	device uint *words = out + ((ulong)blk * (ulong)params.wordsPerBlock);
 	uint word = 0;
+	// Where sdmSelect starts to search in the first step.
+	uint threshold = 0x40400000;
 	if(active && l == 0 && (pos & 31) != 0)
 	{
 		word = words[pos >> 5] & ((1u << (pos & 31)) - 1);
 	}
 
 	SDM_DECLARE_MEMORY(mem, table, sub, params.step.order);
+#if defined(SDM_INPUT_IN_THREADGROUP)
+	threadgroup float samples[32];
+#endif
 
 	for(int phase = 0; phase < 2; phase++)
 	{
@@ -116,12 +123,20 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 			// Each lane reads one sample, for the next NP steps.
 			const int count = min(NP, phaseEnd - pos);
 			const float chunk = (active && (int)l < count) ? (x[pos + (int)l] * params.sum.gain) : 0.0f;
+#if defined(SDM_INPUT_IN_THREADGROUP)
+			samples[lane] = chunk;
+			simdgroup_barrier(mem_flags::mem_threadgroup);
+#endif
 			for(int k = 0; k < count; k++)
 			{
+#if defined(SDM_INPUT_IN_THREADGROUP)
+				const float xStep = samples[sdmBase(lane) + k];
+#else
 				const float xStep = simd_shuffle(chunk, (ushort)(sdmBase(lane) + k));
+#endif
 				float d[8];
 				const float2 c = sdmStateAndCost(s, d, cost, xStep, params.step);
-				const uint bit = sdmViterbiStep(d, c, s, cost, path, ok, params.step.order, lane, mem);
+				const uint bit = sdmViterbiStep(d, c, s, cost, path, ok, params.step.order, lane, mem, threshold);
 				word |= bit << (pos & 31);
 				if((pos & 31) == 31)
 				{
@@ -133,6 +148,9 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 				}
 				pos++;
 			}
+#if defined(SDM_INPUT_IN_THREADGROUP)
+			simdgroup_barrier(mem_flags::mem_threadgroup);
+#endif
 		}
 		if(active && pos == end)
 		{
@@ -140,7 +158,7 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 			{
 				words[pos >> 5] = word;
 			}
-			const uint noCandidates = popcount(sdmBallot(ok) & sdmLanes(lane));
+			const uint inUse = sdmBallot(ok) & sdmLanes(lane);
 			for(int i = 0; i < 8; i++)
 			{
 				store.states[i] = s[i];
@@ -151,15 +169,18 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 			if(blk == noBlocks - 1 && end == length)
 			{
 				device SDMTrellisDataMetal &last = pBlock->lastTrellis;
+				// The paths in use first, whatever lanes they are in, and then the others.
+				const uint below = (1u << lane) - 1;
+				const uint slot = ok ? popcount(inUse & below) : (popcount(inUse) + popcount(~inUse & sdmLanes(lane) & below));
 				for(int i = 0; i < 8; i++)
 				{
-					last.states[l][i] = ok ? s[i] : 0.0f;
+					last.states[slot][i] = ok ? s[i] : 0.0f;
 				}
-				last.cost[l] = ok ? cost : 0.0f;
-				last.path[l] = ok ? path : 0;
+				last.cost[slot] = ok ? cost : 0.0f;
+				last.path[slot] = ok ? path : 0;
 				if(l == 0)
 				{
-					last.noCandidates = (int)noCandidates;
+					last.noCandidates = (int)popcount(inUse);
 				}
 			}
 			active = false;
@@ -183,6 +204,23 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 	uint noGroups [[threadgroups_per_grid]], \
 	uint lane [[thread_index_in_simdgroup]]
 
+static inline ushort2 sdmTestRank(float2 c, bool2 live, uint lane, SDMMemory mem, thread uint &threshold)
+{
+#if defined(SDM_SELECTS)
+	(void)mem;
+	ushort2 rank = 0;
+	for(int wanted = 1; wanted < 2 * NP; wanted++)
+	{
+		const uint2 chosen = sdmSelect(c, live, wanted, lane, threshold);
+		rank += ushort2((chosen >> lane) & 1) ^ 1;
+	}
+	return rank;
+#else
+	(void)threshold;
+	return sdmRank(c, live, lane, mem);
+#endif
+}
+
 // Runs body for every pair of cases (one case with 32 paths). A missing second case runs as a
 // case without paths.
 #define SDM_TEST_FOR_EACH_CASE(body) \
@@ -190,6 +228,8 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 	const int sub = (int)lane / NP; \
 	const uint l = lane & (NP - 1); \
 	SDM_DECLARE_MEMORY(mem, table, sub, step.order); \
+	uint threshold = 0x40400000; \
+	(void)threshold; \
 	for(int first = (int)group * perGroup; first < noCases; first += (int)noGroups * perGroup) \
 	{ \
 		const bool isCase = (first + sub) < noCases; \
@@ -263,11 +303,14 @@ kernel void SDM_KERNEL(kSDMTrellisTestDuplicates)(SDM_TEST_ARGUMENTS)
 
 //-------------------------------------------------------------------------------------------
 
+// With sdmSelect the rank of a candidate is the number of selections, of 1 candidate, of 2, and so
+// on, that leave it out.
+
 kernel void SDM_KERNEL(kSDMTrellisTestRank)(SDM_TEST_ARGUMENTS)
 {
 	SDM_TEST_FOR_EACH_CASE(
 		const bool2 live = ok && bool2(test.isLive[2 * l] != 0, test.isLive[(2 * l) + 1] != 0);
-		const ushort2 rank = sdmRank(c, live, lane, mem);
+		const ushort2 rank = sdmTestRank(c, live, lane, mem, threshold);
 		if(ok)
 		{
 			result.value[2 * l] = live.x ? rank.x : ~0u;
@@ -289,16 +332,32 @@ kernel void SDM_KERNEL(kSDMTrellisTestViterbiStep)(SDM_TEST_ARGUMENTS)
 			d[i] = test.states[l][i];
 			s[i] = 0.0f;
 		}
-		const uint bit = sdmViterbiStep(d, c, s, cost, path, ok, step.order, lane, mem);
+		const uint bit = sdmViterbiStep(d, c, s, cost, path, ok, step.order, lane, mem, threshold);
 		const uint n = popcount(sdmBallot(ok) & sdmLanes(lane));
-		if(ok)
+		// The survivors are reported in the order of the keys of their candidates, whatever lanes
+		// they are in. The path tells which candidate it was.
+		uint key = ~0u;
+		for(int i = 0; i < test.noCandidates && ok; i++)
+		{
+			if((test.path[i] << 1) == (path & ~1u))
+			{
+				const uint j = path & 1;
+				key = (as_type<uint>(test.cost[(2 * i) + j]) & ~63u) | ((j * 32) + (uint)i);
+			}
+		}
+		uint slot = 0;
+		for(int i = 0; i < NP; i++)
+		{
+			slot += (simd_shuffle(key, (ushort)(sdmBase(lane) + i)) < key) ? 1 : 0;
+		}
+		if(ok && key != ~0u)
 		{
 			for(int i = 0; i < 8; i++)
 			{
-				result.states[l][i] = s[i];
+				result.states[slot][i] = s[i];
 			}
-			result.cost[l] = cost;
-			result.path[l] = path;
+			result.cost[slot] = cost;
+			result.path[slot] = path;
 		}
 		if(isCase && l == 0)
 		{

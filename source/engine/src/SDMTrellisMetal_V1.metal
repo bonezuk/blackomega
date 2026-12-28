@@ -149,7 +149,7 @@ static inline ushort2 sdmRank(float2 c, bool2 live, uint lane, SDMMemory mem)
 //-------------------------------------------------------------------------------------------
 
 static inline uint sdmViterbiStep(thread const float *d, float2 c, thread float *s, thread float &cost, thread uint &path,
-	thread bool &ok, int order, uint lane, SDMMemory mem)
+	thread bool &ok, int order, uint lane, SDMMemory mem, thread uint &)
 {
 	uint bit;
 	const float lowest = sdmLowestCost(c, path, ok, lane, bit);
