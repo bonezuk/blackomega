@@ -5,7 +5,7 @@
 - Running.
 - Machine: MacBookPro-M1Pro.
 - Steps done: 0 to 6. Next: 7, the iterations.
-- Best version: Low V5, 425 M steps/s; High V6, 266 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
+- Best version: Low V7, 437 M steps/s; High V6, 266 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
 
@@ -18,7 +18,8 @@
 | 3 | Less threadgroup memory; minimum by fixed shuffles for Low | 1.032, 1.031 | 1.019, 1.010 | improved, Low | 185ab3c |
 | 4 | Fewer branches: first tries of the search unrolled | 1.106, 1.105 | 1.019, 1.020 | improved, Low | fab3ebf |
 | 5 | Output word once per read of samples; next sample early (Low) | 1.041, 1.041 | 1.041, 1.040 | improved, both | 814cce0 |
-| 6 | First tries of the search without bounds | 1.015, 1.014 | 1.049, 1.043 | improved, High | this one |
+| 6 | First tries of the search without bounds | 1.015, 1.014 | 1.049, 1.043 | improved, High | 5a55b17 |
+| 7 | V6 with quad shuffles and integer comparison of costs | 1.028, 1.028 | 1.001, 1.014 | improved, Low | this one |
 
 ## Step 0 - check the start (2026-12-28)
 
@@ -148,4 +149,13 @@
   smaller steps, are faster although there are more tries (4.9 instead of 4.4). Low: 3 tries that record
   the bounds but never use the midpoint, 1.4%, not enough: Low stays at V5.
 - Tried and no better: constant order (High 0.5%), insert_bits for the key.
+- Same bits as V2 without fast math. Gates B, C: 56 passed.
+
+## Iteration 7 - small operations (2026-12-28)
+
+- Low gets what V6 brought (1.4%), quad_shuffle_xor for the last two steps of the lowest cost (1.0%) and
+  duplicates found on the bits of the costs (0.3%). High: no change.
+- Tried and no better: lowest cost by shuffles for High (0.98), counting the live candidates only when
+  the first tries fail (Low 0.99, High 1.00), costs and state in one float4 (0.99). Samples in chunks of
+  32 give Low 1.4%, but then it needs more than 2048 bytes, which costs far more at 1024 trellises.
 - Same bits as V2 without fast math. Gates B, C: 56 passed.

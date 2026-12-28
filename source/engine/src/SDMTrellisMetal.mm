@@ -61,8 +61,8 @@ static_assert(sizeof(SDMTrellisMetalSavedPath) == 48, "SDMTrellisMetalSavedPath 
 
 // The versions of the trellis kernel, SDMTrellisMetal_V<n>.metal, and the best one for each number
 // of paths: the one that runs.
-constexpr int c_sdmTrellisMetalNoVersions = 6;
-constexpr int c_sdmTrellisMetalBestLow = 5;
+constexpr int c_sdmTrellisMetalNoVersions = 7;
+constexpr int c_sdmTrellisMetalBestLow = 7;
 constexpr int c_sdmTrellisMetalBestHigh = 6;
 
 struct SDMTrellisMetalContext
