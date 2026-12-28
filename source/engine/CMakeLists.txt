@@ -7,6 +7,35 @@ if (OMEGA_MACOSX)
     # FFTvDSP.mm wraps Apple's vDSP DFT (Accelerate framework): macOS only, and
     # added by name because the glob above picks up .cxx files only.
     list(APPEND ENGINE_SOURCE src/FFTvDSP.mm)
+
+    # The Metal FIR kernels are compiled here, at build time, and embedded in the
+    # engine library: no shader is ever compiled from source at run time. MSL 3.1
+    # is the version of macOS 14, the oldest the app runs on.
+    find_program(XCRUN_EXECUTABLE xcrun)
+    execute_process(COMMAND ${XCRUN_EXECUTABLE} -sdk macosx metal --version
+                    RESULT_VARIABLE FIR_METAL_TOOLCHAIN_RESULT
+                    OUTPUT_QUIET ERROR_QUIET)
+    if (NOT FIR_METAL_TOOLCHAIN_RESULT EQUAL 0)
+        message(FATAL_ERROR
+            "The Metal toolchain is missing or broken. Run: xcodebuild -downloadComponent MetalToolchain")
+    endif()
+    set(FIR_METAL_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/FIRConvolutionAddOverlapMetal.metal)
+    set(FIR_METAL_AIR ${CMAKE_CURRENT_BINARY_DIR}/FIRConvolutionAddOverlapMetal.air)
+    set(FIR_METAL_LIB ${CMAKE_CURRENT_BINARY_DIR}/FIRConvolutionAddOverlapMetal.metallib)
+    set(FIR_METAL_EMBEDDED ${CMAKE_CURRENT_BINARY_DIR}/FIRConvolutionAddOverlapMetalLib.cxx)
+    add_custom_command(
+        OUTPUT ${FIR_METAL_EMBEDDED}
+        COMMAND ${XCRUN_EXECUTABLE} -sdk macosx metal -std=metal3.1
+                -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET} -Wall -Werror
+                -c ${FIR_METAL_SOURCE} -o ${FIR_METAL_AIR}
+        COMMAND ${XCRUN_EXECUTABLE} -sdk macosx metallib ${FIR_METAL_AIR} -o ${FIR_METAL_LIB}
+        COMMAND ${CMAKE_COMMAND} -DIN=${FIR_METAL_LIB} -DOUT=${FIR_METAL_EMBEDDED}
+                -DNAME=g_firConvMetalLib
+                -P ${ROOT_PROJECT_PATH}/source/build/cmake/EmbedMetalLib.cmake
+        DEPENDS ${FIR_METAL_SOURCE} ${ROOT_PROJECT_PATH}/source/build/cmake/EmbedMetalLib.cmake
+        VERBATIM
+    )
+    list(APPEND ENGINE_SOURCE ${FIR_METAL_EMBEDDED})
 endif()
 
 qt_add_resources(ENGINE_UI_RESOURCES engine.qrc)
