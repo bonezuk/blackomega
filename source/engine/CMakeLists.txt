@@ -47,9 +47,10 @@ if (OMEGA_MACOSX)
 
     # The kernels of the block trellis (SDMTrellisMetal.mm), likewise: all their
     # files go into one library. They share the headers with the C++ code.
-    set(SDM_METAL_NAMES SDMTrellisMetal SDMTrellisMetalTest)
+    set(SDM_METAL_NAMES SDMTrellisMetal SDMTrellisMetalTest SDMTrellisMetal_V1)
     set(SDM_METAL_HEADERS
         ${CMAKE_CURRENT_SOURCE_DIR}/src/SDMTrellisMetalCommon.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/SDMTrellisMetalKernels.h
         ${CMAKE_CURRENT_SOURCE_DIR}/inc/SDMTrellisMetal.h)
     set(SDM_METAL_AIRS)
     foreach(SDM_METAL_NAME ${SDM_METAL_NAMES})

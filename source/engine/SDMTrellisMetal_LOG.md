@@ -4,8 +4,8 @@
 
 - Running.
 - Machine: MacBookPro-M1Pro.
-- Steps done: 0 to 3. Next: 4.
-- Best version, Low and High: none yet. Iterations in a row without an improvement: 0.
+- Steps done: 0 to 4. Next: 5.
+- Best version, Low and High: V1, not timed yet. Iterations in a row without an improvement: 0.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
 
@@ -47,3 +47,16 @@
   shaders include SDMTrellisMetal.h, so the CPU and the GPU use one definition of the structures.
 - The trellis data holds only the 32 survivors, not the 64 candidates of the CUDA struct.
 - Gate B: 10 passed. Gate C: 10 passed, no validation messages.
+
+## Step 4 - version 1 of the trellis (2026-12-28)
+
+- SDMTrellisMetal_V1.metal: the step as functions, one per test. SDMTrellisMetalKernels.h: the kernel
+  that runs it, and the test kernels, compiled for every version. Segments of about 30 ms.
+- First gate B: 40 of 41. runBlockTrellisDSD512_Low failed: with 16 paths the modulator itself goes
+  unstable now and then at full scale. Metal lost block 9 and the CPU block 17. Metal alone, blocks lost of
+  865 at DSD512: level 1.0 4, 0.95 1, 0.9 1, 0.8 0. At level 1.1: CPU 25 of 173, Metal 18. 32 paths: none.
+- Stuart's decision: Low block tests at level 0.8, limit unchanged, and a new test
+  stabilityAtHighLevel_Low (CPU 24 of 173, Metal 77 of 692).
+- For Stuart: this concerns the Low setting of the CPU, and by design CUDA, versions too.
+- Gate B: 42 passed. Gate C: 42 passed, no validation messages. Worst difference from the CPU -100.7 dB
+  at DSD64, below -145 dB from DSD128 up.

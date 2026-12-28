@@ -171,9 +171,55 @@ ENGINE_EXPORT size_t sdmTrellisMetalInputSize(const SDMTrellisInputMetal *pInput
 /* Copy samples from host memory to position offset of the input. */
 ENGINE_EXPORT bool sdmTrellisMetalCopyToInput(SDMTrellisInputMetal *pInput, const float *in, size_t offset, size_t noSamples);
 
+/* Room for the output of every block of pBlock, which must have been divided into blocks. */
+ENGINE_EXPORT SDMTrellisBlockOutputMetal *allocateSDMTrellisMetalBlockOutput(const SDMTrellisBlockDataMetal *pBlock);
+ENGINE_EXPORT void freeSDMTrellisMetalBlockOutput(SDMTrellisBlockOutputMetal *pOutput);
+/* Make the output larger if the blocks need more. What it holds is then lost. */
+ENGINE_EXPORT bool reallocIfRequiredSDMTrellisMetalBlockOutput(const SDMTrellisBlockDataMetal *pBlock, SDMTrellisBlockOutputMetal *pOutput);
+
+/* The bits of one block: sample k counted from block[blk].start is bit (k & 31) of word (k >> 5).
+   nullptr for a block that there is no room for. */
+ENGINE_EXPORT uint32_t *sdmTrellisMetalOutputWords(SDMTrellisBlockOutputMetal *pOutput, int blk);
+ENGINE_EXPORT int sdmTrellisMetalOutputBit(SDMTrellisBlockOutputMetal *pOutput, int blk, int k);
+
+/* Run the trellis over the first noBlocks blocks, and wait for it. Block 0 continues from
+   pBlock->trellis, which holds the state at the end of the last block afterwards. */
+ENGINE_EXPORT bool runSDMTrellisMetal(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputMetal *pInput,
+	SDMTrellisBlockOutputMetal *pOutput, int noBlocks, SDMTrellisMetalPaths paths);
+
 //-------------------------------------------------------------------------------------------
 // Unit test API
 //-------------------------------------------------------------------------------------------
+
+/* The number of steps per command buffer. 0, the default, picks it from the number of blocks. */
+ENGINE_EXPORT void testSDMTrellisMetalSetSegmentSteps(int noSteps);
+
+/* While the design of the kernel is being improved: the versions, counted from 1, and which one
+   runs for each number of paths. */
+ENGINE_EXPORT int testSDMTrellisMetalNoVersions();
+ENGINE_EXPORT bool testSDMTrellisMetalSetVersion(SDMTrellisMetalPaths paths, int version);
+ENGINE_EXPORT int testSDMTrellisMetalVersion(SDMTrellisMetalPaths paths);
+
+/* The seconds the GPU spent in the trellis kernel in the last run into this output. */
+ENGINE_EXPORT double testSDMTrellisMetalRunTime(const SDMTrellisBlockOutputMetal *pOutput);
+
+/* The functions of the trellis step one at a time, see SDMTrellisMetalCommon.h. */
+typedef enum
+{
+	e_sdmMetalTestStateAndCost = 0,
+	e_sdmMetalTestLowestCost,
+	e_sdmMetalTestDuplicates,
+	e_sdmMetalTestRank,
+	e_sdmMetalTestViterbiStep,
+	e_sdmMetalTestNoFunctions
+} SDMTrellisMetalTestFunction;
+
+struct s_SDMTrellisMetalTestCase;
+struct s_SDMTrellisMetalTestResult;
+
+ENGINE_EXPORT bool testSDMTrellisMetalStep(SDMTrellisMetalTestFunction function, SDMTrellisMetalPaths paths,
+	const SDMTrellisDataMetal *pTrellis, const struct s_SDMTrellisMetalTestCase *cases,
+	struct s_SDMTrellisMetalTestResult *results, int noCases);
 
 /* Fills in pBlock->partialSum for the first noBlocks blocks. */
 ENGINE_EXPORT bool testSDMTrellisMetalPartialSums(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputMetal *pInput, int noBlocks);

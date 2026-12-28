@@ -268,6 +268,10 @@ changes; if it adds a function, it adds a test.
 | inputFromFIRFilter                          |                              | input filled from Metal FIR filters without waiting: identical to the same samples from the host |
 | invalidArguments                            |                              | orders 3 and 14, unknown rate, 0 and 4097 blocks, too small input or output: refused |
 
+Changed during step 4, with Stuart's agreement: with 16 paths the runBlockTrellis tests play the tone at
+0.8 of full scale, limit unchanged. At full scale the modulator with 16 paths itself becomes unstable now
+and then, on the CPU as on the GPU. The test stabilityAtHighLevel_Low is added: Metal must not become
+unstable more often than the CPU.
 The Metal packBytesMSB must pass isLSB = false. (The CUDA test passes true by mistake; step 1 fixes it.)
 rankCandidates and viterbiStep compare with a CPU reference that uses the kernel's own key. A key may
 keep fewer than the 18 leading bits of the cost's mantissa only if Stuart agrees.

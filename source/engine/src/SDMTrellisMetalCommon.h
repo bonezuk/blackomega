@@ -30,6 +30,62 @@ typedef struct s_SDMTrellisMetalSumParams
 	int noBlocks;
 } SDMTrellisMetalSumParams;
 
+/* The loop filter as the trellis step uses it. */
+typedef struct s_SDMTrellisMetalStepParams
+{
+	float a[8];
+	float g[4];
+	int order;
+} SDMTrellisMetalStepParams;
+
+typedef struct s_SDMTrellisMetalRunParams
+{
+	SDMTrellisMetalSumParams sum;
+	SDMTrellisMetalStepParams step;
+	/* The steps of this segment, counted from the start of each block. */
+	int segmentStart;
+	int segmentSteps;
+	/* The distance between the output of one block and the next, in 32 bit words. */
+	int wordsPerBlock;
+} SDMTrellisMetalRunParams;
+
+/* One path of a trellis between two segments. */
+typedef struct s_SDMTrellisMetalSavedPath
+{
+	float states[8];
+	float cost;
+	uint32_t path;
+	uint32_t isUsed;
+	uint32_t unused;
+} SDMTrellisMetalSavedPath;
+
+//-------------------------------------------------------------------------------------------
+// The input and the output of the test kernels. Candidate 2 * i + b is path i followed by bit b.
+//-------------------------------------------------------------------------------------------
+
+typedef struct s_SDMTrellisMetalTestCase
+{
+	int noCandidates;
+	float x;
+	uint32_t path[32];
+	float cost[64];
+	float states[32][8];
+	/* For the ranking: the candidates that take part. */
+	uint32_t isLive[64];
+} SDMTrellisMetalTestCase;
+
+typedef struct s_SDMTrellisMetalTestResult
+{
+	int noCandidates;
+	uint32_t outputBit;
+	float lowest;
+	uint32_t path[32];
+	float cost[64];
+	float states[32][8];
+	/* Duplicate or not, or the rank, of each candidate. */
+	uint32_t value[64];
+} SDMTrellisMetalTestResult;
+
 //-------------------------------------------------------------------------------------------
 #if defined(__METAL_VERSION__)
 //-------------------------------------------------------------------------------------------

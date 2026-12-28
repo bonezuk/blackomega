@@ -13,11 +13,13 @@
 #include <dispatch/dispatch.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <string>
 
 #include "engine/inc/OmegaMetalCommon.h"
 #include "engine/inc/SDMTrellis.h"
@@ -45,10 +47,19 @@ static_assert(sizeof(SDMTrellisDataMetal) == 1344, "SDMTrellisDataMetal must be 
 static_assert(sizeof(SDMTrellisBlockMetal) == 20, "SDMTrellisBlockMetal must be the same in the shaders");
 static_assert((offsetof(SDMTrellisBlockDataMetal, partialSum) % 8) == 0, "partialSum must be aligned");
 static_assert(sizeof(SDMTrellisMetalSumParams) == 16, "SDMTrellisMetalSumParams must be the same in the shaders");
+static_assert(sizeof(SDMTrellisMetalStepParams) == 52, "SDMTrellisMetalStepParams must be the same in the shaders");
+static_assert(sizeof(SDMTrellisMetalRunParams) == 80, "SDMTrellisMetalRunParams must be the same in the shaders");
+static_assert(sizeof(SDMTrellisMetalSavedPath) == 48, "SDMTrellisMetalSavedPath must be the same in the shaders");
 
 //-------------------------------------------------------------------------------------------
 // The library and the pipelines, made once and never released.
 //-------------------------------------------------------------------------------------------
+
+// The versions of the trellis kernel, SDMTrellisMetal_V<n>.metal, and the best one for each number
+// of paths: the one that runs.
+constexpr int c_sdmTrellisMetalNoVersions = 1;
+constexpr int c_sdmTrellisMetalBestLow = 1;
+constexpr int c_sdmTrellisMetalBestHigh = 1;
 
 struct SDMTrellisMetalContext
 {
@@ -56,9 +67,21 @@ struct SDMTrellisMetalContext
 	id<MTLLibrary> library;
 	id<MTLComputePipelineState> partialSums;
 	id<MTLComputePipelineState> testFirstIntegrator;
+	// [0] 16 paths, [1] 32 paths
+	id<MTLComputePipelineState> run[2][c_sdmTrellisMetalNoVersions + 1];
+	std::atomic<int> version[2];
 
-	SDMTrellisMetalContext() : isAvailable(false), library(nil), partialSums(nil), testFirstIntegrator(nil) {}
+	SDMTrellisMetalContext() : isAvailable(false), library(nil), partialSums(nil), testFirstIntegrator(nil)
+	{
+		version[0] = c_sdmTrellisMetalBestLow;
+		version[1] = c_sdmTrellisMetalBestHigh;
+	}
 };
+
+static inline int sdmTrellisMetalPathsIndex(SDMTrellisMetalPaths paths)
+{
+	return (paths == e_sdmMetalPathsLow) ? 0 : 1;
+}
 
 static SDMTrellisMetalContext g_sdmTrellisMetal;
 static std::once_flag g_sdmTrellisMetalOnce;
@@ -68,13 +91,23 @@ constexpr NSUInteger c_sdmTrellisMetalLanes = 32;
 
 //-------------------------------------------------------------------------------------------
 // A pipeline for the kernel, nil and a message on stderr if it cannot be made or if its
-// SIMD-groups are not 32 wide.
+// SIMD-groups are not 32 wide. The kernels of the trellis step are made for a number of paths.
 //-------------------------------------------------------------------------------------------
 
-static id<MTLComputePipelineState> sdmTrellisMetalPipeline(const char *name)
+static id<MTLComputePipelineState> sdmTrellisMetalPipeline(const char *name, int noPaths = 0)
 {
 	NSError *error = nil;
-	id<MTLFunction> function = [g_sdmTrellisMetal.library newFunctionWithName:[NSString stringWithUTF8String:name]];
+	id<MTLFunction> function = nil;
+	if(noPaths == 0)
+	{
+		function = [g_sdmTrellisMetal.library newFunctionWithName:[NSString stringWithUTF8String:name]];
+	}
+	else
+	{
+		MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+		[constants setConstantValue:&noPaths type:MTLDataTypeInt atIndex:0];
+		function = [g_sdmTrellisMetal.library newFunctionWithName:[NSString stringWithUTF8String:name] constantValues:constants error:&error];
+	}
 	id<MTLComputePipelineState> pipeline = nil;
 	if(function != nil)
 	{
@@ -116,7 +149,15 @@ static void sdmTrellisMetalBuildContext()
 		}
 		ctx.partialSums = sdmTrellisMetalPipeline("kSDMTrellisBlockPartialSums");
 		ctx.testFirstIntegrator = sdmTrellisMetalPipeline("kSDMTrellisTestFirstIntegrator");
-		ctx.isAvailable = (ctx.partialSums != nil) && (ctx.testFirstIntegrator != nil);
+		bool isComplete = (ctx.partialSums != nil) && (ctx.testFirstIntegrator != nil);
+		for(int version = 1; version <= c_sdmTrellisMetalNoVersions; version++)
+		{
+			const std::string name = "kSDMTrellisRun_V" + std::to_string(version);
+			ctx.run[0][version] = sdmTrellisMetalPipeline(name.c_str(), e_sdmMetalPathsLow);
+			ctx.run[1][version] = sdmTrellisMetalPipeline(name.c_str(), e_sdmMetalPathsHigh);
+			isComplete = isComplete && (ctx.run[0][version] != nil) && (ctx.run[1][version] != nil);
+		}
+		ctx.isAvailable = isComplete;
 	}
 }
 
@@ -371,6 +412,122 @@ bool sdmTrellisMetalCopyToInput(SDMTrellisInputMetal *pInput, const float *in, s
 }
 
 //-------------------------------------------------------------------------------------------
+
+struct s_SDMTrellisBlockOutputMetal
+{
+	id<MTLBuffer> bits;
+	// The paths of every block between two segments of a run.
+	id<MTLBuffer> saved;
+	int noBlocks;
+	int wordsPerBlock;
+	double runTime;
+};
+
+//-------------------------------------------------------------------------------------------
+// The room that the blocks need, in 32 bit words each.
+
+static int sdmTrellisMetalWordsPerBlock(const SDMTrellisBlockDataMetal *pBlock)
+{
+	int noSamples = 0;
+	for(int blk = 0; blk < pBlock->noBlocks; blk++)
+	{
+		noSamples = (std::max)(noSamples, pBlock->block[blk].to - pBlock->block[blk].start);
+	}
+	return (noSamples + 31) >> 5;
+}
+
+//-------------------------------------------------------------------------------------------
+
+static bool sdmTrellisMetalAllocateOutput(const SDMTrellisBlockDataMetal *pBlock, SDMTrellisBlockOutputMetal *pOutput)
+{
+	if(pBlock == nullptr || pBlock->noBlocks < 1 || pBlock->noBlocks > c_SDMTrellisMetalMaxNoBlocks)
+	{
+		return false;
+	}
+	const int noBlocks = pBlock->noBlocks;
+	const int wordsPerBlock = sdmTrellisMetalWordsPerBlock(pBlock);
+	if(wordsPerBlock < 1)
+	{
+		return false;
+	}
+	id<MTLBuffer> bits = [omegaMetalDevice() newBufferWithLength:(static_cast<size_t>(noBlocks) * wordsPerBlock * sizeof(uint32_t))
+		options:MTLResourceStorageModeShared];
+	// 32 paths for each block, whatever the quality setting.
+	id<MTLBuffer> saved = [omegaMetalDevice() newBufferWithLength:(static_cast<size_t>(noBlocks) * 32 * sizeof(SDMTrellisMetalSavedPath))
+		options:MTLResourceStorageModePrivate];
+	if(bits == nil || saved == nil)
+	{
+		return false;
+	}
+	pOutput->bits = bits;
+	pOutput->saved = saved;
+	pOutput->noBlocks = noBlocks;
+	pOutput->wordsPerBlock = wordsPerBlock;
+	pOutput->runTime = 0.0;
+	return true;
+}
+
+//-------------------------------------------------------------------------------------------
+
+SDMTrellisBlockOutputMetal *allocateSDMTrellisMetalBlockOutput(const SDMTrellisBlockDataMetal *pBlock)
+{
+	if(!isSDMTrellisMetalAvailable())
+	{
+		return nullptr;
+	}
+	SDMTrellisBlockOutputMetal *pOutput = new SDMTrellisBlockOutputMetal();
+	if(!sdmTrellisMetalAllocateOutput(pBlock, pOutput))
+	{
+		delete pOutput;
+		return nullptr;
+	}
+	return pOutput;
+}
+
+//-------------------------------------------------------------------------------------------
+
+void freeSDMTrellisMetalBlockOutput(SDMTrellisBlockOutputMetal *pOutput)
+{
+	delete pOutput;
+}
+
+//-------------------------------------------------------------------------------------------
+
+static bool sdmTrellisMetalHasRoom(const SDMTrellisBlockDataMetal *pBlock, const SDMTrellisBlockOutputMetal *pOutput)
+{
+	return pBlock->noBlocks <= pOutput->noBlocks && sdmTrellisMetalWordsPerBlock(pBlock) <= pOutput->wordsPerBlock;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool reallocIfRequiredSDMTrellisMetalBlockOutput(const SDMTrellisBlockDataMetal *pBlock, SDMTrellisBlockOutputMetal *pOutput)
+{
+	if(pBlock == nullptr || pOutput == nullptr)
+	{
+		return false;
+	}
+	return sdmTrellisMetalHasRoom(pBlock, pOutput) || sdmTrellisMetalAllocateOutput(pBlock, pOutput);
+}
+
+//-------------------------------------------------------------------------------------------
+
+uint32_t *sdmTrellisMetalOutputWords(SDMTrellisBlockOutputMetal *pOutput, int blk)
+{
+	if(pOutput == nullptr || blk < 0 || blk >= pOutput->noBlocks)
+	{
+		return nullptr;
+	}
+	return static_cast<uint32_t *>(pOutput->bits.contents) + (static_cast<size_t>(blk) * pOutput->wordsPerBlock);
+}
+
+//-------------------------------------------------------------------------------------------
+
+int sdmTrellisMetalOutputBit(SDMTrellisBlockOutputMetal *pOutput, int blk, int k)
+{
+	return static_cast<int>((sdmTrellisMetalOutputWords(pOutput, blk)[k >> 5] >> (k & 31)) & 1);
+}
+
+//-------------------------------------------------------------------------------------------
 // Running the kernels
 //-------------------------------------------------------------------------------------------
 
@@ -439,7 +596,218 @@ static void sdmTrellisMetalEncodeSums(id<MTLComputeCommandEncoder> encoder, id<M
 }
 
 //-------------------------------------------------------------------------------------------
+// The trellis. A command buffer that keeps the GPU busy for long stalls the display and is in the
+// end stopped by the system, so the steps are divided into segments of about 30ms each. The
+// speed of the GPU used for that is that of an M1 Pro: about 1us per step when there are few
+// blocks, and 250 (16 paths) or 100 (32 paths) million steps per second when there are many.
+//-------------------------------------------------------------------------------------------
+
+static std::atomic<int> g_sdmTrellisMetalSegmentSteps(0);
+
+static int sdmTrellisMetalSegmentSteps(int noBlocks, SDMTrellisMetalPaths paths)
+{
+	const int noSteps = g_sdmTrellisMetalSegmentSteps;
+	if(noSteps > 0)
+	{
+		return noSteps;
+	}
+	const double c_segmentTime = 0.030;
+	const double stepTime = (std::max)(1.0e-6, static_cast<double>(noBlocks) / ((paths == e_sdmMetalPathsLow) ? 250.0e6 : 100.0e6));
+	return (std::max)(static_cast<int>(c_segmentTime / stepTime) & ~31, 32);
+}
+
+//-------------------------------------------------------------------------------------------
+
+static SDMTrellisMetalStepParams sdmTrellisMetalStepParams(const SDMTrellisDataMetal *pTrellis)
+{
+	SDMTrellisMetalStepParams params;
+	memcpy(params.a, pTrellis->filterA, sizeof(params.a));
+	memcpy(params.g, pTrellis->filterG, sizeof(params.g));
+	params.order = pTrellis->order;
+	return params;
+}
+
+//-------------------------------------------------------------------------------------------
+// The memory for the table of trellis states of one SIMD-group: 2^order bytes per trellis.
+
+static NSUInteger sdmTrellisMetalTableSize(int order, SDMTrellisMetalPaths paths)
+{
+	return (static_cast<NSUInteger>(1) << order) * ((paths == e_sdmMetalPathsLow) ? 2 : 1);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool runSDMTrellisMetal(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputMetal *pInput,
+	SDMTrellisBlockOutputMetal *pOutput, int noBlocks, SDMTrellisMetalPaths paths)
+{
+	id<MTLBuffer> block = sdmTrellisMetalBlockBuffer(pBlock);
+	if(block == nil || pOutput == nullptr || (paths != e_sdmMetalPathsLow && paths != e_sdmMetalPathsHigh))
+	{
+		return false;
+	}
+	if(!sdmTrellisMetalCheckBlocks(pBlock, pInput, noBlocks) || !sdmTrellisMetalHasRoom(pBlock, pOutput))
+	{
+		return false;
+	}
+	const int order = pBlock->trellis.order;
+	if(order < c_minSDMTrellisMetalOrder || order > c_maxSDMTrellisMetalOrder || pBlock->trellis.noCandidates < 1)
+	{
+		return false;
+	}
+
+	int maxSteps = 0;
+	for(int i = 0; i < noBlocks; i++)
+	{
+		maxSteps = (std::max)(maxSteps, pBlock->block[i].to - pBlock->block[i].start);
+	}
+	const int pathsIndex = sdmTrellisMetalPathsIndex(paths);
+	const int blocksPerGroup = 32 / static_cast<int>(paths);
+	id<MTLComputePipelineState> pipeline = g_sdmTrellisMetal.run[pathsIndex][g_sdmTrellisMetal.version[pathsIndex]];
+
+	bool res = true;
+	@autoreleasepool
+	{
+		SDMTrellisMetalRunParams params;
+		params.sum = sdmTrellisMetalSumParams(pBlock, noBlocks);
+		params.step = sdmTrellisMetalStepParams(&pBlock->trellis);
+		params.segmentSteps = sdmTrellisMetalSegmentSteps(noBlocks, paths);
+		params.wordsPerBlock = pOutput->wordsPerBlock;
+
+		NSMutableArray<id<MTLCommandBuffer> > *segments = [NSMutableArray array];
+		id<MTLCommandBuffer> sums = [omegaMetalQueue() commandBuffer];
+		id<MTLComputeCommandEncoder> encoder = [sums computeCommandEncoder];
+		sdmTrellisMetalEncodeSums(encoder, block, pInput, params.sum);
+		[encoder endEncoding];
+		[sums commit];
+
+		for(int64_t start = 0; start < maxSteps; start += params.segmentSteps)
+		{
+			params.segmentStart = static_cast<int>(start);
+			id<MTLCommandBuffer> cb = [omegaMetalQueue() commandBuffer];
+			encoder = [cb computeCommandEncoder];
+			[encoder setComputePipelineState:pipeline];
+			[encoder setBuffer:block offset:0 atIndex:0];
+			[encoder setBuffer:pInput->buffer offset:0 atIndex:1];
+			[encoder setBuffer:pOutput->bits offset:0 atIndex:2];
+			[encoder setBuffer:pOutput->saved offset:0 atIndex:3];
+			[encoder setBytes:&params length:sizeof(params) atIndex:4];
+			[encoder setThreadgroupMemoryLength:sdmTrellisMetalTableSize(order, paths) atIndex:0];
+			[encoder dispatchThreadgroups:MTLSizeMake((noBlocks + blocksPerGroup - 1) / blocksPerGroup, 1, 1)
+				threadsPerThreadgroup:MTLSizeMake(c_sdmTrellisMetalLanes, 1, 1)];
+			[encoder endEncoding];
+			[cb commit];
+			[segments addObject:cb];
+		}
+		[segments.lastObject waitUntilCompleted];
+
+		res = (sums.status == MTLCommandBufferStatusCompleted);
+		pOutput->runTime = 0.0;
+		for(id<MTLCommandBuffer> cb in segments)
+		{
+			if(cb.status != MTLCommandBufferStatusCompleted)
+			{
+				if(res)
+				{
+					fprintf(stderr, "SDMTrellisMetal: the trellis failed (%s)\n",
+						(cb.error != nil) ? [[cb.error localizedDescription] UTF8String] : "unknown");
+				}
+				res = false;
+			}
+			pOutput->runTime += cb.GPUEndTime - cb.GPUStartTime;
+		}
+	}
+	if(res)
+	{
+		memcpy(&pBlock->trellis, &pBlock->lastTrellis, sizeof(SDMTrellisDataMetal));
+	}
+	return res;
+}
+
+//-------------------------------------------------------------------------------------------
 // Unit test API
+//-------------------------------------------------------------------------------------------
+
+void testSDMTrellisMetalSetSegmentSteps(int noSteps)
+{
+	g_sdmTrellisMetalSegmentSteps = noSteps;
+}
+
+//-------------------------------------------------------------------------------------------
+
+int testSDMTrellisMetalNoVersions()
+{
+	return c_sdmTrellisMetalNoVersions;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool testSDMTrellisMetalSetVersion(SDMTrellisMetalPaths paths, int version)
+{
+	if(version < 1 || version > c_sdmTrellisMetalNoVersions)
+	{
+		return false;
+	}
+	g_sdmTrellisMetal.version[sdmTrellisMetalPathsIndex(paths)] = version;
+	return true;
+}
+
+//-------------------------------------------------------------------------------------------
+
+int testSDMTrellisMetalVersion(SDMTrellisMetalPaths paths)
+{
+	return g_sdmTrellisMetal.version[sdmTrellisMetalPathsIndex(paths)];
+}
+
+//-------------------------------------------------------------------------------------------
+
+double testSDMTrellisMetalRunTime(const SDMTrellisBlockOutputMetal *pOutput)
+{
+	return (pOutput != nullptr) ? pOutput->runTime : 0.0;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool testSDMTrellisMetalStep(SDMTrellisMetalTestFunction function, SDMTrellisMetalPaths paths,
+	const SDMTrellisDataMetal *pTrellis, const SDMTrellisMetalTestCase *cases, SDMTrellisMetalTestResult *results, int noCases)
+{
+	const char *c_names[e_sdmMetalTestNoFunctions] = { "kSDMTrellisTestStateAndCost", "kSDMTrellisTestLowestCost",
+		"kSDMTrellisTestDuplicates", "kSDMTrellisTestRank", "kSDMTrellisTestViterbiStep" };
+	if(!isSDMTrellisMetalAvailable() || noCases < 1)
+	{
+		return false;
+	}
+	bool res = false;
+	@autoreleasepool
+	{
+		const std::string name = std::string(c_names[function]) + "_V" + std::to_string(testSDMTrellisMetalVersion(paths));
+		id<MTLComputePipelineState> pipeline = sdmTrellisMetalPipeline(name.c_str(), paths);
+		if(pipeline == nil)
+		{
+			return false;
+		}
+		id<MTLBuffer> in = [omegaMetalDevice() newBufferWithBytes:cases length:(noCases * sizeof(SDMTrellisMetalTestCase)) options:MTLResourceStorageModeShared];
+		id<MTLBuffer> out = [omegaMetalDevice() newBufferWithLength:(noCases * sizeof(SDMTrellisMetalTestResult)) options:MTLResourceStorageModeShared];
+		memset(out.contents, 0, out.length);
+		const SDMTrellisMetalStepParams params = sdmTrellisMetalStepParams(pTrellis);
+		id<MTLCommandBuffer> cb = [omegaMetalQueue() commandBuffer];
+		id<MTLComputeCommandEncoder> encoder = [cb computeCommandEncoder];
+		[encoder setComputePipelineState:pipeline];
+		[encoder setBuffer:in offset:0 atIndex:0];
+		[encoder setBuffer:out offset:0 atIndex:1];
+		[encoder setBytes:&params length:sizeof(params) atIndex:2];
+		[encoder setBytes:&noCases length:sizeof(noCases) atIndex:3];
+		[encoder setThreadgroupMemoryLength:sdmTrellisMetalTableSize(params.order, paths) atIndex:0];
+		[encoder dispatchThreadgroups:MTLSizeMake((std::min)(noCases, 16), 1, 1) threadsPerThreadgroup:MTLSizeMake(c_sdmTrellisMetalLanes, 1, 1)];
+		[encoder endEncoding];
+		res = sdmTrellisMetalFinish(cb, name.c_str());
+		if(res)
+		{
+			memcpy(results, out.contents, noCases * sizeof(SDMTrellisMetalTestResult));
+		}
+	}
+	return res;
+}
+
 //-------------------------------------------------------------------------------------------
 
 static bool sdmTrellisMetalTestSums(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputMetal *pInput, int noBlocks, float *integrator)
