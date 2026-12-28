@@ -59,12 +59,6 @@ static_assert(sizeof(SDMTrellisMetalSavedPath) == 48, "SDMTrellisMetalSavedPath 
 // The library and the pipelines, made once and never released.
 //-------------------------------------------------------------------------------------------
 
-// The versions of the trellis kernel, SDMTrellisMetal_V<n>.metal, and the best one for each number
-// of paths: the one that runs.
-constexpr int c_sdmTrellisMetalNoVersions = 10;
-constexpr int c_sdmTrellisMetalBestLow = 7;
-constexpr int c_sdmTrellisMetalBestHigh = 6;
-
 struct SDMTrellisMetalContext
 {
 	bool isAvailable;
@@ -75,14 +69,13 @@ struct SDMTrellisMetalContext
 	id<MTLComputePipelineState> testFirstIntegrator;
 	id<MTLComputePipelineState> testSpliceFilter;
 	// [0] 16 paths, [1] 32 paths
-	id<MTLComputePipelineState> run[2][c_sdmTrellisMetalNoVersions + 1];
-	std::atomic<int> version[2];
+	id<MTLComputePipelineState> run[2];
 
 	SDMTrellisMetalContext() : isAvailable(false), library(nil), partialSums(nil), findSplices(nil), pack(nil),
 		testFirstIntegrator(nil), testSpliceFilter(nil)
 	{
-		version[0] = c_sdmTrellisMetalBestLow;
-		version[1] = c_sdmTrellisMetalBestHigh;
+		run[0] = nil;
+		run[1] = nil;
 	}
 };
 
@@ -160,16 +153,10 @@ static void sdmTrellisMetalBuildContext()
 		ctx.findSplices = sdmTrellisMetalPipeline("kSDMTrellisFindSplices");
 		ctx.pack = sdmTrellisMetalPipeline("kSDMTrellisPack");
 		ctx.testSpliceFilter = sdmTrellisMetalPipeline("kSDMTrellisTestSpliceFilter");
-		bool isComplete = (ctx.partialSums != nil) && (ctx.findSplices != nil) && (ctx.pack != nil) &&
-			(ctx.testFirstIntegrator != nil) && (ctx.testSpliceFilter != nil);
-		for(int version = 1; version <= c_sdmTrellisMetalNoVersions; version++)
-		{
-			const std::string name = "kSDMTrellisRun_V" + std::to_string(version);
-			ctx.run[0][version] = sdmTrellisMetalPipeline(name.c_str(), e_sdmMetalPathsLow);
-			ctx.run[1][version] = sdmTrellisMetalPipeline(name.c_str(), e_sdmMetalPathsHigh);
-			isComplete = isComplete && (ctx.run[0][version] != nil) && (ctx.run[1][version] != nil);
-		}
-		ctx.isAvailable = isComplete;
+		ctx.run[0] = sdmTrellisMetalPipeline("kSDMTrellisRun", e_sdmMetalPathsLow);
+		ctx.run[1] = sdmTrellisMetalPipeline("kSDMTrellisRun", e_sdmMetalPathsHigh);
+		ctx.isAvailable = (ctx.partialSums != nil) && (ctx.findSplices != nil) && (ctx.pack != nil) &&
+			(ctx.testFirstIntegrator != nil) && (ctx.testSpliceFilter != nil) && (ctx.run[0] != nil) && (ctx.run[1] != nil);
 	}
 }
 
@@ -677,6 +664,9 @@ static int sdmTrellisMetalSegmentSteps(int noBlocks, SDMTrellisMetalPaths paths)
 		return noSteps;
 	}
 	const double c_segmentTime = 0.030;
+	// Well below the speeds measured on an M1 Pro (437 and 266 million), to leave room for slower
+	// GPUs and for shader validation: macOS stops a command buffer that takes too long. Segments of
+	// twice this length were no faster.
 	const double stepTime = (std::max)(1.0e-6, static_cast<double>(noBlocks) / ((paths == e_sdmMetalPathsLow) ? 250.0e6 : 100.0e6));
 	return (std::max)(static_cast<int>(c_segmentTime / stepTime) & ~31, 32);
 }
@@ -725,9 +715,8 @@ bool runSDMTrellisMetal(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputM
 	{
 		maxSteps = (std::max)(maxSteps, pBlock->block[i].to - pBlock->block[i].start);
 	}
-	const int pathsIndex = sdmTrellisMetalPathsIndex(paths);
 	const int blocksPerGroup = 32 / static_cast<int>(paths);
-	id<MTLComputePipelineState> pipeline = g_sdmTrellisMetal.run[pathsIndex][g_sdmTrellisMetal.version[pathsIndex]];
+	id<MTLComputePipelineState> pipeline = g_sdmTrellisMetal.run[sdmTrellisMetalPathsIndex(paths)];
 
 	bool res = true;
 	@autoreleasepool
@@ -948,32 +937,6 @@ void testSDMTrellisMetalSetSegmentSteps(int noSteps)
 
 //-------------------------------------------------------------------------------------------
 
-int testSDMTrellisMetalNoVersions()
-{
-	return c_sdmTrellisMetalNoVersions;
-}
-
-//-------------------------------------------------------------------------------------------
-
-bool testSDMTrellisMetalSetVersion(SDMTrellisMetalPaths paths, int version)
-{
-	if(version < 1 || version > c_sdmTrellisMetalNoVersions)
-	{
-		return false;
-	}
-	g_sdmTrellisMetal.version[sdmTrellisMetalPathsIndex(paths)] = version;
-	return true;
-}
-
-//-------------------------------------------------------------------------------------------
-
-int testSDMTrellisMetalVersion(SDMTrellisMetalPaths paths)
-{
-	return g_sdmTrellisMetal.version[sdmTrellisMetalPathsIndex(paths)];
-}
-
-//-------------------------------------------------------------------------------------------
-
 double testSDMTrellisMetalRunTime(const SDMTrellisBlockOutputMetal *pOutput)
 {
 	return (pOutput != nullptr) ? pOutput->runTime : 0.0;
@@ -1000,8 +963,7 @@ bool testSDMTrellisMetalStep(SDMTrellisMetalTestFunction function, SDMTrellisMet
 	bool res = false;
 	@autoreleasepool
 	{
-		const std::string name = std::string(c_names[function]) + "_V" + std::to_string(testSDMTrellisMetalVersion(paths));
-		id<MTLComputePipelineState> pipeline = sdmTrellisMetalPipeline(name.c_str(), paths);
+		id<MTLComputePipelineState> pipeline = sdmTrellisMetalPipeline(c_names[function], paths);
 		if(pipeline == nil)
 		{
 			return false;
@@ -1020,7 +982,7 @@ bool testSDMTrellisMetalStep(SDMTrellisMetalTestFunction function, SDMTrellisMet
 		[encoder setThreadgroupMemoryLength:sdmTrellisMetalTableSize(params.order, paths) atIndex:0];
 		[encoder dispatchThreadgroups:MTLSizeMake((std::min)(noCases, 16), 1, 1) threadsPerThreadgroup:MTLSizeMake(c_sdmTrellisMetalLanes, 1, 1)];
 		[encoder endEncoding];
-		res = sdmTrellisMetalFinish(cb, name.c_str());
+		res = sdmTrellisMetalFinish(cb, c_names[function]);
 		if(res)
 		{
 			memcpy(results, out.contents, noCases * sizeof(SDMTrellisMetalTestResult));

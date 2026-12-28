@@ -4,8 +4,8 @@
 
 - Running.
 - Machine: MacBookPro-M1Pro.
-- Steps done: 0 to 6. Next: 7, the iterations.
-- Best version: Low V7, 437 M steps/s; High V6, 266 M steps/s (512 trellises). Iterations in a row without an improvement: 3.
+- Steps done: 0 to 8. Next: 9, the final checks.
+- Final version: V7 for both path counts. Low 437 M steps/s, High 266 M steps/s (512 trellises); High V7 is as fast as V6. Iterations stopped after 3 without an improvement.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
 
@@ -22,7 +22,7 @@
 | 7 | V6 with quad shuffles and integer comparison of costs | 1.028, 1.028 | 1.001, 1.014 | improved, Low | 1301518 |
 | 8 | Start the search from a smoothed threshold, corrected for the live candidates | 0.999, 0.999 | 0.977, 0.978 | no improvement | f29d9be |
 | 9 | Cost in fewer operations; give without a branch (High) | 1.007, 1.006 | 1.024 (5/7), 1.007 | no improvement | 3059761 |
-| 10 | Read samples for two parts at a time | 0.988, 0.988 | 0.993, 0.995 | no improvement | this one |
+| 10 | Read samples for two parts at a time | 0.988, 0.988 | 0.993, 0.995 | no improvement | 24c72a5 |
 
 ## Step 0 - check the start (2026-12-28)
 
@@ -182,3 +182,16 @@
   the lanes costs more than it saves.
 - Gate B: 56 passed. No improvement, 3 in a row: STOP. Final: Low V7 437 M steps/s, 1.61 times V1; High V6
   266 M steps/s, 2.66 times V1.
+
+## Step 8 - clean-up (2026-12-28)
+
+- V7 is the trellis for both path counts: for High it is the same speed as its best, V6 (1.001, 1.014).
+  The step is in SDMTrellisMetalStep.h, for the run kernel and the test kernels. V1 to V10, the choice
+  of versions, speed_Compare and the V<n> macros are gone.
+- speed_Rates: trellis time 0.992 to 1.002 of that before the clean-up.
+- Gate C failed now and then: "Caused GPU Hang Error", "Impacting Interactivity". Not the kernel, but
+  the way I ran the gate, as 6 processes at a time. The longest command buffer is 23 to 39 ms, about
+  100 ms with shader validation, and up to 2284 ms with 6 validated processes sharing the GPU; macOS
+  stops some of those. Gate C now runs as one process. Earlier gate C passes were with 6 processes.
+- Tried: segments of twice the length. No faster, so taken back.
+- Gates: A 132 passed, B, C, D 56 passed each.

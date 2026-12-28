@@ -213,12 +213,6 @@ ENGINE_EXPORT bool sdmTrellisMetalPackByBlock(const SDMTrellisBlockDataMetal *pB
 /* The number of steps per command buffer. 0, the default, picks it from the number of blocks. */
 ENGINE_EXPORT void testSDMTrellisMetalSetSegmentSteps(int noSteps);
 
-/* While the design of the kernel is being improved: the versions, counted from 1, and which one
-   runs for each number of paths. */
-ENGINE_EXPORT int testSDMTrellisMetalNoVersions();
-ENGINE_EXPORT bool testSDMTrellisMetalSetVersion(SDMTrellisMetalPaths paths, int version);
-ENGINE_EXPORT int testSDMTrellisMetalVersion(SDMTrellisMetalPaths paths);
-
 /* The seconds the GPU spent in the trellis kernel in the last run into this output. */
 ENGINE_EXPORT double testSDMTrellisMetalRunTime(const SDMTrellisBlockOutputMetal *pOutput);
 /* The seconds it spent in the last partial sums, splice search and packing together. */

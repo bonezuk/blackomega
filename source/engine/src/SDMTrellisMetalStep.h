@@ -1,8 +1,26 @@
 //-------------------------------------------------------------------------------------------
-// SDMTrellisMetal_V9.metal: iteration 9 of the trellis step.
+// SDMTrellisMetalStep.h: one step of the trellis on the GPU, for a SIMD-group of 32 lanes. Used by
+// the kernel that runs the trellis, SDMTrellisMetal.metal, and by those that test its functions,
+// SDMTrellisMetalTest.metal.
 //
-// As version 7, but the cost in fewer operations, and with 32 paths a second survivor is given away
-// without a branch.
+// One lane per surviving path, and each lane makes both candidates of its path. How it is done
+// comes from measurements on an Apple7 GPU (SDMTrellisMetal_LOG.md):
+// - The trellis needs to know which candidates are the cheapest, but not their order. The cost
+//   that separates the survivors from the others is searched for, by counting with ballots how
+//   many candidates are below it. It starts from that of the step before.
+// - A path keeps one surviving candidate in its registers. Only the second candidate of a path
+//   with two goes through threadgroup memory, to a path that has none.
+// - The survivors of a step always have different trellis states, so only a path whose state
+//   differs in the top bit alone can lead to the same next state: a table of who holds which
+//   state finds it.
+// - Branches cost more than most operations that they save. So does simd_shuffle from a lane
+//   that is only known at run time: threadgroup memory is much faster.
+// - A threadgroup should need no more than 2048 bytes of threadgroup memory, table included: a
+//   GPU core then runs 32 of them at a time, and fewer if they need more. With 16 paths and
+//   order 9 it is exactly that.
+//-------------------------------------------------------------------------------------------
+#if !defined(omega_engine_SDMTrellisMetalStep_h)
+#define omega_engine_SDMTrellisMetalStep_h
 //-------------------------------------------------------------------------------------------
 
 #include "SDMTrellisMetalCommon.h"
@@ -77,9 +95,7 @@ static inline float2 sdmStateAndCost(thread const float *s, thread float *d, flo
 	{
 		v += p.a[j] * d[j];
 	}
-	// (v + 1)^2 and (v - 1)^2
-	const float m = fma(v, v, cost + 1.0f);
-	return float2(fma(2.0f, v, m), fma(-2.0f, v, m));
+	return cost + float2((v + 1.0f) * (v + 1.0f), (v - 1.0f) * (v - 1.0f));
 }
 
 //-------------------------------------------------------------------------------------------
@@ -223,18 +239,7 @@ static inline uint sdmViterbiStep(thread const float *d, float2 c, thread float 
 	const uint none = ~(chosen.x | chosen.y) & sdmLanes(lane);
 	const uint own = 1u << lane;
 	const uint base = sdmBase(lane) >> 1;
-	if(NP == 32)
-	{
-		// The other lanes write to the memory of the costs, which nobody needs any more.
-		const bool gives = (two & own) != 0;
-		const uint t = base + popcount(two & (own - 1));
-		threadgroup float4 *state = gives ? (mem.nState + (2 * t)) : ((threadgroup float4 *)mem.costs + (2 * (lane & 7)));
-		threadgroup float2 *other = gives ? (mem.nPath + t) : (mem.costs + lane);
-		state[0] = float4(d[0] - 1.0f, d[1], d[2], d[3]);
-		state[1] = float4(d[4], d[5], d[6], d[7]);
-		*other = float2(c.y - lowest, as_type<float>((path << 1) | 1));
-	}
-	else if((two & own) != 0)
+	if((two & own) != 0)
 	{
 		const uint t = base + popcount(two & (own - 1));
 		mem.nState[2 * t] = float4(d[0] - 1.0f, d[1], d[2], d[3]);
@@ -273,11 +278,9 @@ static inline uint sdmViterbiStep(thread const float *d, float2 c, thread float 
 
 //-------------------------------------------------------------------------------------------
 
-#define SDM_KERNEL(name) name##_V9
-#define SDM_SELECTS
-#define SDM_INPUT_IN_THREADGROUP 16
-#define SDM_SUMS_IN_COSTS
-#define SDM_WORD_PER_READ
-#include "SDMTrellisMetalKernels.h"
+// The samples that a SIMD-group reads at a time.
+constant int c_sdmSamplesPerRead = 16;
 
+//-------------------------------------------------------------------------------------------
+#endif
 //-------------------------------------------------------------------------------------------

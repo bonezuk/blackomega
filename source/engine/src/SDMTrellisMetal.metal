@@ -3,10 +3,7 @@
 // of the V2 path in SDMTrellisCUDA.cu. Built and embedded in the engine by CMakeLists.txt.
 //-------------------------------------------------------------------------------------------
 
-#include "SDMTrellisMetalCommon.h"
-
-using namespace metal;
-using namespace omega::engine;
+#include "SDMTrellisMetalStep.h"
 
 //-------------------------------------------------------------------------------------------
 // The sum of the gained input from the start of each block to the start of the next one. One
@@ -42,7 +39,198 @@ kernel void kSDMTrellisBlockPartialSums(device SDMTrellisBlockDataMetal *pBlock 
 }
 
 //-------------------------------------------------------------------------------------------
+// All blocks, one segment of the steps. One SIMD-group per threadgroup, with one block (32 paths)
+// or two (16 paths). Two blocks that share a SIMD-group can end at different steps: the first
+// to end is saved and left without paths while the other goes on.
 
+kernel void kSDMTrellisRun(device SDMTrellisBlockDataMetal *pBlock [[buffer(0)]],
+	const device float *in [[buffer(1)]],
+	device uint *out [[buffer(2)]],
+	device SDMTrellisMetalSavedPath *saved [[buffer(3)]],
+	constant SDMTrellisMetalRunParams &params [[buffer(4)]],
+	threadgroup uchar *table [[threadgroup(0)]],
+	uint group [[threadgroup_position_in_grid]],
+	uint lane [[thread_index_in_simdgroup]])
+{
+	const int perGroup = 32 / NP;
+	const int sub = (int)lane / NP;
+	const uint l = lane & (NP - 1);
+	const int firstBlk = (int)group * perGroup;
+	const int blk = firstBlk + sub;
+	const int noBlocks = params.sum.noBlocks;
+
+	// Where the steps of this segment end for each block of the group.
+	int ends[2] = { params.segmentStart, params.segmentStart };
+	int start = 0;
+	int length = 0;
+	for(int i = 0; i < perGroup; i++)
+	{
+		if(firstBlk + i < noBlocks)
+		{
+			const int blockStart = pBlock->block[firstBlk + i].start;
+			const int blockLength = pBlock->block[firstBlk + i].to - blockStart;
+			ends[i] = clamp(blockLength, params.segmentStart, params.segmentStart + params.segmentSteps);
+			if(i == sub)
+			{
+				start = blockStart;
+				length = blockLength;
+			}
+		}
+	}
+	const int end = ends[sub];
+	const int firstEnd = (perGroup == 2) ? min(ends[0], ends[1]) : ends[0];
+	const int lastEnd = (perGroup == 2) ? max(ends[0], ends[1]) : ends[0];
+	int pos = params.segmentStart;
+	if(lastEnd == pos)
+	{
+		return;
+	}
+	bool active = (end > pos);
+
+	SDM_DECLARE_MEMORY(mem, table, sub, params.step.order);
+
+	float s[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	float cost = 0.0f;
+	uint path = 0x55555555;
+	bool ok = false;
+	device SDMTrellisMetalSavedPath &store = saved[(group * 32) + lane];
+	if(pos == 0)
+	{
+		threadgroup ulong *sums = (threadgroup ulong *)mem.costs;
+		for(int i = 0; i < perGroup; i++)
+		{
+			if((firstBlk + i) > 0 && (firstBlk + i) < noBlocks)
+			{
+				const float integrator = sdmTrellisFirstIntegrator(pBlock, params.sum, firstBlk + i, lane, sums);
+				if(i == sub && l == 0)
+				{
+					s[0] = integrator;
+				}
+			}
+		}
+		if(blk == 0)
+		{
+			const device SDMTrellisDataMetal &trellis = pBlock->trellis;
+			for(int i = 0; i < 8; i++)
+			{
+				s[i] = trellis.states[l][i];
+			}
+			cost = trellis.cost[l];
+			path = trellis.path[l];
+			ok = ((int)l < trellis.noCandidates);
+		}
+		else
+		{
+			ok = (l == 0) && active;
+		}
+	}
+	else if(active)
+	{
+		for(int i = 0; i < 8; i++)
+		{
+			s[i] = store.states[i];
+		}
+		cost = store.cost;
+		path = store.path;
+		ok = (store.isUsed != 0);
+	}
+
+	const device float *x = in + start;
+	device uint *words = out + ((ulong)blk * (ulong)params.wordsPerBlock);
+	uint word = 0;
+	// Where sdmSelect starts to search in the first step.
+	uint threshold = 0x40400000;
+	if(active && l == 0 && (pos & 31) != 0)
+	{
+		word = words[pos >> 5] & ((1u << (pos & 31)) - 1);
+	}
+
+	threadgroup float samples[c_sdmSamplesPerRead];
+	const int samplesPerRead = c_sdmSamplesPerRead / perGroup;
+
+	for(int phase = 0; phase < 2; phase++)
+	{
+		const int phaseEnd = (phase == 0) ? firstEnd : lastEnd;
+		while(pos < phaseEnd)
+		{
+			// Each of the first lanes reads one sample, for as many steps. No read crosses the end of an
+			// output word, so that the steps need not look out for it.
+			const int count = min(samplesPerRead - (pos & (samplesPerRead - 1)), phaseEnd - pos);
+			const float chunk = (active && (int)l < count) ? (x[pos + (int)l] * params.sum.gain) : 0.0f;
+			if((int)l < samplesPerRead)
+			{
+				samples[(sub * samplesPerRead) + (int)l] = chunk;
+			}
+			simdgroup_barrier(mem_flags::mem_threadgroup);
+			uint bits = 0;
+			float xNext = samples[sub * samplesPerRead];
+			for(int k = 0; k < count; k++)
+			{
+				float xStep;
+				if(NP == 16)
+				{
+					// The sample of the next step comes while this one is worked on. No gain with 32.
+					xStep = xNext;
+					xNext = samples[(sub * samplesPerRead) + ((k + 1) & (samplesPerRead - 1))];
+				}
+				else
+				{
+					xStep = samples[(sub * samplesPerRead) + k];
+				}
+				float d[8];
+				const float2 c = sdmStateAndCost(s, d, cost, xStep, params.step);
+				bits |= sdmViterbiStep(d, c, s, cost, path, ok, params.step.order, lane, mem, threshold) << k;
+			}
+			word |= bits << (pos & 31);
+			pos += count;
+			if((pos & 31) == 0)
+			{
+				if(l == 0 && active)
+				{
+					words[(pos >> 5) - 1] = word;
+				}
+				word = 0;
+			}
+			simdgroup_barrier(mem_flags::mem_threadgroup);
+		}
+		if(active && pos == end)
+		{
+			if(l == 0 && (pos & 31) != 0)
+			{
+				words[pos >> 5] = word;
+			}
+			const uint inUse = sdmBallot(ok) & sdmLanes(lane);
+			for(int i = 0; i < 8; i++)
+			{
+				store.states[i] = s[i];
+			}
+			store.cost = cost;
+			store.path = path;
+			store.isUsed = ok ? 1 : 0;
+			if(blk == noBlocks - 1 && end == length)
+			{
+				device SDMTrellisDataMetal &last = pBlock->lastTrellis;
+				// The paths in use first, whatever lanes they are in, and then the others.
+				const uint below = (1u << lane) - 1;
+				const uint slot = ok ? popcount(inUse & below) : (popcount(inUse) + popcount(~inUse & sdmLanes(lane) & below));
+				for(int i = 0; i < 8; i++)
+				{
+					last.states[slot][i] = ok ? s[i] : 0.0f;
+				}
+				last.cost[slot] = ok ? cost : 0.0f;
+				last.path[slot] = ok ? path : 0;
+				if(l == 0)
+				{
+					last.noCandidates = (int)popcount(inUse);
+				}
+			}
+			active = false;
+			ok = false;
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------
 // Where to go from block i to block i + 1: the position in the overlap of the two at which the
 // difference of their outputs leaves the least in the audio band. See SDMTrellisBlock::findSplice.
 // One thread per splice.
