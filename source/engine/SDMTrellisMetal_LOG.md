@@ -5,7 +5,7 @@
 - Running.
 - Machine: MacBookPro-M1Pro.
 - Steps done: 0 to 6. Next: 7, the iterations.
-- Best version: Low V5, 425 M steps/s; High V5, 255 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
+- Best version: Low V5, 425 M steps/s; High V6, 266 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
 
@@ -17,7 +17,8 @@
 | 2 | Search the cost that separates the survivors; move only second survivors | 1.316, 1.316 | 2.446, 2.447 | improved, both | f9385f3 |
 | 3 | Less threadgroup memory; minimum by fixed shuffles for Low | 1.032, 1.031 | 1.019, 1.010 | improved, Low | 185ab3c |
 | 4 | Fewer branches: first tries of the search unrolled | 1.106, 1.105 | 1.019, 1.020 | improved, Low | fab3ebf |
-| 5 | Output word once per read of samples; next sample early (Low) | 1.041, 1.041 | 1.041, 1.040 | improved, both | this one |
+| 5 | Output word once per read of samples; next sample early (Low) | 1.041, 1.041 | 1.041, 1.040 | improved, both | 814cce0 |
+| 6 | First tries of the search without bounds | 1.015, 1.014 | 1.049, 1.043 | improved, High | this one |
 
 ## Step 0 - check the start (2026-12-28)
 
@@ -139,4 +140,12 @@
 - Tried and no better: finding the partner before the costs (0.98), both 16 bit masks in one word (0.98),
   other step sizes up and down (4% fewer tries at best), max_total_threads_per_threadgroup, unrolled steps.
   A constant order gives High 1%.
+- Same bits as V2 without fast math. Gates B, C: 56 passed.
+
+## Iteration 6 - cheaper first tries (2026-12-28)
+
+- The bounds and the midpoint are about 10 operations of each try. High: 2 tries without them, with
+  smaller steps, are faster although there are more tries (4.9 instead of 4.4). Low: 3 tries that record
+  the bounds but never use the midpoint, 1.4%, not enough: Low stays at V5.
+- Tried and no better: constant order (High 0.5%), insert_bits for the key.
 - Same bits as V2 without fast math. Gates B, C: 56 passed.
