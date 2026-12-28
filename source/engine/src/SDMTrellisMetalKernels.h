@@ -6,7 +6,8 @@
 // through threadgroup memory instead of simd_shuffle, so many at a time.
 // SDM_SUMS_IN_COSTS: the memory for the costs also serves for the sums at the start.
 // SDM_WORD_PER_READ: no read crosses the end of an output word, so the words are written after
-// the steps of a read. Needs SDM_INPUT_IN_THREADGROUP.
+// the steps of a read. Needs SDM_INPUT_IN_THREADGROUP. SDM_READ_IN_PARTS: a sample for every lane
+// at a time, although they do not all fit into the threadgroup memory for samples.
 //-------------------------------------------------------------------------------------------
 
 // All blocks, one segment of the steps. One SIMD-group per threadgroup, with one block (32 paths)
@@ -121,7 +122,7 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 
 #if defined(SDM_INPUT_IN_THREADGROUP)
 	threadgroup float samples[SDM_INPUT_IN_THREADGROUP];
-	const int samplesPerRead = SDM_INPUT_IN_THREADGROUP / perGroup;
+	[[maybe_unused]] const int samplesPerRead = SDM_INPUT_IN_THREADGROUP / perGroup;
 #else
 	const int samplesPerRead = NP;
 #endif
@@ -129,6 +130,53 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 	for(int phase = 0; phase < 2; phase++)
 	{
 		const int phaseEnd = (phase == 0) ? firstEnd : lastEnd;
+#if defined(SDM_READ_IN_PARTS)
+		while(pos < phaseEnd)
+		{
+			// Each lane of a trellis reads one sample; they go to threadgroup memory in parts.
+			const int partSize = SDM_INPUT_IN_THREADGROUP / perGroup;
+			const int count = min(NP - (pos & (NP - 1)), phaseEnd - pos);
+			const float chunk = (active && (int)l < count) ? (x[pos + (int)l] * params.sum.gain) : 0.0f;
+			uint bits = 0;
+			for(int part = 0; part < count; part += partSize)
+			{
+				if(((int)l & ~(partSize - 1)) == part)
+				{
+					samples[(sub * partSize) + ((int)l & (partSize - 1))] = chunk;
+				}
+				simdgroup_barrier(mem_flags::mem_threadgroup);
+				float xNext = samples[sub * partSize];
+				const int partEnd = min(partSize, count - part);
+				for(int k = 0; k < partEnd; k++)
+				{
+					float xStep;
+					if(NP == 16)
+					{
+						xStep = xNext;
+						xNext = samples[(sub * partSize) + ((k + 1) & (partSize - 1))];
+					}
+					else
+					{
+						xStep = samples[(sub * partSize) + k];
+					}
+					float d[8];
+					const float2 c = sdmStateAndCost(s, d, cost, xStep, params.step);
+					bits |= sdmViterbiStep(d, c, s, cost, path, ok, params.step.order, lane, mem, threshold) << (part + k);
+				}
+				simdgroup_barrier(mem_flags::mem_threadgroup);
+			}
+			word |= bits << (pos & 31);
+			pos += count;
+			if((pos & 31) == 0)
+			{
+				if(l == 0 && active)
+				{
+					words[(pos >> 5) - 1] = word;
+				}
+				word = 0;
+			}
+		}
+#else
 		while(pos < phaseEnd)
 		{
 			// Each of the first lanes reads one sample, for as many steps.
@@ -201,6 +249,7 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 			simdgroup_barrier(mem_flags::mem_threadgroup);
 #endif
 		}
+#endif
 		if(active && pos == end)
 		{
 			if(l == 0 && (pos & 31) != 0)

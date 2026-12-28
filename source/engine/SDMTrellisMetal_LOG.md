@@ -5,7 +5,7 @@
 - Running.
 - Machine: MacBookPro-M1Pro.
 - Steps done: 0 to 6. Next: 7, the iterations.
-- Best version: Low V7, 437 M steps/s; High V6, 266 M steps/s (512 trellises). Iterations in a row without an improvement: 2.
+- Best version: Low V7, 437 M steps/s; High V6, 266 M steps/s (512 trellises). Iterations in a row without an improvement: 3.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
 
@@ -21,7 +21,8 @@
 | 6 | First tries of the search without bounds | 1.015, 1.014 | 1.049, 1.043 | improved, High | 5a55b17 |
 | 7 | V6 with quad shuffles and integer comparison of costs | 1.028, 1.028 | 1.001, 1.014 | improved, Low | 1301518 |
 | 8 | Start the search from a smoothed threshold, corrected for the live candidates | 0.999, 0.999 | 0.977, 0.978 | no improvement | f29d9be |
-| 9 | Cost in fewer operations; give without a branch (High) | 1.007, 1.006 | 1.024 (5/7), 1.007 | no improvement | this one |
+| 9 | Cost in fewer operations; give without a branch (High) | 1.007, 1.006 | 1.024 (5/7), 1.007 | no improvement | 3059761 |
+| 10 | Read samples for two parts at a time | 0.988, 0.988 | 0.993, 0.995 | no improvement | this one |
 
 ## Step 0 - check the start (2026-12-28)
 
@@ -174,3 +175,10 @@
 - No improvement. At 64 trellises High is at 0.90. Also measured, below 1.01 as a rule: the filter and the
   order as constants in the shader. For that every rate and order would need its own pipelines.
 - Gate B: 56 passed. No improvement, 2 in a row.
+
+## Iteration 10 - fewer reads (2026-12-28)
+
+- Chunks of 32 samples gave Low 1.4%, but need 64 bytes more than there are. Holding the second half in
+  the lanes costs more than it saves.
+- Gate B: 56 passed. No improvement, 3 in a row: STOP. Final: Low V7 437 M steps/s, 1.61 times V1; High V6
+  266 M steps/s, 2.66 times V1.
