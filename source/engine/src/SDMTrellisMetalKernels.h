@@ -5,6 +5,8 @@
 // has sdmSelect instead of sdmRank. SDM_INPUT_IN_THREADGROUP: the samples go to the lanes
 // through threadgroup memory instead of simd_shuffle, so many at a time.
 // SDM_SUMS_IN_COSTS: the memory for the costs also serves for the sums at the start.
+// SDM_WORD_PER_READ: no read crosses the end of an output word, so the words are written after
+// the steps of a read. Needs SDM_INPUT_IN_THREADGROUP.
 //-------------------------------------------------------------------------------------------
 
 // All blocks, one segment of the steps. One SIMD-group per threadgroup, with one block (32 paths)
@@ -130,7 +132,11 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 		while(pos < phaseEnd)
 		{
 			// Each of the first lanes reads one sample, for as many steps.
+#if defined(SDM_WORD_PER_READ)
+			const int count = min(samplesPerRead - (pos & (samplesPerRead - 1)), phaseEnd - pos);
+#else
 			const int count = min(samplesPerRead, phaseEnd - pos);
+#endif
 			const float chunk = (active && (int)l < count) ? (x[pos + (int)l] * params.sum.gain) : 0.0f;
 #if defined(SDM_INPUT_IN_THREADGROUP)
 			if((int)l < samplesPerRead)
@@ -139,6 +145,36 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 			}
 			simdgroup_barrier(mem_flags::mem_threadgroup);
 #endif
+#if defined(SDM_WORD_PER_READ)
+			uint bits = 0;
+			float xNext = samples[sub * samplesPerRead];
+			for(int k = 0; k < count; k++)
+			{
+				float xStep;
+				if(NP == 16)
+				{
+					xStep = xNext;
+					xNext = samples[(sub * samplesPerRead) + ((k + 1) & (samplesPerRead - 1))];
+				}
+				else
+				{
+					xStep = samples[(sub * samplesPerRead) + k];
+				}
+				float d[8];
+				const float2 c = sdmStateAndCost(s, d, cost, xStep, params.step);
+				bits |= sdmViterbiStep(d, c, s, cost, path, ok, params.step.order, lane, mem, threshold) << k;
+			}
+			word |= bits << (pos & 31);
+			pos += count;
+			if((pos & 31) == 0)
+			{
+				if(l == 0 && active)
+				{
+					words[(pos >> 5) - 1] = word;
+				}
+				word = 0;
+			}
+#else
 			for(int k = 0; k < count; k++)
 			{
 #if defined(SDM_INPUT_IN_THREADGROUP)
@@ -160,6 +196,7 @@ kernel void SDM_KERNEL(kSDMTrellisRun)(device SDMTrellisBlockDataMetal *pBlock [
 				}
 				pos++;
 			}
+#endif
 #if defined(SDM_INPUT_IN_THREADGROUP)
 			simdgroup_barrier(mem_flags::mem_threadgroup);
 #endif

@@ -5,7 +5,7 @@
 - Running.
 - Machine: MacBookPro-M1Pro.
 - Steps done: 0 to 6. Next: 7, the iterations.
-- Best version: Low V4, 409 M steps/s; High V2, 246 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
+- Best version: Low V5, 425 M steps/s; High V5, 255 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
 
@@ -16,7 +16,8 @@
 | 1 | A lane per path, table for duplicates, rank by counting, push | - | - | start: 272 / 100 M steps/s | step 6 |
 | 2 | Search the cost that separates the survivors; move only second survivors | 1.316, 1.316 | 2.446, 2.447 | improved, both | f9385f3 |
 | 3 | Less threadgroup memory; minimum by fixed shuffles for Low | 1.032, 1.031 | 1.019, 1.010 | improved, Low | 185ab3c |
-| 4 | Fewer branches: first tries of the search unrolled | 1.106, 1.105 | 1.019, 1.020 | improved, Low | this one |
+| 4 | Fewer branches: first tries of the search unrolled | 1.106, 1.105 | 1.019, 1.020 | improved, Low | fab3ebf |
+| 5 | Output word once per read of samples; next sample early (Low) | 1.041, 1.041 | 1.041, 1.040 | improved, both | this one |
 
 ## Step 0 - check the start (2026-12-28)
 
@@ -128,4 +129,14 @@
 - High: 1.0189 and 1.0196 against V2, under the limit of 1.02, so High stays at V2.
 - Tried and no better: finish with a simd_min when one is missing (0.74), threshold relative to the lowest
   cost (more tries), steps in cost instead of bits (0.68), receiving without a branch (High 0.93).
+- Same bits as V2 without fast math. Gates B, C: 56 passed.
+
+## Iteration 5 - the loop around the step (2026-12-28)
+
+- No read of samples crosses an output word now, so the test for a full word left the step. Low also reads
+  the sample of the next step early (1.3% of its gain).
+- 64 trellises: Low 1.10, High 1.11 times the best before.
+- Tried and no better: finding the partner before the costs (0.98), both 16 bit masks in one word (0.98),
+  other step sizes up and down (4% fewer tries at best), max_total_threads_per_threadgroup, unrolled steps.
+  A constant order gives High 1%.
 - Same bits as V2 without fast math. Gates B, C: 56 passed.
