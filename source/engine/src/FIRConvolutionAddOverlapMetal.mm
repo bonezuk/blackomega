@@ -2,14 +2,14 @@
 // FIRConvolutionAddOverlapMetal.mm: FIR filtering by FFT overlap-add on the GPU, with
 // Apple's MPSGraph doing the transforms and the kernels of FIRConvolutionAddOverlapMetal.metal
 // the rest, like FIRConvolutionAddOverlapCUDA.cu does with cuFFT. macOS only: the whole
-// file is inside OMEGA_MACOSX, and it is the only engine file compiled with ARC (it holds
-// Metal and MPSGraph objects as C++ struct members).
+// file is inside OMEGA_MACOSX, and it is compiled with ARC (it holds Metal and MPSGraph
+// objects as C++ struct members).
 //
-// One shared context: the device, one command queue, the embedded library, the four
-// pipelines and an MPSGraphDevice, made once. One queue for everything matters: Metal runs
-// the command buffers in the order they were committed and keeps each kernel's reads after
-// the writes before it, which is what lets a filter use the output of another without
-// waiting. No untracked buffers, fences or events.
+// One shared context: the embedded library, the four pipelines and an MPSGraphDevice, made
+// once, and the device and command queue of OmegaMetalCommon.h, which the other Metal code
+// of the engine uses too. One queue for everything matters: Metal runs the command buffers
+// in the order they were committed and keeps each kernel's reads after the writes before
+// it, which is what lets a filter use the output of another without waiting. No untracked buffers, fences or events.
 //
 // The FFTs are MPSGraph executables, one per length, direction and batch size, made on
 // first use and kept per filter like the cuFFT plan sets: at most 8 batch sizes, and when
@@ -39,6 +39,7 @@
 
 #include "engine/inc/FFTvDSP.h"
 #include "engine/inc/FIRConvolutionAddOverlapMetal.h"
+#include "engine/inc/OmegaMetalCommon.h"
 
  //-------------------------------------------------------------------------------------------
 // The embedded library, from FIRConvolutionAddOverlapMetalLib.cxx (EmbedMetalLib.cmake).
@@ -92,21 +93,11 @@ static id<MTLComputePipelineState> firMetalPipeline(const char *name, NSError **
 static void firMetalBuildContext()
 {
 	NSError *error = nil;
-	g_firMetalDevice = MTLCreateSystemDefaultDevice();
-	if(g_firMetalDevice == nil)
+	g_firMetalDevice = omega::engine::omegaMetalDevice();
+	g_firMetalQueue = omega::engine::omegaMetalQueue();
+	if(g_firMetalDevice == nil || g_firMetalQueue == nil)
 	{
-		fprintf(stderr, "FIRConvAddOverlapMetal: no Metal device\n");
-		return;
-	}
-	if(![g_firMetalDevice supportsFamily:MTLGPUFamilyApple7])
-	{
-		fprintf(stderr, "FIRConvAddOverlapMetal: the GPU is not an Apple family 7 GPU\n");
-		return;
-	}
-	g_firMetalQueue = [g_firMetalDevice newCommandQueue];
-	if(g_firMetalQueue == nil)
-	{
-		fprintf(stderr, "FIRConvAddOverlapMetal: no command queue\n");
+		fprintf(stderr, "FIRConvAddOverlapMetal: no Metal device or command queue\n");
 		return;
 	}
 	dispatch_data_t data = dispatch_data_create(g_firConvMetalLib, g_firConvMetalLibSize, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);

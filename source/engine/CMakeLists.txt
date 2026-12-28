@@ -9,11 +9,12 @@ if (OMEGA_MACOSX)
     list(APPEND ENGINE_SOURCE src/FFTvDSP.mm)
 
     # FIRConvolutionAddOverlapMetal.mm is the Metal FIR overlap-add: MPSGraph does
-    # the transforms, the embedded library below the kernels. This file, and only
-    # this one, is compiled with ARC, so C++ structs may hold Objective-C objects
-    # as members.
-    list(APPEND ENGINE_SOURCE src/FIRConvolutionAddOverlapMetal.mm)
-    set_source_files_properties(src/FIRConvolutionAddOverlapMetal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # the transforms, the embedded library below the kernels. OmegaMetalCommon.mm
+    # holds the device and the queue. The Metal files, and only they, are compiled
+    # with ARC, so C++ structs may hold Objective-C objects as members.
+    set(ENGINE_METAL_SOURCE src/OmegaMetalCommon.mm src/FIRConvolutionAddOverlapMetal.mm)
+    list(APPEND ENGINE_SOURCE ${ENGINE_METAL_SOURCE})
+    set_source_files_properties(${ENGINE_METAL_SOURCE} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
     # The Metal FIR kernels are compiled here, at build time, and embedded in the
     # engine library: no shader is ever compiled from source at run time. MSL 3.1
