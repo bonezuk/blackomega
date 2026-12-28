@@ -4,6 +4,7 @@
 
 #import <Accelerate/Accelerate.h>
 
+#include <cstdint>
 #include <vector>
 
 //-------------------------------------------------------------------------------------------
@@ -170,23 +171,39 @@ void FFTvDSP<T>::done()
 
 //-------------------------------------------------------------------------------------------
 
+// The scratch buffer of the calling thread, N values. It must not be a member, because
+// blocks run in parallel on one object: thread_local, and it only grows. It starts on a
+// 64 byte boundary: vDSP_DFT_Execute rounds differently when its buffers do not, so without
+// this the last bits of the result would depend on where the allocator put the vector.
+template<typename T>
+static T *fftVDSPScratch(int N)
+{
+	const size_t c_alignment = 64;
+
+	thread_local std::vector<T> scratch;
+	const size_t required = (size_t)N + (c_alignment / sizeof(T));
+	if(scratch.size() < required)
+	{
+		scratch.resize(required);
+	}
+	const uintptr_t address = reinterpret_cast<uintptr_t>(&scratch[0]);
+	return reinterpret_cast<T *>((address + c_alignment - 1) & ~(uintptr_t)(c_alignment - 1));
+}
+
+//-------------------------------------------------------------------------------------------
+
 template<typename T>
 void FFTvDSP<T>::forward(const T *in, T *X) const
 {
 	const int N = d->m_N;
 	const vDSP_Length N2 = (vDSP_Length)(N / 2);
 
-	// vDSP works on split data. The scratch buffer must not be a member, because
-	// blocks run in parallel on one object: thread_local, and it only grows.
-	thread_local std::vector<T> scratch;
-	if((int)scratch.size() < N)
-	{
-		scratch.resize(N);
-	}
+	// vDSP works on split data, in the scratch buffer of this thread.
+	T *work = fftVDSPScratch<T>(N);
 
 	typename FFTVDSPTraits<T>::Split z;
-	z.realp = &scratch[0];
-	z.imagp = &scratch[N / 2];
+	z.realp = work;
+	z.imagp = work + (N / 2);
 
 	// Pack the real input as N / 2 complex pairs, execute in place, unpack.
 	FFTVDSPTraits<T>::split(in, &z, N2);
@@ -209,15 +226,11 @@ void FFTvDSP<T>::inverse(const T *X, T *out) const
 	const int N = d->m_N;
 	const vDSP_Length N2 = (vDSP_Length)(N / 2);
 
-	thread_local std::vector<T> scratch;
-	if((int)scratch.size() < N)
-	{
-		scratch.resize(N);
-	}
+	T *work = fftVDSPScratch<T>(N);
 
 	typename FFTVDSPTraits<T>::Split z;
-	z.realp = &scratch[0];
-	z.imagp = &scratch[N / 2];
+	z.realp = work;
+	z.imagp = work + (N / 2);
 
 	// Unpack X, put the Nyquist real part back where the forward transform put
 	// it, execute in place, join. X is only read: the split copy goes to the
