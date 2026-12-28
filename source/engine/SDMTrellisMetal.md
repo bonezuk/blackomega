@@ -272,6 +272,10 @@ Changed during step 4, with Stuart's agreement: with 16 paths the runBlockTrelli
 0.8 of full scale, limit unchanged. At full scale the modulator with 16 paths itself becomes unstable now
 and then, on the CPU as on the GPU. The test stabilityAtHighLevel_Low is added: Metal must not become
 unstable more often than the CPU.
+Changed during step 5, with Stuart's agreement: in pipelineEndToEnd at DSD64 the windows with a join in
+them have the limit -80 dB, as the joins in SDMTrellisBlockTest; all other windows, and DSD256, keep -90 dB.
+At DSD64 the joins of the CPU version leave as much. The tests joinQualityDSD64_Low and _High are added:
+against an unbroken CPU stream the Metal joins are at most 3 dB worse than those of the CPU.
 The Metal packBytesMSB must pass isLSB = false. (The CUDA test passes true by mistake; step 1 fixes it.)
 rankCandidates and viterbiStep compare with a CPU reference that uses the kernel's own key. A key may
 keep fewer than the 18 leading bits of the cost's mantissa only if Stuart agrees.

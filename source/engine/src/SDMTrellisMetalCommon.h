@@ -59,6 +59,13 @@ typedef struct s_SDMTrellisMetalSavedPath
 	uint32_t unused;
 } SDMTrellisMetalSavedPath;
 
+typedef struct s_SDMTrellisMetalPackParams
+{
+	int noBlocks;
+	int wordsPerBlock;
+	int isLSB;
+} SDMTrellisMetalPackParams;
+
 //-------------------------------------------------------------------------------------------
 // The input and the output of the test kernels. Candidate 2 * i + b is path i followed by bit b.
 //-------------------------------------------------------------------------------------------
@@ -146,6 +153,42 @@ static inline float sdmTrellisFirstIntegrator(const device SDMTrellisBlockDataMe
 	metal::simdgroup_barrier(metal::mem_flags::mem_threadgroup);
 	// Dropping the top bit leaves the value modulo 2; the next one is then the sign.
 	return (float)as_type<int>((uint)((sum << 1) >> 32)) * 0x1p-31f;
+}
+
+//-------------------------------------------------------------------------------------------
+// One sample through the splice filter, as stepSDMTrellisSpliceFilter.
+//-------------------------------------------------------------------------------------------
+
+static inline void sdmTrellisSpliceFilterStep(thread const SDMTrellisSpliceFilterMetal &filter, thread float *z, float x)
+{
+	float in = x;
+	for(int k = 0; k < 4; k++)
+	{
+		const float y = (filter.b0[k] * in) + z[2 * k];
+		z[2 * k] = (filter.b1[k] * in) - (filter.a1[k] * y) + z[(2 * k) + 1];
+		z[(2 * k) + 1] = (filter.b2[k] * in) - (filter.a2[k] * y);
+		in = y;
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+// The energy of what is left in the audio band when the filter is in state z, as
+// spliceSDMTrellisEnergy: z' G z. G is symmetrical.
+//-------------------------------------------------------------------------------------------
+
+static inline float sdmTrellisSpliceEnergy(thread const SDMTrellisSpliceFilterMetal &filter, thread const float *z)
+{
+	float e = 0.0f;
+	for(int i = 0; i < 8; i++)
+	{
+		float t = 0.5f * filter.gramian[i][i] * z[i];
+		for(int j = i + 1; j < 8; j++)
+		{
+			t += filter.gramian[i][j] * z[j];
+		}
+		e += z[i] * t;
+	}
+	return 2.0f * e;
 }
 
 //-------------------------------------------------------------------------------------------

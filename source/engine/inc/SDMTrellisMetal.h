@@ -96,7 +96,8 @@ typedef struct s_SDMTrellisBlockMetal
 
 typedef struct s_SDMTrellisSpliceFilterMetal
 {
-	float b0Matrix[4][4];
+	/* 4 biquad sections in series, transposed direct form II. */
+	float b0[4];
 	float b1[4];
 	float b2[4];
 	float a1[4];
@@ -170,6 +171,10 @@ ENGINE_EXPORT void freeSDMTrellisMetalInput(SDMTrellisInputMetal *pInput);
 ENGINE_EXPORT size_t sdmTrellisMetalInputSize(const SDMTrellisInputMetal *pInput);
 /* Copy samples from host memory to position offset of the input. */
 ENGINE_EXPORT bool sdmTrellisMetalCopyToInput(SDMTrellisInputMetal *pInput, const float *in, size_t offset, size_t noSamples);
+/* Copy the first noSamples samples of the output of a Metal FIR filter. It does not wait for the
+   filter; the next run into which the samples go fails if the filter did. The filter can be run
+   again straight away. */
+ENGINE_EXPORT bool sdmTrellisMetalCopyFIRToInput(SDMTrellisInputMetal *pInput, const FIRConvMetalBuffer *in, size_t offset, size_t noSamples);
 
 /* Room for the output of every block of pBlock, which must have been divided into blocks. */
 ENGINE_EXPORT SDMTrellisBlockOutputMetal *allocateSDMTrellisMetalBlockOutput(const SDMTrellisBlockDataMetal *pBlock);
@@ -186,6 +191,20 @@ ENGINE_EXPORT int sdmTrellisMetalOutputBit(SDMTrellisBlockOutputMetal *pOutput, 
    pBlock->trellis, which holds the state at the end of the last block afterwards. */
 ENGINE_EXPORT bool runSDMTrellisMetal(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputMetal *pInput,
 	SDMTrellisBlockOutputMetal *pOutput, int noBlocks, SDMTrellisMetalPaths paths);
+
+/* Find where to go from each block to the next one: block[i].splice and block[i].minEnergy of all
+   blocks but the last. */
+ENGINE_EXPORT bool sdmTrellisMetalFindSplices(SDMTrellisBlockDataMetal *pBlock, SDMTrellisBlockOutputMetal *pOutput, int noBlocks);
+
+/* Join the pBlock->noBlocks blocks at their splices and write noOutBytes bytes of 8 samples each,
+   the first sample in bit 0 (isLSB) or in bit 7. Bits after the last sample are 0. */
+ENGINE_EXPORT bool sdmTrellisMetalPack(const SDMTrellisBlockDataMetal *pBlock, SDMTrellisBlockOutputMetal *pOutput,
+	uint8_t *out, int noOutBytes, bool isLSB);
+
+/* As sdmTrellisMetalPack, into consecutive blocks of blkSize bytes, the last of which may be short,
+   and into cpuOutput as a whole if that is not nullptr. */
+ENGINE_EXPORT bool sdmTrellisMetalPackByBlock(const SDMTrellisBlockDataMetal *pBlock, SDMTrellisBlockOutputMetal *pOutput,
+	int noDSDBytes, bool isLSB, const std::vector<uint8_t *>& outBlocks, int blkSize, uint8_t *cpuOutput);
 
 //-------------------------------------------------------------------------------------------
 // Unit test API
@@ -226,6 +245,11 @@ ENGINE_EXPORT bool testSDMTrellisMetalPartialSums(SDMTrellisBlockDataMetal *pBlo
 /* The first integrator of every block as its trellis would start with it. Entry 0 is that of
    trellis, which block 0 continues from. */
 ENGINE_EXPORT bool testSDMTrellisMetalFirstIntegrator(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputMetal *pInput, int noBlocks, float *integrator);
+
+/* The splice filter over noSignals signals of noSamples samples, one after the other in x: the state
+   after the last sample (8 values per signal) and the energy after every sample. */
+ENGINE_EXPORT bool testSDMTrellisMetalSpliceFilter(const SDMTrellisSpliceFilterMetal *filter, const float *x, int noSignals,
+	int noSamples, float *z, float *energy);
 
 //-------------------------------------------------------------------------------------------
 #endif

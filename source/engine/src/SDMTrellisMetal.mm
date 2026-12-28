@@ -17,9 +17,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "engine/inc/OmegaMetalCommon.h"
 #include "engine/inc/SDMTrellis.h"
@@ -49,6 +52,7 @@ static_assert((offsetof(SDMTrellisBlockDataMetal, partialSum) % 8) == 0, "partia
 static_assert(sizeof(SDMTrellisMetalSumParams) == 16, "SDMTrellisMetalSumParams must be the same in the shaders");
 static_assert(sizeof(SDMTrellisMetalStepParams) == 52, "SDMTrellisMetalStepParams must be the same in the shaders");
 static_assert(sizeof(SDMTrellisMetalRunParams) == 80, "SDMTrellisMetalRunParams must be the same in the shaders");
+static_assert(sizeof(SDMTrellisMetalPackParams) == 12, "SDMTrellisMetalPackParams must be the same in the shaders");
 static_assert(sizeof(SDMTrellisMetalSavedPath) == 48, "SDMTrellisMetalSavedPath must be the same in the shaders");
 
 //-------------------------------------------------------------------------------------------
@@ -66,12 +70,16 @@ struct SDMTrellisMetalContext
 	bool isAvailable;
 	id<MTLLibrary> library;
 	id<MTLComputePipelineState> partialSums;
+	id<MTLComputePipelineState> findSplices;
+	id<MTLComputePipelineState> pack;
 	id<MTLComputePipelineState> testFirstIntegrator;
+	id<MTLComputePipelineState> testSpliceFilter;
 	// [0] 16 paths, [1] 32 paths
 	id<MTLComputePipelineState> run[2][c_sdmTrellisMetalNoVersions + 1];
 	std::atomic<int> version[2];
 
-	SDMTrellisMetalContext() : isAvailable(false), library(nil), partialSums(nil), testFirstIntegrator(nil)
+	SDMTrellisMetalContext() : isAvailable(false), library(nil), partialSums(nil), findSplices(nil), pack(nil),
+		testFirstIntegrator(nil), testSpliceFilter(nil)
 	{
 		version[0] = c_sdmTrellisMetalBestLow;
 		version[1] = c_sdmTrellisMetalBestHigh;
@@ -149,7 +157,11 @@ static void sdmTrellisMetalBuildContext()
 		}
 		ctx.partialSums = sdmTrellisMetalPipeline("kSDMTrellisBlockPartialSums");
 		ctx.testFirstIntegrator = sdmTrellisMetalPipeline("kSDMTrellisTestFirstIntegrator");
-		bool isComplete = (ctx.partialSums != nil) && (ctx.testFirstIntegrator != nil);
+		ctx.findSplices = sdmTrellisMetalPipeline("kSDMTrellisFindSplices");
+		ctx.pack = sdmTrellisMetalPipeline("kSDMTrellisPack");
+		ctx.testSpliceFilter = sdmTrellisMetalPipeline("kSDMTrellisTestSpliceFilter");
+		bool isComplete = (ctx.partialSums != nil) && (ctx.findSplices != nil) && (ctx.pack != nil) &&
+			(ctx.testFirstIntegrator != nil) && (ctx.testSpliceFilter != nil);
 		for(int version = 1; version <= c_sdmTrellisMetalNoVersions; version++)
 		{
 			const std::string name = "kSDMTrellisRun_V" + std::to_string(version);
@@ -206,11 +218,6 @@ bool initSDMTrellisMetal(int dsdRate, int order, bool isClans, SDMTrellisDataMet
 }
 
 //-------------------------------------------------------------------------------------------
-// b0Matrix is the response of each of the 4 biquad sections to the input of the sections
-// before it, so that the sections can be stepped in parallel, as in the CUDA version:
-// b0Matrix[i][j] = b0[i] * ... * b0[j] for i <= j.
-//-------------------------------------------------------------------------------------------
-
 bool initSDMTrellisSpliceFilterMetal(int rate, int baseFrequency, SDMTrellisSpliceFilterMetal *filter)
 {
 	if(filter == nullptr)
@@ -223,12 +230,7 @@ bool initSDMTrellisSpliceFilterMetal(int rate, int baseFrequency, SDMTrellisSpli
 	memset(filter, 0, sizeof(SDMTrellisSpliceFilterMetal));
 	for(int i = 0; i < 4; i++)
 	{
-		double product = 1.0;
-		for(int j = i; j < 4; j++)
-		{
-			product *= design.lpB0[j];
-			filter->b0Matrix[i][j] = static_cast<float>(product);
-		}
+		filter->b0[i] = static_cast<float>(design.lpB0[i]);
 		filter->b1[i] = static_cast<float>(design.lpB1[i]);
 		filter->b2[i] = static_cast<float>(design.lpB2[i]);
 		filter->a1[i] = static_cast<float>(design.lpA1[i]);
@@ -364,6 +366,9 @@ struct s_SDMTrellisInputMetal
 {
 	id<MTLBuffer> buffer;
 	size_t noSamples;
+	// The copies from FIR filters since the last run, and the runs of those filters.
+	mutable std::vector<id<MTLCommandBuffer> > copies;
+	mutable std::vector<std::shared_ptr<const void> > runs;
 };
 
 //-------------------------------------------------------------------------------------------
@@ -407,8 +412,63 @@ bool sdmTrellisMetalCopyToInput(SDMTrellisInputMetal *pInput, const float *in, s
 	{
 		return false;
 	}
+	if(!pInput->copies.empty())
+	{
+		// The GPU may still be writing.
+		[pInput->copies.back() waitUntilCompleted];
+	}
 	memcpy(static_cast<float *>(pInput->buffer.contents) + offset, in, noSamples * sizeof(float));
 	return true;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool sdmTrellisMetalCopyFIRToInput(SDMTrellisInputMetal *pInput, const FIRConvMetalBuffer *in, size_t offset, size_t noSamples)
+{
+	OmegaMetalFIROutput output;
+	if(pInput == nullptr || !omegaMetalFIROutput(in, &output) || noSamples > output.noSamples)
+	{
+		return false;
+	}
+	if(noSamples < 1 || offset > pInput->noSamples || noSamples > (pInput->noSamples - offset))
+	{
+		return false;
+	}
+	@autoreleasepool
+	{
+		id<MTLCommandBuffer> cb = [omegaMetalQueue() commandBuffer];
+		id<MTLBlitCommandEncoder> encoder = [cb blitCommandEncoder];
+		[encoder copyFromBuffer:output.buffer sourceOffset:0 toBuffer:pInput->buffer destinationOffset:(offset * sizeof(float))
+			size:(noSamples * sizeof(float))];
+		[encoder endEncoding];
+		[cb commit];
+		pInput->copies.push_back(cb);
+		pInput->runs.push_back(output.run);
+	}
+	return true;
+}
+
+//-------------------------------------------------------------------------------------------
+// After a run that used the input: true if all that was copied to it since the run before is good.
+
+static bool sdmTrellisMetalInputCompleted(const SDMTrellisInputMetal *pInput)
+{
+	bool res = true;
+	for(id<MTLCommandBuffer> cb : pInput->copies)
+	{
+		res = res && (cb.status == MTLCommandBufferStatusCompleted);
+	}
+	for(const std::shared_ptr<const void>& run : pInput->runs)
+	{
+		res = res && omegaMetalFIRCompleted(run);
+	}
+	pInput->copies.clear();
+	pInput->runs.clear();
+	if(!res)
+	{
+		fprintf(stderr, "SDMTrellisMetal: the input failed\n");
+	}
+	return res;
 }
 
 //-------------------------------------------------------------------------------------------
@@ -418,9 +478,14 @@ struct s_SDMTrellisBlockOutputMetal
 	id<MTLBuffer> bits;
 	// The paths of every block between two segments of a run.
 	id<MTLBuffer> saved;
+	// The packed bytes, before they are copied to the caller.
+	id<MTLBuffer> packed;
 	int noBlocks;
 	int wordsPerBlock;
 	double runTime;
+	double spliceTime;
+	double packTime;
+	double sumTime;
 };
 
 //-------------------------------------------------------------------------------------------
@@ -700,7 +765,8 @@ bool runSDMTrellisMetal(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputM
 		}
 		[segments.lastObject waitUntilCompleted];
 
-		res = (sums.status == MTLCommandBufferStatusCompleted);
+		res = sdmTrellisMetalInputCompleted(pInput) && (sums.status == MTLCommandBufferStatusCompleted);
+		pOutput->sumTime = sums.GPUEndTime - sums.GPUStartTime;
 		pOutput->runTime = 0.0;
 		for(id<MTLCommandBuffer> cb in segments)
 		{
@@ -721,6 +787,154 @@ bool runSDMTrellisMetal(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputM
 		memcpy(&pBlock->trellis, &pBlock->lastTrellis, sizeof(SDMTrellisDataMetal));
 	}
 	return res;
+}
+
+//-------------------------------------------------------------------------------------------
+// true if the blocks have room in the output and lie as the splices need them.
+
+static bool sdmTrellisMetalCheckOutput(const SDMTrellisBlockDataMetal *pBlock, const SDMTrellisBlockOutputMetal *pOutput, int noBlocks)
+{
+	if(pOutput == nullptr || noBlocks < 1 || noBlocks > pBlock->noBlocks || pBlock->noBlocks > c_SDMTrellisMetalMaxNoBlocks)
+	{
+		return false;
+	}
+	for(int i = 0; i < noBlocks; i++)
+	{
+		if(pBlock->block[i].start < 0 || pBlock->block[i].to <= pBlock->block[i].start)
+		{
+			return false;
+		}
+	}
+	return sdmTrellisMetalHasRoom(pBlock, pOutput);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool sdmTrellisMetalFindSplices(SDMTrellisBlockDataMetal *pBlock, SDMTrellisBlockOutputMetal *pOutput, int noBlocks)
+{
+	id<MTLBuffer> block = sdmTrellisMetalBlockBuffer(pBlock);
+	if(block == nil || !sdmTrellisMetalCheckOutput(pBlock, pOutput, noBlocks))
+	{
+		return false;
+	}
+	if(noBlocks < 2)
+	{
+		return true;
+	}
+	for(int i = 1; i < noBlocks; i++)
+	{
+		// Both blocks must hold the whole overlap.
+		const int from = pBlock->block[i - 1].to - pBlock->overlay;
+		if(pBlock->overlay < 1 || from < pBlock->block[i - 1].start || from < pBlock->block[i].start || pBlock->block[i].to < pBlock->block[i - 1].to)
+		{
+			return false;
+		}
+	}
+	bool res = false;
+	@autoreleasepool
+	{
+		id<MTLCommandBuffer> cb = [omegaMetalQueue() commandBuffer];
+		id<MTLComputeCommandEncoder> encoder = [cb computeCommandEncoder];
+		[encoder setComputePipelineState:g_sdmTrellisMetal.findSplices];
+		[encoder setBuffer:block offset:0 atIndex:0];
+		[encoder setBuffer:pOutput->bits offset:0 atIndex:1];
+		[encoder setBytes:&pOutput->wordsPerBlock length:sizeof(int) atIndex:2];
+		[encoder dispatchThreads:MTLSizeMake(noBlocks - 1, 1, 1) threadsPerThreadgroup:MTLSizeMake(c_sdmTrellisMetalLanes, 1, 1)];
+		[encoder endEncoding];
+		res = sdmTrellisMetalFinish(cb, "the splice search");
+		pOutput->spliceTime = cb.GPUEndTime - cb.GPUStartTime;
+	}
+	return res;
+}
+
+//-------------------------------------------------------------------------------------------
+// Packs into pOutput->packed.
+
+static bool sdmTrellisMetalRunPack(const SDMTrellisBlockDataMetal *pBlock, SDMTrellisBlockOutputMetal *pOutput, int noOutBytes, bool isLSB)
+{
+	id<MTLBuffer> block = sdmTrellisMetalBlockBuffer(pBlock);
+	if(block == nil || noOutBytes < 1 || noOutBytes > ((std::numeric_limits<int>::max)() >> 3) - 4 ||
+		!sdmTrellisMetalCheckOutput(pBlock, pOutput, pBlock->noBlocks))
+	{
+		return false;
+	}
+	for(int i = 1; i < pBlock->noBlocks; i++)
+	{
+		// The splice must lie in both blocks, and after the splice before it.
+		const int splice = pBlock->block[i - 1].splice;
+		const int before = (i > 1) ? pBlock->block[i - 2].splice : 0;
+		if(splice < before || splice < pBlock->block[i].start || splice > pBlock->block[i - 1].to || splice > pBlock->block[i].to)
+		{
+			return false;
+		}
+	}
+	if(pBlock->block[0].start != 0)
+	{
+		return false;
+	}
+	bool res = false;
+	@autoreleasepool
+	{
+		const NSUInteger noWords = static_cast<NSUInteger>((noOutBytes + 3) >> 2);
+		if(pOutput->packed == nil || pOutput->packed.length < (noWords * sizeof(uint32_t)))
+		{
+			pOutput->packed = [omegaMetalDevice() newBufferWithLength:(noWords * sizeof(uint32_t)) options:MTLResourceStorageModeShared];
+			if(pOutput->packed == nil)
+			{
+				return false;
+			}
+		}
+		SDMTrellisMetalPackParams params;
+		params.noBlocks = pBlock->noBlocks;
+		params.wordsPerBlock = pOutput->wordsPerBlock;
+		params.isLSB = (isLSB) ? 1 : 0;
+		id<MTLCommandBuffer> cb = [omegaMetalQueue() commandBuffer];
+		id<MTLComputeCommandEncoder> encoder = [cb computeCommandEncoder];
+		[encoder setComputePipelineState:g_sdmTrellisMetal.pack];
+		[encoder setBuffer:block offset:0 atIndex:0];
+		[encoder setBuffer:pOutput->bits offset:0 atIndex:1];
+		[encoder setBuffer:pOutput->packed offset:0 atIndex:2];
+		[encoder setBytes:&params length:sizeof(params) atIndex:3];
+		[encoder dispatchThreads:MTLSizeMake(noWords, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+		[encoder endEncoding];
+		res = sdmTrellisMetalFinish(cb, "the packing");
+		pOutput->packTime = cb.GPUEndTime - cb.GPUStartTime;
+	}
+	return res;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool sdmTrellisMetalPack(const SDMTrellisBlockDataMetal *pBlock, SDMTrellisBlockOutputMetal *pOutput, uint8_t *out, int noOutBytes, bool isLSB)
+{
+	if(out == nullptr || !sdmTrellisMetalRunPack(pBlock, pOutput, noOutBytes, isLSB))
+	{
+		return false;
+	}
+	memcpy(out, pOutput->packed.contents, noOutBytes);
+	return true;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool sdmTrellisMetalPackByBlock(const SDMTrellisBlockDataMetal *pBlock, SDMTrellisBlockOutputMetal *pOutput, int noDSDBytes, bool isLSB,
+	const std::vector<uint8_t *>& outBlocks, int blkSize, uint8_t *cpuOutput)
+{
+	if(blkSize < 1 || !sdmTrellisMetalRunPack(pBlock, pOutput, noDSDBytes, isLSB))
+	{
+		return false;
+	}
+	const uint8_t *packed = static_cast<const uint8_t *>(pOutput->packed.contents);
+	if(cpuOutput != nullptr)
+	{
+		memcpy(cpuOutput, packed, noDSDBytes);
+	}
+	int64_t pos = 0;
+	for(size_t idx = 0; idx < outBlocks.size() && pos < noDSDBytes; idx++, pos += blkSize)
+	{
+		memcpy(outBlocks[idx], packed + pos, static_cast<size_t>((std::min)(static_cast<int64_t>(blkSize), noDSDBytes - pos)));
+	}
+	return true;
 }
 
 //-------------------------------------------------------------------------------------------
@@ -856,6 +1070,41 @@ bool testSDMTrellisMetalPartialSums(SDMTrellisBlockDataMetal *pBlock, const SDMT
 bool testSDMTrellisMetalFirstIntegrator(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputMetal *pInput, int noBlocks, float *integrator)
 {
 	return (integrator != nullptr) && sdmTrellisMetalTestSums(pBlock, pInput, noBlocks, integrator);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool testSDMTrellisMetalSpliceFilter(const SDMTrellisSpliceFilterMetal *filter, const float *x, int noSignals, int noSamples, float *z, float *energy)
+{
+	if(!isSDMTrellisMetalAvailable())
+	{
+		return false;
+	}
+	bool res = false;
+	@autoreleasepool
+	{
+		const size_t length = static_cast<size_t>(noSignals) * noSamples * sizeof(float);
+		id<MTLBuffer> in = [omegaMetalDevice() newBufferWithBytes:x length:length options:MTLResourceStorageModeShared];
+		id<MTLBuffer> states = [omegaMetalDevice() newBufferWithLength:(noSignals * 8 * sizeof(float)) options:MTLResourceStorageModeShared];
+		id<MTLBuffer> out = [omegaMetalDevice() newBufferWithLength:length options:MTLResourceStorageModeShared];
+		id<MTLCommandBuffer> cb = [omegaMetalQueue() commandBuffer];
+		id<MTLComputeCommandEncoder> encoder = [cb computeCommandEncoder];
+		[encoder setComputePipelineState:g_sdmTrellisMetal.testSpliceFilter];
+		[encoder setBytes:filter length:sizeof(SDMTrellisSpliceFilterMetal) atIndex:0];
+		[encoder setBuffer:in offset:0 atIndex:1];
+		[encoder setBuffer:states offset:0 atIndex:2];
+		[encoder setBuffer:out offset:0 atIndex:3];
+		[encoder setBytes:&noSamples length:sizeof(noSamples) atIndex:4];
+		[encoder dispatchThreads:MTLSizeMake(noSignals, 1, 1) threadsPerThreadgroup:MTLSizeMake(c_sdmTrellisMetalLanes, 1, 1)];
+		[encoder endEncoding];
+		res = sdmTrellisMetalFinish(cb, "the splice filter");
+		if(res)
+		{
+			memcpy(z, states.contents, noSignals * 8 * sizeof(float));
+			memcpy(energy, out.contents, length);
+		}
+	}
+	return res;
 }
 
 //-------------------------------------------------------------------------------------------

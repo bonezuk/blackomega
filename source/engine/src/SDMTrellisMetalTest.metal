@@ -25,3 +25,27 @@ kernel void kSDMTrellisTestFirstIntegrator(const device SDMTrellisBlockDataMetal
 }
 
 //-------------------------------------------------------------------------------------------
+// One thread per signal.
+
+kernel void kSDMTrellisTestSpliceFilter(constant SDMTrellisSpliceFilterMetal &coefficients [[buffer(0)]],
+	const device float *x [[buffer(1)]],
+	device float *states [[buffer(2)]],
+	device float *energy [[buffer(3)]],
+	constant int &noSamples [[buffer(4)]],
+	uint idx [[thread_position_in_grid]])
+{
+	const SDMTrellisSpliceFilterMetal filter = coefficients;
+	float z[8] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	for(int i = 0; i < noSamples; i++)
+	{
+		const int pos = ((int)idx * noSamples) + i;
+		sdmTrellisSpliceFilterStep(filter, z, x[pos]);
+		energy[pos] = sdmTrellisSpliceEnergy(filter, z);
+	}
+	for(int i = 0; i < 8; i++)
+	{
+		states[(8 * idx) + i] = z[i];
+	}
+}
+
+//-------------------------------------------------------------------------------------------

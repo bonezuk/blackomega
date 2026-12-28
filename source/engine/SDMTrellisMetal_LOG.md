@@ -4,7 +4,7 @@
 
 - Running.
 - Machine: MacBookPro-M1Pro.
-- Steps done: 0 to 4. Next: 5.
+- Steps done: 0 to 5. Next: 6.
 - Best version, Low and High: V1, not timed yet. Iterations in a row without an improvement: 0.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
@@ -60,3 +60,19 @@
 - For Stuart: this concerns the Low setting of the CPU, and by design CUDA, versions too.
 - Gate B: 42 passed. Gate C: 42 passed, no validation messages. Worst difference from the CPU -100.7 dB
   at DSD64, below -145 dB from DSD128 up.
+
+## Step 5 - splices, packing, input from the FIR filters (2026-12-28)
+
+- kSDMTrellisFindSplices (one thread per splice), kSDMTrellisPack (32 samples per thread, any splice
+  position), sdmTrellisMetalCopyFIRToInput (a copy on the GPU, no wait; the next run checks the filter).
+- For Stuart: the hand-over needed two small functions in FIRConvolutionAddOverlapMetal.mm
+  (omegaMetalFIROutput, omegaMetalFIRCompleted), as its structures are private to that file. The filters
+  themselves are unchanged. The spec allowed only the queue there.
+- First gate B: 52 of 53. pipelineEndToEndDSD64, 16 paths: -85.5 dB, limit -90 dB. The joins of the CPU leave
+  the same: against an unbroken CPU stream, worst of 12 tones, 16 paths CPU -84.6 dB, Metal -84.6 dB;
+  32 paths CPU -84.3 dB, Metal -84.9 dB.
+- Stuart's decision: at DSD64 -80 dB for windows with a join only, all else -90 dB, and new tests
+  joinQualityDSD64_Low, _High. A window counts as having a join if it is within 32 + 2048 samples after
+  one, for the low pass to settle.
+- Windows without a join: -102.1 dB (16 paths), -102.4 dB (32 paths) at DSD64, -166 dB at DSD256.
+- Gate B: 55 passed. Gate C: 55 passed, no validation messages. FIRConvolutionAddOverlapMetal*: 14 passed.

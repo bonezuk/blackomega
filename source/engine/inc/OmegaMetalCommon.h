@@ -13,6 +13,11 @@
 
 #import <Metal/Metal.h>
 
+#include <cstddef>
+#include <memory>
+
+#include "engine/inc/FIRConvolutionAddOverlapMetal.h"
+
 //-------------------------------------------------------------------------------------------
 namespace omega
 {
@@ -25,6 +30,24 @@ id<MTLDevice> omegaMetalDevice();
 
 // The queue of that device, or nil.
 id<MTLCommandQueue> omegaMetalQueue();
+
+//-------------------------------------------------------------------------------------------
+// The output of a FIR filter for other Metal code, without waiting for it. Defined in
+// FIRConvolutionAddOverlapMetal.mm.
+
+struct OmegaMetalFIROutput
+{
+	id<MTLBuffer> buffer;
+	size_t noSamples;
+	// The run that makes the samples. It keeps what omegaMetalFIRCompleted needs.
+	std::shared_ptr<const void> run;
+};
+
+// false for a handle without a run.
+bool omegaMetalFIROutput(const FIRConvMetalBuffer *handle, OmegaMetalFIROutput *output);
+
+// true if the run, and every run its input came from, has completed without an error.
+bool omegaMetalFIRCompleted(const std::shared_ptr<const void>& run);
 
 //-------------------------------------------------------------------------------------------
 } // namespace engine

@@ -99,6 +99,13 @@ class SDMTrellisMetalCPU : public SDMTrellisBlock<float>
 		{
 			this->runViterbiTrellis<float>(pcm, jobs, noBlocks);
 		}
+		void findSplices(const std::vector<BlockJob>& jobs, std::vector<SpliceJob>& splices)
+		{
+			this->m_jobs = jobs;
+			this->m_spliceJobs = splices;
+			this->runFindSplice();
+			splices = this->m_spliceJobs;
+		}
 		void setMaxPathsOfAll(int max)
 		{
 			this->setMaxNoOfPaths(max);
@@ -1276,6 +1283,599 @@ TEST_F(SDMTrellisMetalTest, compareProcessRun_Low)
 TEST_F(SDMTrellisMetalTest, compareProcessRun_High)
 {
 	sdmMetalTestCompareProcessRun(e_sdmMetalPathsHigh);
+}
+
+//-------------------------------------------------------------------------------------------
+// Splicing
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisMetalTest, stepSpliceFilterAndSpliceEnergy)
+{
+	const int c_noSignals = 4;
+	const int c_noSamples = 128;
+	const int c_order = c_SDMTrellisBlockSpliceOrder;
+
+	std::vector<float> x;
+	std::vector<double> zExpect, eExpect;
+	struct SDMTrellisSpliceFilter design;
+	initSDMTrellisSpliceFilter(64, 44100, &design);
+	for(int idx = 0; idx < c_noSignals; idx++)
+	{
+		const std::vector<float> signal = sdmMetalTestSine(c_noSamples, 1.0 * (idx + 1), 0.5f);
+		x.insert(x.end(), signal.begin(), signal.end());
+		double z[c_order], zNext[c_order];
+		memset(z, 0, sizeof(z));
+		for(float v : signal)
+		{
+			stepSDMTrellisSpliceFilter(&design, z, zNext, static_cast<double>(v));
+			memcpy(z, zNext, sizeof(z));
+			eExpect.push_back(spliceSDMTrellisEnergy(&design, z));
+		}
+		zExpect.insert(zExpect.end(), z, z + c_order);
+	}
+
+	SDMTrellisSpliceFilterMetal filter;
+	ASSERT_TRUE(initSDMTrellisSpliceFilterMetal(64, 44100, &filter));
+	std::vector<float> z(c_noSignals * c_order), energy(x.size());
+	ASSERT_TRUE(testSDMTrellisMetalSpliceFilter(&filter, x.data(), c_noSignals, c_noSamples, z.data(), energy.data()));
+	for(size_t i = 0; i < z.size(); i++)
+	{
+		EXPECT_NEAR(z[i], zExpect[i], 0.00001) << "state " << i;
+	}
+	for(size_t i = 0; i < energy.size(); i++)
+	{
+		EXPECT_NEAR(energy[i], eExpect[i], 0.0005) << "energy " << i;
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+
+static void sdmMetalTestFindSplice(int dsdRate, SDMTrellisMetalPaths paths)
+{
+	const std::vector<float> pcm = sdmMetalTestSine(dsdRate * 44100, 200.0, 0.8f);
+	SDMMetalRun metal;
+	ASSERT_TRUE(metal.init(dsdRate, pcm, dsdRate * 2048));
+	ASSERT_TRUE(metal.run(paths));
+	const int noBlocks = metal.block->noBlocks;
+
+	SDMTrellisMetalCPU cpu;
+	ASSERT_TRUE(cpu.init(dsdRate, 9, 32));
+	std::vector<std::vector<uint8_t> > bits(noBlocks);
+	std::vector<SDMTrellisBlock<float>::BlockJob> jobs(noBlocks);
+	std::vector<SDMTrellisBlock<float>::SpliceJob> splices(noBlocks - 1);
+	for(int idx = 0; idx < noBlocks; idx++)
+	{
+		bits[idx] = metal.bits(idx);
+		jobs[idx].index = idx;
+		jobs[idx].start = metal.block->block[idx].start;
+		jobs[idx].end = metal.block->block[idx].to;
+		jobs[idx].bits = bits[idx].data();
+		jobs[idx].firstIntegrator = 0.0;
+		if(idx > 0)
+		{
+			splices[idx - 1].index = idx;
+			splices[idx - 1].to = metal.block->block[idx - 1].to;
+			splices[idx - 1].from = splices[idx - 1].to - metal.block->overlay;
+			splices[idx - 1].splice = splices[idx - 1].to - (metal.block->overlay / 2);
+			splices[idx - 1].minEnergy = 0.0;
+		}
+	}
+	cpu.findSplices(jobs, splices);
+
+	ASSERT_TRUE(sdmTrellisMetalFindSplices(metal.block.get(), metal.output.get(), noBlocks));
+	for(int idx = 0; idx < noBlocks - 1; idx++)
+	{
+		EXPECT_NEAR(metal.block->block[idx].minEnergy, splices[idx].minEnergy, 0.000001) << "splice " << idx;
+		EXPECT_LT(abs(splices[idx].splice - metal.block->block[idx].splice), 16) << "splice " << idx;
+	}
+}
+
+TEST_F(SDMTrellisMetalTest, findSplice_Low)
+{
+	sdmMetalTestFindSplice(64, e_sdmMetalPathsLow);
+}
+
+TEST_F(SDMTrellisMetalTest, findSplice_High)
+{
+	sdmMetalTestFindSplice(64, e_sdmMetalPathsHigh);
+}
+
+//-------------------------------------------------------------------------------------------
+// Packing
+//-------------------------------------------------------------------------------------------
+
+// The packed bytes by their definition, one sample at a time.
+
+static std::vector<uint8_t> sdmMetalTestExpectPacked(const SDMTrellisBlockDataMetal *block, const std::vector<std::vector<uint8_t> >& bits,
+	int noOutBytes, bool isLSB)
+{
+	std::vector<uint8_t> out(noOutBytes, 0);
+	int pos = 0;
+	for(int blk = 0; blk < block->noBlocks; blk++)
+	{
+		const int end = (blk < (block->noBlocks - 1)) ? block->block[blk].splice : block->block[blk].to;
+		for(; pos < end && (pos >> 3) < noOutBytes; pos++)
+		{
+			if(bits[blk][pos - block->block[blk].start])
+			{
+				out[pos >> 3] |= static_cast<uint8_t>((isLSB) ? (0x01 << (pos & 7)) : (0x80 >> (pos & 7)));
+			}
+		}
+	}
+	return out;
+}
+
+//-------------------------------------------------------------------------------------------
+// Blocks of noSamples samples in all, filled with random bits.
+
+static void sdmMetalTestRandomBlocks(std::mt19937& rng, int noSamples, int prefBlockSamples, SDMMetalRun& metal, std::vector<std::vector<uint8_t> >& bits)
+{
+	const std::vector<float> pcm(noSamples, 0.0f);
+	ASSERT_TRUE(metal.init(64, pcm, prefBlockSamples));
+	bits.clear();
+	for(int blk = 0; blk < metal.block->noBlocks; blk++)
+	{
+		uint32_t *words = sdmTrellisMetalOutputWords(metal.output.get(), blk);
+		for(int k = 0; k < ((metal.block->block[blk].to - metal.block->block[blk].start + 31) >> 5); k++)
+		{
+			words[k] = static_cast<uint32_t>(rng());
+		}
+		bits.push_back(metal.bits(blk));
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+
+static void sdmMetalTestPack(bool isLSB)
+{
+	const int c_noSamples = 64 * 44100;
+	const int c_noTests = 100;
+	std::mt19937 rng(1);
+	SDMMetalRun metal;
+	std::vector<std::vector<uint8_t> > bits;
+	sdmMetalTestRandomBlocks(rng, c_noSamples, 64 * 2048, metal, bits);
+	if(::testing::Test::HasFatalFailure())
+	{
+		return;
+	}
+	SDMTrellisBlockDataMetal *block = metal.block.get();
+	const int noOutBytes = c_noSamples >> 3;
+	std::vector<uint8_t> output(noOutBytes);
+	for(int test = 0; test < c_noTests; test++)
+	{
+		for(int idx = 0; idx < block->noBlocks - 1; idx++)
+		{
+			// The first 64 tests put the splices at every position within a byte and a word.
+			const int pos = (test < 64) ? ((test + idx) & 63) : static_cast<int>(rng() % block->overlay);
+			block->block[idx].splice = block->block[idx].to - block->overlay + pos;
+		}
+		ASSERT_TRUE(sdmTrellisMetalPack(block, metal.output.get(), output.data(), noOutBytes, isLSB));
+		ASSERT_TRUE(output == sdmMetalTestExpectPacked(block, bits, noOutBytes, isLSB)) << "test " << test;
+	}
+}
+
+TEST_F(SDMTrellisMetalTest, packBytesLSB)
+{
+	sdmMetalTestPack(true);
+}
+
+TEST_F(SDMTrellisMetalTest, packBytesMSB)
+{
+	sdmMetalTestPack(false);
+}
+
+//-------------------------------------------------------------------------------------------
+// Several splices within the same 32 samples, sizes that are not a whole number of words, and
+// more bytes than there are samples for.
+
+TEST_F(SDMTrellisMetalTest, packShortBlocks)
+{
+	std::mt19937 rng(2);
+	const int c_noBlocks = 40;
+	SDMMetalRun metal;
+	const std::vector<float> pcm(4096, 0.0f);
+	ASSERT_TRUE(metal.init(64, pcm, 4096));
+	SDMTrellisBlockDataMetal *block = metal.block.get();
+	block->noBlocks = c_noBlocks;
+	int splice = 0;
+	for(int blk = 0; blk < c_noBlocks; blk++)
+	{
+		block->block[blk].start = (std::max)(splice - static_cast<int>(rng() % 40), 0);
+		splice += static_cast<int>(rng() % 30);
+		block->block[blk].splice = splice;
+		block->block[blk].to = splice + 100;
+	}
+	block->block[0].start = 0;
+	ASSERT_TRUE(reallocIfRequiredSDMTrellisMetalBlockOutput(block, metal.output.get()));
+	std::vector<std::vector<uint8_t> > bits;
+	for(int blk = 0; blk < c_noBlocks; blk++)
+	{
+		uint32_t *words = sdmTrellisMetalOutputWords(metal.output.get(), blk);
+		for(int k = 0; k < ((block->block[blk].to - block->block[blk].start + 31) >> 5); k++)
+		{
+			words[k] = static_cast<uint32_t>(rng());
+		}
+		bits.push_back(metal.bits(blk));
+	}
+	const int c_total = block->block[c_noBlocks - 1].to;
+	for(int noOutBytes = 1; noOutBytes < (c_total >> 3) + 20; noOutBytes++)
+	{
+		for(int lsb = 0; lsb < 2; lsb++)
+		{
+			std::vector<uint8_t> output(noOutBytes + 1, 0xa5);
+			ASSERT_TRUE(sdmTrellisMetalPack(block, metal.output.get(), output.data(), noOutBytes, lsb != 0));
+			EXPECT_EQ(output.back(), 0xa5);
+			output.pop_back();
+			ASSERT_TRUE(output == sdmMetalTestExpectPacked(block, bits, noOutBytes, lsb != 0)) << noOutBytes << " bytes";
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisMetalTest, packByBlock)
+{
+	std::mt19937 rng(3);
+	const int c_noSamples = 8 * 100003;
+	const int c_noBytes = c_noSamples >> 3;
+	const int c_blkSize = 4096;
+	SDMMetalRun metal;
+	std::vector<std::vector<uint8_t> > bits;
+	sdmMetalTestRandomBlocks(rng, c_noSamples, 64 * 2048, metal, bits);
+	ASSERT_FALSE(::testing::Test::HasFatalFailure());
+	SDMTrellisBlockDataMetal *block = metal.block.get();
+	for(int idx = 0; idx < block->noBlocks - 1; idx++)
+	{
+		block->block[idx].splice = block->block[idx].to - 1 - static_cast<int>(rng() % block->overlay);
+	}
+	const int noOut = (c_noBytes + c_blkSize - 1) / c_blkSize;
+	for(int lsb = 0; lsb < 2; lsb++)
+	{
+		std::vector<std::vector<uint8_t> > blocks(noOut, std::vector<uint8_t>(c_blkSize, 0xa5));
+		std::vector<uint8_t *> outBlocks;
+		for(std::vector<uint8_t>& b : blocks)
+		{
+			outBlocks.push_back(b.data());
+		}
+		std::vector<uint8_t> whole(c_noBytes);
+		ASSERT_TRUE(sdmTrellisMetalPackByBlock(block, metal.output.get(), c_noBytes, lsb != 0, outBlocks, c_blkSize, whole.data()));
+		const std::vector<uint8_t> expect = sdmMetalTestExpectPacked(block, bits, c_noBytes, lsb != 0);
+		EXPECT_TRUE(whole == expect);
+		for(int i = 0; i < noOut * c_blkSize; i++)
+		{
+			// The end of the last block, which is short, is left alone.
+			ASSERT_EQ(blocks[i / c_blkSize][i % c_blkSize], (i < c_noBytes) ? expect[i] : 0xa5) << "byte " << i;
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+// The whole pipeline
+//-------------------------------------------------------------------------------------------
+
+// The limit for the windows with a join at DSD64, as for the joins of the CPU version in
+// SDMTrellisBlockTest. At this rate a join leaves a residue of up to about -84 dB in the audio
+// band, on the CPU as on the GPU, and the two versions do not join at the same positions.
+constexpr double c_sdmMetalTestJoinDB = -80.0;
+
+//-------------------------------------------------------------------------------------------
+// The levels of (expect - actual) in the audio band, measured over the windows of
+// sdmTestCompareDSDStreams: the worst window with a join in it, or with what the low pass makes
+// of a join before it, and the worst of the others.
+
+static void sdmMetalTestJoinLevels(const std::vector<uint8_t>& expect, const std::vector<uint8_t>& actual, int dsdRate,
+	const std::vector<int>& joins, double *joinDB, double *otherDB)
+{
+	const int c_latency = 32;
+	const int window = c_SDMTestWindowPerRate * dsdRate;
+	const int noSamples = static_cast<int>(expect.size());
+	struct SDMTrellisSpliceFilter filter;
+	initSDMTrellisSpliceFilter(dsdRate, 44100, &filter);
+	double z[c_SDMTrellisBlockSpliceOrder], zNext[c_SDMTrellisBlockSpliceOrder];
+	memset(z, 0, sizeof(z));
+	double worstJoin = 1.0e-30, worstOther = 1.0e-30;
+	for(int start = 0; start + window <= noSamples; start += window)
+	{
+		double sum = 0.0;
+		for(int i = start; i < start + window; i++)
+		{
+			const double d = stepSDMTrellisSpliceFilter(&filter, z, zNext, 2.0 * (static_cast<double>(expect[i]) - static_cast<double>(actual[i])));
+			memcpy(z, zNext, sizeof(z));
+			sum += d * d;
+		}
+		bool hasJoin = false;
+		for(int join : joins)
+		{
+			hasJoin = hasJoin || ((start + window) > join && start < (join + c_latency + window));
+		}
+		double& worst = (hasJoin) ? worstJoin : worstOther;
+		worst = (std::max)(worst, sum / window);
+	}
+	*joinDB = 10.0 * log10(worstJoin);
+	*otherDB = 10.0 * log10(worstOther);
+}
+
+//-------------------------------------------------------------------------------------------
+
+static std::vector<uint8_t> sdmMetalTestUnpackLSB(const std::vector<uint8_t>& packed)
+{
+	std::vector<uint8_t> bits(packed.size() * 8);
+	for(size_t i = 0; i < bits.size(); i++)
+	{
+		bits[i] = (packed[i >> 3] >> (i & 7)) & 1;
+	}
+	return bits;
+}
+
+//-------------------------------------------------------------------------------------------
+
+static void sdmMetalTestPipeline(int dsdRate, SDMTrellisMetalPaths paths)
+{
+	const int c_noSamples = dsdRate * 16384;
+	const std::vector<float> pcm = sdmMetalTestSine(c_noSamples, 200.0, 0.8f);
+	SDMMetalRun metal;
+	ASSERT_TRUE(metal.init(dsdRate, pcm, dsdRate * 2048));
+	ASSERT_EQ(metal.block->noBlocks, 8);
+	ASSERT_TRUE(metal.run(paths));
+	ASSERT_TRUE(sdmTrellisMetalFindSplices(metal.block.get(), metal.output.get(), metal.block->noBlocks));
+
+	SDMTrellisMetalCPU cpu;
+	ASSERT_TRUE(cpu.init(dsdRate, 9, 32, 8, 0, 0, dsdRate * 1024));
+	cpu.setMaxPathsOfAll(paths);
+	const int noBytes = c_noSamples >> 3;
+	std::vector<uint8_t> packedCPU(noBytes), packed(noBytes);
+	ASSERT_EQ(cpu.process(pcm.data(), c_noSamples, packedCPU.data(), noBytes, true), noBytes);
+	ASSERT_EQ(cpu.lastNoBlocks(), 8);
+	std::vector<int> joins = cpu.lastSplicePoints();
+	for(int blk = 0; blk < metal.block->noBlocks - 1; blk++)
+	{
+		joins.push_back(metal.block->block[blk].splice);
+	}
+	ASSERT_EQ(joins.size(), 14U);
+
+	for(int lsb = 0; lsb < 2; lsb++)
+	{
+		ASSERT_TRUE(sdmTrellisMetalPack(metal.block.get(), metal.output.get(), packed.data(), noBytes, lsb != 0));
+		std::vector<uint8_t> expect(c_noSamples), actual(c_noSamples);
+		for(int i = 0; i < c_noSamples; i++)
+		{
+			expect[i] = (packedCPU[i >> 3] >> (i & 7)) & 1;
+			actual[i] = (packed[i >> 3] >> ((lsb) ? (i & 7) : (7 - (i & 7)))) & 1;
+		}
+		SDMStreamComparison cmp;
+		EXPECT_TRUE(sdmTestDSDStreamsEquivalent(expect.data(), actual.data(), c_noSamples, dsdRate,
+			(dsdRate == 64) ? c_sdmMetalTestJoinDB : c_SDMTestMaxDifferenceDB, &cmp));
+		double joinDB = 0.0, otherDB = 0.0;
+		sdmMetalTestJoinLevels(expect, actual, dsdRate, joins, &joinDB, &otherDB);
+		EXPECT_LE(otherDB, c_SDMTestMaxDifferenceDB);
+		// Both ways to measure must agree.
+		EXPECT_NEAR((std::max)(joinDB, otherDB), cmp.worstDifferenceDB, 0.1);
+		if(lsb == 0)
+		{
+			printf("DSD%d %d paths, windows with a join at most %.1fdB, the others %.1fdB\n", dsdRate, static_cast<int>(paths), joinDB, otherDB);
+			printf("DSD%d %d paths, whole pipeline, CPU vs Metal: at most %.1fdB in the audio band\n", dsdRate, static_cast<int>(paths), cmp.worstDifferenceDB);
+		}
+	}
+}
+
+TEST_F(SDMTrellisMetalTest, pipelineEndToEndDSD64)
+{
+	sdmMetalTestPipeline(64, e_sdmMetalPathsLow);
+	sdmMetalTestPipeline(64, e_sdmMetalPathsHigh);
+}
+
+TEST_F(SDMTrellisMetalTest, pipelineEndToEndDSD256)
+{
+	sdmMetalTestPipeline(256, e_sdmMetalPathsLow);
+	sdmMetalTestPipeline(256, e_sdmMetalPathsHigh);
+}
+
+//-------------------------------------------------------------------------------------------
+// The joins at DSD64 against one unbroken stream of the CPU: over a number of tones the worst
+// of the GPU is at most 3 dB above the worst of the CPU's own joins.
+
+static void sdmMetalTestJoinQuality(SDMTrellisMetalPaths paths)
+{
+	const int c_dsdRate = 64;
+	const int c_noTones = 12;
+	const int c_noSamples = c_dsdRate * 16384;
+	const int c_noBytes = c_noSamples >> 3;
+	double worstCPU = c_SDMTestSilenceDB, worstMetal = c_SDMTestSilenceDB;
+	for(int tone = 0; tone < c_noTones; tone++)
+	{
+		std::vector<float> pcm(c_noSamples);
+		for(int i = 0; i < c_noSamples; i++)
+		{
+			pcm[i] = static_cast<float>(0.8 * sin((2.0 * c_SDMTrellisBlockPi * (200.0 + (13.0 * tone)) * (i + 1)) / c_noSamples));
+		}
+		std::vector<uint8_t> unbroken(c_noBytes), blocks(c_noBytes), packed(c_noBytes);
+		SDMTrellisMetalCPU one, eight;
+		ASSERT_TRUE(one.init(c_dsdRate, 9, 32, 1));
+		one.setMaxPathsOfAll(paths);
+		ASSERT_EQ(one.process(pcm.data(), c_noSamples, unbroken.data(), c_noBytes, true), c_noBytes);
+		ASSERT_EQ(one.lastNoBlocks(), 1);
+		ASSERT_TRUE(eight.init(c_dsdRate, 9, 32, 8, 0, 0, c_dsdRate * 1024));
+		eight.setMaxPathsOfAll(paths);
+		ASSERT_EQ(eight.process(pcm.data(), c_noSamples, blocks.data(), c_noBytes, true), c_noBytes);
+		ASSERT_EQ(eight.lastNoBlocks(), 8);
+
+		SDMMetalRun metal;
+		ASSERT_TRUE(metal.init(c_dsdRate, pcm, c_dsdRate * 2048));
+		ASSERT_EQ(metal.block->noBlocks, 8);
+		ASSERT_TRUE(metal.run(paths));
+		ASSERT_TRUE(sdmTrellisMetalFindSplices(metal.block.get(), metal.output.get(), metal.block->noBlocks));
+		ASSERT_TRUE(sdmTrellisMetalPack(metal.block.get(), metal.output.get(), packed.data(), c_noBytes, true));
+
+		const std::vector<uint8_t> expect = sdmMetalTestUnpackLSB(unbroken);
+		worstCPU = (std::max)(worstCPU, sdmTestCompareDSDStreams(expect.data(), sdmMetalTestUnpackLSB(blocks).data(), c_noSamples, c_dsdRate).worstDifferenceDB);
+		worstMetal = (std::max)(worstMetal, sdmTestCompareDSDStreams(expect.data(), sdmMetalTestUnpackLSB(packed).data(), c_noSamples, c_dsdRate).worstDifferenceDB);
+	}
+	printf("DSD%d %d paths, joins against an unbroken stream, %d tones: CPU at most %.1fdB, Metal %.1fdB\n", c_dsdRate, static_cast<int>(paths),
+		c_noTones, worstCPU, worstMetal);
+	EXPECT_LE(worstMetal, worstCPU + 3.0);
+	EXPECT_LE(worstMetal, c_sdmMetalTestJoinDB);
+}
+
+TEST_F(SDMTrellisMetalTest, joinQualityDSD64_Low)
+{
+	sdmMetalTestJoinQuality(e_sdmMetalPathsLow);
+}
+
+TEST_F(SDMTrellisMetalTest, joinQualityDSD64_High)
+{
+	sdmMetalTestJoinQuality(e_sdmMetalPathsHigh);
+}
+
+//-------------------------------------------------------------------------------------------
+// The filters write straight into the input, several batches one after the other and without
+// waiting. It must give the same bits as the same filters by way of host memory.
+
+struct SDMMetalTestFilterFree
+{
+	void operator()(FIRConvAddOverlapMetal_Data *p) const { FIRConvAddOverlapMetal_Free(p); }
+};
+typedef std::unique_ptr<FIRConvAddOverlapMetal_Data, SDMMetalTestFilterFree> SDMMetalTestFilterPtr;
+
+static std::vector<double> sdmMetalTestHalfBand(int noTaps)
+{
+	std::vector<double> h(noTaps);
+	const int middle = noTaps / 2;
+	for(int i = 0; i < noTaps; i++)
+	{
+		const double t = c_SDMTrellisBlockPi * 0.5 * static_cast<double>(i - middle);
+		const double window = 0.5 - (0.5 * cos((2.0 * c_SDMTrellisBlockPi * i) / (noTaps - 1)));
+		h[i] = 0.5 * window * ((i == middle) ? 1.0 : (sin(t) / t));
+	}
+	return h;
+}
+
+TEST_F(SDMTrellisMetalTest, inputFromFIRFilter)
+{
+	const int c_batch = 4;
+	const int c_noCalls = 5;
+	const int c_L[2] = { 2048, 4096 };
+	const int c_inCall = c_batch * (c_L[0] / 2);
+	const int c_outCall = c_batch * c_L[0] * 2;
+	std::vector<float> pcm(c_noCalls * c_inCall);
+	for(size_t i = 0; i < pcm.size(); i++)
+	{
+		pcm[i] = static_cast<float>(0.5 * sin(static_cast<double>(i) * 0.01));
+	}
+
+	std::vector<uint8_t> bits[2];
+	std::vector<float> samples(c_noCalls * c_outCall);
+	for(int way = 0; way < 2; way++)
+	{
+		SDMMetalTestFilterPtr filter[2];
+		for(int s = 0; s < 2; s++)
+		{
+			const std::vector<double> h = sdmMetalTestHalfBand(c_L[s] + 1);
+			filter[s].reset(FIRConvAddOverlapMetal_InitBatch(h.data(), c_L[s] + 1, c_L[s], 2 * c_batch));
+			ASSERT_TRUE(filter[s] != nullptr);
+		}
+		SDMTrellisMetalPaths paths = e_sdmMetalPathsLow;
+		SDMMetalRun metal;
+		ASSERT_TRUE(metal.init(64, std::vector<float>(c_noCalls * c_outCall, 0.0f), c_noCalls * c_outCall));
+		for(int call = 0; call < c_noCalls; call++)
+		{
+			const FIRConvMetalBuffer *stage = FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_HostToDevice(&pcm[call * c_inCall], c_batch, filter[0].get());
+			ASSERT_TRUE(stage != nullptr);
+			stage = FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_Device(stage, c_batch, filter[1].get());
+			ASSERT_TRUE(stage != nullptr);
+			if(way == 0)
+			{
+				ASSERT_TRUE(FIRConvAddOverlapMetal_CopyToHost(stage, &samples[call * c_outCall], c_outCall));
+			}
+			else
+			{
+				ASSERT_TRUE(sdmTrellisMetalCopyFIRToInput(metal.input.get(), stage, call * c_outCall, c_outCall));
+			}
+			// More samples than the filter made, or than there is room for.
+			EXPECT_FALSE(sdmTrellisMetalCopyFIRToInput(metal.input.get(), stage, 0, (2 * c_outCall) + 1));
+			EXPECT_FALSE(sdmTrellisMetalCopyFIRToInput(metal.input.get(), stage, ((c_noCalls - 1) * c_outCall) + 1, c_outCall));
+		}
+		if(way == 0)
+		{
+			ASSERT_TRUE(sdmTrellisMetalCopyToInput(metal.input.get(), samples.data(), 0, samples.size()));
+			float peak = 0.0f;
+			for(float x : samples)
+			{
+				peak = (std::max)(peak, fabsf(x));
+			}
+			EXPECT_GT(peak, 0.4f);
+		}
+		ASSERT_TRUE(metal.run(paths));
+		bits[way] = metal.bits(0);
+	}
+	EXPECT_TRUE(bits[0] == bits[1]);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisMetalTest, invalidArguments)
+{
+	const std::vector<float> pcm(1 << 16, 0.0f);
+	SDMMetalRun metal;
+	ASSERT_TRUE(metal.init(64, pcm, 1 << 15));
+	SDMTrellisBlockDataMetal *block = metal.block.get();
+	ASSERT_EQ(block->noBlocks, 2);
+	SDMTrellisDataMetal trellis;
+	EXPECT_FALSE(initSDMTrellisMetal(64, 3, false, &trellis));
+	EXPECT_FALSE(initSDMTrellisMetal(64, 14, false, &trellis));
+	EXPECT_FALSE(initSDMTrellisMetal(65, 9, false, &trellis));
+	EXPECT_FALSE(initSDMTrellisMetal(64, 9, false, nullptr));
+
+	// It works, and then with one thing wrong at a time it does not.
+	const SDMTrellisMetalPaths c_low = e_sdmMetalPathsLow;
+	ASSERT_TRUE(metal.run(c_low));
+	ASSERT_TRUE(sdmTrellisMetalFindSplices(block, metal.output.get(), 2));
+	std::vector<uint8_t> out(1 << 13);
+	ASSERT_TRUE(sdmTrellisMetalPack(block, metal.output.get(), out.data(), 1 << 13, true));
+
+	EXPECT_FALSE(runSDMTrellisMetal(block, metal.input.get(), metal.output.get(), 0, c_low));
+	EXPECT_FALSE(runSDMTrellisMetal(block, metal.input.get(), metal.output.get(), 3, c_low));
+	EXPECT_FALSE(runSDMTrellisMetal(block, metal.input.get(), metal.output.get(), 4097, c_low));
+	EXPECT_FALSE(runSDMTrellisMetal(block, metal.input.get(), metal.output.get(), 2, static_cast<SDMTrellisMetalPaths>(8)));
+	EXPECT_FALSE(runSDMTrellisMetal(block, nullptr, metal.output.get(), 2, c_low));
+	EXPECT_FALSE(runSDMTrellisMetal(block, metal.input.get(), nullptr, 2, c_low));
+	EXPECT_FALSE(runSDMTrellisMetal(nullptr, metal.input.get(), metal.output.get(), 2, c_low));
+
+	// Block data that is not in GPU memory.
+	std::unique_ptr<SDMTrellisBlockDataMetal> host(new SDMTrellisBlockDataMetal(*block));
+	EXPECT_FALSE(runSDMTrellisMetal(host.get(), metal.input.get(), metal.output.get(), 2, c_low));
+
+	// An order that the kernels cannot do.
+	block->trellis.order = 14;
+	EXPECT_FALSE(metal.run(c_low));
+	block->trellis.order = 9;
+
+	// Input and output that are too small.
+	SDMMetalInputPtr small(allocateSDMTrellisMetalInput((1 << 16) - 1));
+	ASSERT_TRUE(small != nullptr);
+	EXPECT_FALSE(runSDMTrellisMetal(block, small.get(), metal.output.get(), 2, c_low));
+	EXPECT_FALSE(sdmTrellisMetalCopyToInput(small.get(), pcm.data(), 0, pcm.size()));
+	EXPECT_FALSE(sdmTrellisMetalCopyToInput(small.get(), pcm.data(), 1 << 16, 1));
+	EXPECT_FALSE(sdmTrellisMetalCopyFIRToInput(small.get(), nullptr, 0, 1));
+	EXPECT_TRUE(allocateSDMTrellisMetalInput(0) == nullptr);
+	SDMMetalRun other;
+	ASSERT_TRUE(other.init(64, std::vector<float>(1 << 14, 0.0f), 1 << 13));
+	EXPECT_FALSE(runSDMTrellisMetal(block, metal.input.get(), other.output.get(), 2, c_low));
+	EXPECT_FALSE(sdmTrellisMetalFindSplices(block, other.output.get(), 2));
+	EXPECT_FALSE(sdmTrellisMetalPack(block, other.output.get(), out.data(), 1 << 13, true));
+	ASSERT_TRUE(reallocIfRequiredSDMTrellisMetalBlockOutput(block, other.output.get()));
+	EXPECT_TRUE(runSDMTrellisMetal(block, metal.input.get(), other.output.get(), 2, c_low));
+
+	// A splice outside of the blocks that it joins.
+	const int splice = block->block[0].splice;
+	block->block[0].splice = block->block[0].to + 1;
+	EXPECT_FALSE(sdmTrellisMetalPack(block, metal.output.get(), out.data(), 1 << 13, true));
+	block->block[0].splice = block->block[1].start - 1;
+	EXPECT_FALSE(sdmTrellisMetalPack(block, metal.output.get(), out.data(), 1 << 13, true));
+	block->block[0].splice = splice;
+	EXPECT_FALSE(sdmTrellisMetalPack(block, metal.output.get(), out.data(), 0, true));
+	EXPECT_TRUE(sdmTrellisMetalPack(block, metal.output.get(), out.data(), 1 << 13, true));
+	block->prefBlockSamples = 0;
+	EXPECT_EQ(sdmTrellisMetalCalcBlockSize(block, 1 << 16), -1);
 }
 
 //-------------------------------------------------------------------------------------------

@@ -877,6 +877,36 @@ bool FIRConvAddOverlapMetal_CopyToHost(const FIRConvMetalBuffer *buffer, float *
 }
 
  //-------------------------------------------------------------------------------------------
+// For the other Metal code of the engine, see OmegaMetalCommon.h.
+ //-------------------------------------------------------------------------------------------
+
+bool omega::engine::omegaMetalFIROutput(const FIRConvMetalBuffer *handle, OmegaMetalFIROutput *output)
+{
+	if(handle == NULL || output == NULL || !handle->run)
+	{
+		return false;
+	}
+	output->buffer = handle->output;
+	output->noSamples = handle->noOutSamples;
+	output->run = handle->run;
+	return true;
+}
+
+bool omega::engine::omegaMetalFIRCompleted(const std::shared_ptr<const void>& run)
+{
+	const s_FIRMetalRun *chain = static_cast<const s_FIRMetalRun *>(run.get());
+	while(chain != NULL)
+	{
+		if(chain->commandBuffer == nil || chain->commandBuffer.status != MTLCommandBufferStatusCompleted)
+		{
+			return false;
+		}
+		chain = chain->inputRun.get();
+	}
+	return true;
+}
+
+ //-------------------------------------------------------------------------------------------
 
 #endif
  //-------------------------------------------------------------------------------------------
