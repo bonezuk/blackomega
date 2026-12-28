@@ -17,13 +17,18 @@
 #include "engine/inc/FIRConvolutionAddOverlap.h"
 #include "engine/inc/FIRConvolutionAddOverlapFFTW.h"
 #include "engine/inc/FIRConvolutionAddOverlapMetal.h"
+#include "engine/inc/FIRConvolutionAddOverlapSIMD.h"
 #include "track/model/test/TrackDBTestEnviroment.h"
 
 #include <QVector>
+#include <QtConcurrent/QtConcurrentMap>
+#include <QThreadPool>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <random>
 #include <thread>
 #include <vector>
@@ -1084,6 +1089,239 @@ TEST_F(FIRConvolutionAddOverlapMetal, budget)
 	EXPECT_EQ(FIRConvAddOverlapMetal_BatchForBudget(&M, &L, 1, 32, 31 * B), 16);
 	EXPECT_EQ(FIRConvAddOverlapMetal_BatchForBudget(&M, &L, 1, 32, 32 * B), 32);
 	EXPECT_EQ(FIRConvAddOverlapMetal_BatchForBudget(&M, &L, 1, 32, B - 1), 1);
+}
+
+ //-------------------------------------------------------------------------------------------
+ // Step 4 - the benchmark. The octave upscale chain from L = 4096, doubling: 6 stages to
+ // L = 131072 (the DSD64 from 44.1 kHz chain) and 10 to L = 2097152. Metal hands the
+ // samples on with handles and copies once at the end; the CPU runs the same chain with
+ // FIRConvolutionAddOverlapSIMDOctaveUpscaleFloat, threads=1 with process() and, for the
+ // larger batch, also threads=T with the two phase API, the pattern of the speed_* tests
+ // of FIRConvolutionAddOverlapSIMDFloatTest.cxx. Warm up first, then the best of 10 timed
+ // runs, ms per chain block; a chain block is one pass through all the stages, consuming
+ // the 2048 sample stage 0 input block. Run this test twice as separate program runs with
+ // nothing else running and log the better figure per line (see the campaign log). Never
+ // set MTL_DEBUG_LAYER or MTL_SHADER_VALIDATION here.
+ //-------------------------------------------------------------------------------------------
+
+namespace
+{
+
+// The global QThreadPool, used unchanged, as the codec does.
+int speedPoolThreads()
+{
+	int noThreads = QThreadPool::globalInstance()->maxThreadCount();
+	if(noThreads < 1)
+	{
+		noThreads = 1;
+	}
+	return noThreads;
+}
+
+// One warm-up run, then 10 timed runs of run(); the best ms per block of the 10 is kept.
+double speedMsPerBlock(const std::function<void()> &run, int noBlocks)
+{
+	run();	// warm up: plans compiled, pool threads up, caches and the GPU hot
+
+	double best = 0.0;
+	for(int k = 0; k < 10; k++)
+	{
+		std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+		run();
+		std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+		const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / noBlocks;
+		if(best == 0.0 || ms < best)
+		{
+			best = ms;
+		}
+	}
+	return best;
+}
+
+// One two phase batch, the pattern of the speed_* tests: transformBlock for the batch's
+// block indices in parallel on the global QThreadPool, then overlapAdd in this thread.
+// in holds noBlocks * inputBlockSize() samples at inBase; out gets noBlocks * m_L.
+void speedRunBatch(engine::FIRConvolutionAddOverlapSIMDOctaveUpscaleFloat *filter,
+	const float *inBase, float *outBase, std::vector<int> &indices)
+{
+	const int inBlock = filter->inputBlockSize();
+	QtConcurrent::blockingMap(indices, [filter, inBase, inBlock](int &b) {
+		filter->transformBlock(b, inBase + b * inBlock);
+	});
+	filter->overlapAdd(outBase, static_cast<int>(indices.size()));
+}
+
+} // namespace
+
+TEST_F(FIRConvolutionAddOverlapMetal, speed_filterBankChain)
+{
+	const int c_noStagesMax = 10;
+	const engine::FIRFilterType c_filterType[c_noStagesMax] = {
+		engine::e_lpHalf_DSD2, engine::e_lpQuarter_DSD4, engine::e_lpQuarter_DSD8,
+		engine::e_lpQuarter_DSD16, engine::e_lpQuarter_DSD32, engine::e_lpQuarter_DSD64,
+		engine::e_lpQuarter_DSD128, engine::e_lpQuarter_DSD256, engine::e_lpQuarter_DSD512,
+		engine::e_lpQuarter_DSD1024 };
+	const int c_firSize[c_noStagesMax] = {4097, 8193, 16385, 32769, 65537, 131073,
+		262145, 524289, 1048577, 2097153};
+	const int c_blockSize[c_noStagesMax] = {4096, 8192, 16384, 32768, 65536, 131072,
+		262144, 524288, 1048576, 2097152};	// L of each stage
+
+	const int c_inputBlockSize = c_blockSize[0] / 2;	// stage 0 is an octave upscale: 2048
+
+	const int noThreads = speedPoolThreads();
+	fprintf(stdout, "TARGET speed_filterBankChain QThreadPool=%d\n", noThreads);
+
+	tfloat64 *fir[c_noStagesMax];
+	for(int s = 0; s < c_noStagesMax; s++)
+	{
+		int firSize = 0;
+		fir[s] = engine::getFIRFilterFromDB(c_filterType[s], firSize);
+		ASSERT_TRUE(fir[s] != NULL);
+		ASSERT_EQ(firSize, c_firSize[s]);
+	}
+
+	// The input: the same random values in both types, so only each side's own work is
+	// timed. The largest configuration below is 6 stages batch 8; every configuration
+	// reads the same start, the runs differ only in the filters' carry state.
+	const int c_maxBatch = 8;
+	const int c_noRuns = 11;	// the warm-up run and the 10 timed ones
+	std::vector<tfloat64> inD(c_noRuns * c_maxBatch * c_inputBlockSize);
+	std::vector<float> inF(inD.size());
+	std::mt19937 rng(13579);
+	std::uniform_real_distribution<tfloat64> dist(-1.0, 1.0);
+	for(size_t i = 0; i < inD.size(); i++)
+	{
+		inD[i] = dist(rng);
+		inF[i] = static_cast<float>(inD[i]);
+	}
+	const float *const inCfg = &inF[0];
+
+	// The four configurations: 6 stages with batch 1 and 8, 10 stages with batch 1 and 2.
+	const int c_noStages[4] = {6, 6, 10, 10};
+	const int c_batch[4] = {1, 8, 1, 2};
+
+	for(int cfg = 0; cfg < 4; cfg++)
+	{
+		const int noStages = c_noStages[cfg];
+		const int batch = c_batch[cfg];
+		const int lastL = c_blockSize[noStages - 1];
+
+		// Metal: handles from stage to stage, CopyToHost once at the end. threads=1: one
+		// host thread launches the work, the GPU does it; nothing waits between the stages.
+		{
+			FIRConvAddOverlapMetal_Data *dev[c_noStagesMax];
+			for(int s = 0; s < noStages; s++)
+			{
+				dev[s] = FIRConvAddOverlapMetal_InitBatch(fir[s], c_firSize[s], c_blockSize[s], batch);
+				ASSERT_TRUE(dev[s] != NULL);
+			}
+			std::vector<float> out(batch * lastL);
+			bool failed = false;
+			const std::function<void()> runChain = [&]() {
+				const FIRConvMetalBuffer *buf =
+					FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_HostToDevice(inCfg, batch, dev[0]);
+				if(buf == NULL)
+				{
+					failed = true;
+					return;
+				}
+				for(int s = 1; s < noStages; s++)
+				{
+					buf = FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_Device(buf, batch, dev[s]);
+					if(buf == NULL)
+					{
+						failed = true;
+						return;
+					}
+				}
+				failed = !FIRConvAddOverlapMetal_CopyToHost(buf, &out[0], static_cast<size_t>(batch) * lastL);
+			};
+			const double ms = speedMsPerBlock(runChain, batch);
+			EXPECT_FALSE(failed);
+			fprintf(stdout, "BENCH device=metal stages=%d batch=%d threads=1 ms_per_block=%.3f\n",
+				noStages, batch, ms);
+			for(int s = 0; s < noStages; s++)
+			{
+				FIRConvAddOverlapMetal_Free(dev[s]);
+			}
+		}
+
+		// The CPU: FIRConvolutionAddOverlapSIMDOctaveUpscaleFloat, the same batch.
+		// threads=1: process() block by block through the chain.
+		{
+			engine::FIRConvolutionAddOverlapSIMDOctaveUpscaleFloat *cpu[c_noStagesMax];
+			for(int s = 0; s < noStages; s++)
+			{
+				cpu[s] = new engine::FIRConvolutionAddOverlapSIMDOctaveUpscaleFloat();
+				ASSERT_TRUE(cpu[s]->init(fir[s], c_firSize[s], c_blockSize[s]));
+			}
+			std::vector<float> stage[c_noStagesMax - 1];
+			for(int s = 0; s < noStages - 1; s++)
+			{
+				stage[s].resize(c_blockSize[s]);
+			}
+			std::vector<float> out(batch * lastL);
+			const std::function<void()> runChain = [&]() {
+				for(int b = 0; b < batch; b++)
+				{
+					cpu[0]->process(inCfg + b * c_inputBlockSize, &stage[0][0]);
+					for(int s = 1; s < noStages - 1; s++)
+					{
+						cpu[s]->process(&stage[s - 1][0], &stage[s][0]);
+					}
+					cpu[noStages - 1]->process(&stage[noStages - 2][0], &out[b * lastL]);
+				}
+			};
+			const double ms = speedMsPerBlock(runChain, batch);
+			fprintf(stdout, "BENCH device=cpu stages=%d batch=%d threads=1 ms_per_block=%.3f\n",
+				noStages, batch, ms);
+			for(int s = 0; s < noStages; s++)
+			{
+				delete cpu[s];
+			}
+		}
+
+		// For the larger batch also threads=T: the two phase API on the global
+		// QThreadPool, the stages still sequential.
+		if(batch > 1)
+		{
+			engine::FIRConvolutionAddOverlapSIMDOctaveUpscaleFloat *cpu[c_noStagesMax];
+			for(int s = 0; s < noStages; s++)
+			{
+				cpu[s] = new engine::FIRConvolutionAddOverlapSIMDOctaveUpscaleFloat();
+				ASSERT_TRUE(cpu[s]->init(fir[s], c_firSize[s], c_blockSize[s], batch));
+			}
+			std::vector<float> stageOut[c_noStagesMax];
+			for(int s = 0; s < noStages; s++)
+			{
+				stageOut[s].resize(batch * c_blockSize[s]);
+			}
+			std::vector<int> indices(batch);
+			for(int b = 0; b < batch; b++)
+			{
+				indices[b] = b;
+			}
+			const std::function<void()> runChain = [&]() {
+				speedRunBatch(cpu[0], inCfg, &stageOut[0][0], indices);
+				for(int s = 1; s < noStages; s++)
+				{
+					speedRunBatch(cpu[s], &stageOut[s - 1][0], &stageOut[s][0], indices);
+				}
+			};
+			const double ms = speedMsPerBlock(runChain, batch);
+			fprintf(stdout, "BENCH device=cpu stages=%d batch=%d threads=%d ms_per_block=%.3f\n",
+				noStages, batch, noThreads, ms);
+			for(int s = 0; s < noStages; s++)
+			{
+				delete cpu[s];
+			}
+		}
+	}
+
+	for(int s = 0; s < c_noStagesMax; s++)
+	{
+		delete [] fir[s];
+	}
 }
 
  //-------------------------------------------------------------------------------------------

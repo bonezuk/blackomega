@@ -3,9 +3,10 @@
 ## STATE
 
 - Machine: MacBookPro-M1Pro. Task: FIR overlap-add on the GPU with Metal, macOS only.
-- Steps done: 0, 1, 2, 3. Next: step 4 (benchmark Metal against the CPU).
+- Steps done: 0, 1, 2, 3, 4. Next: step 5 (final checks).
 - Step 0: gate A 108 passed, 0 failed. Branch macos_fft_smdtrellis_1.
-- Step 3: gate B 14 passed, no SKIPPED; chain error -117.26 dB; largest ratio 0.246.
+- Step 4: Metal beats the CPU everywhere; 6 stages batch 8 0.285 ms vs 0.663 ms threaded;
+  10 stages batch 2 5.220 ms vs 18.473 ms threaded. All within 2x of the pre-measured figures.
 - Not run: MSVC, GCC, real Intel Mac, Apple GPUs other than M1 Pro.
 
 ## Step 0 - check the start (2026-12-28)
@@ -68,3 +69,18 @@
 - One fix needed: EXPECT_EQ(ptr, NULL) does not compile with this gtest (pointer vs long);
   the repo style EXPECT_TRUE(x == NULL) is used for the refusals.
 - Commit: "FIR Metal step 3: tests for sizes, chains, threads and errors".
+
+## Step 4 - benchmark Metal against the CPU (2026-12-28)
+
+- speed_filterBankChain added: octave chain from L = 4096 doubling, 6 stages to L = 131072
+  and 10 to L = 2097152. Metal handles, one CopyToHost; CPU
+  FIRConvolutionAddOverlapSIMDOctaveUpscaleFloat, threads=1 (process) and threads=10
+  (two phase, global QThreadPool).
+- Optimised-build check OPTIMISED; AC power, Low Power Mode off; two separate runs, better
+  figure per line, ms per chain block (QThreadPool = 10):
+  - 6 stages, batch 1: metal 1.015, cpu t1 1.156 (pre-measured metal 0.84)
+  - 6 stages, batch 8: metal 0.285, cpu t1 1.177, cpu t10 0.663 (pre-measured metal 0.29)
+  - 10 stages, batch 1: metal 5.725, cpu t1 33.172 (pre-measured metal 5.6)
+  - 10 stages, batch 2: metal 5.220, cpu t1 32.578, cpu t10 18.473 (pre-measured metal 5.2)
+- Gates: A 108 passed. B 14 passed, no SKIPPED, chain -117.26 dB. Debug layer never set.
+- Commit: "FIR Metal step 4: benchmark Metal against the CPU".
