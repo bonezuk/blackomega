@@ -981,6 +981,13 @@ double testSDMTrellisMetalRunTime(const SDMTrellisBlockOutputMetal *pOutput)
 
 //-------------------------------------------------------------------------------------------
 
+double testSDMTrellisMetalOtherTime(const SDMTrellisBlockOutputMetal *pOutput)
+{
+	return (pOutput != nullptr) ? (pOutput->sumTime + pOutput->spliceTime + pOutput->packTime) : 0.0;
+}
+
+//-------------------------------------------------------------------------------------------
+
 bool testSDMTrellisMetalStep(SDMTrellisMetalTestFunction function, SDMTrellisMetalPaths paths,
 	const SDMTrellisDataMetal *pTrellis, const SDMTrellisMetalTestCase *cases, SDMTrellisMetalTestResult *results, int noCases)
 {

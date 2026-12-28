@@ -221,6 +221,8 @@ ENGINE_EXPORT int testSDMTrellisMetalVersion(SDMTrellisMetalPaths paths);
 
 /* The seconds the GPU spent in the trellis kernel in the last run into this output. */
 ENGINE_EXPORT double testSDMTrellisMetalRunTime(const SDMTrellisBlockOutputMetal *pOutput);
+/* The seconds it spent in the last partial sums, splice search and packing together. */
+ENGINE_EXPORT double testSDMTrellisMetalOtherTime(const SDMTrellisBlockOutputMetal *pOutput);
 
 /* The functions of the trellis step one at a time, see SDMTrellisMetalCommon.h. */
 typedef enum

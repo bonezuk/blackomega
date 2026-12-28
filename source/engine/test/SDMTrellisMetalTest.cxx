@@ -33,6 +33,11 @@ class SDMTrellisMetalTest : public ::testing::Test
 			{
 				GTEST_SKIP() << "No GPU for the Metal trellis";
 			}
+			// The gates of the design iterations choose the version to test with these.
+			const char *low = getenv("SDM_METAL_LOW");
+			const char *high = getenv("SDM_METAL_HIGH");
+			ASSERT_TRUE(low == nullptr || testSDMTrellisMetalSetVersion(e_sdmMetalPathsLow, atoi(low)));
+			ASSERT_TRUE(high == nullptr || testSDMTrellisMetalSetVersion(e_sdmMetalPathsHigh, atoi(high)));
 		}
 };
 
@@ -1876,6 +1881,152 @@ TEST_F(SDMTrellisMetalTest, invalidArguments)
 	EXPECT_TRUE(sdmTrellisMetalPack(block, metal.output.get(), out.data(), 1 << 13, true));
 	block->prefBlockSamples = 0;
 	EXPECT_EQ(sdmTrellisMetalCalcBlockSize(block, 1 << 16), -1);
+}
+
+//-------------------------------------------------------------------------------------------
+// Benchmarks. Only on an optimised build, on mains power and with nothing else running.
+//-------------------------------------------------------------------------------------------
+
+// 1 kHz at -6 dB plus noise at -40 dB.
+
+static bool sdmMetalTestBenchInput(SDMTrellisInputMetal *input, int dsdRate, int64_t noSamples)
+{
+	const int64_t c_chunk = 1 << 20;
+	const double step = (2.0 * c_SDMTrellisBlockPi * 1000.0) / (44100.0 * dsdRate);
+	const float c_noise = static_cast<float>(0.01 * sqrt(3.0) / 2147483648.0);
+	std::vector<float> pcm(c_chunk);
+	uint32_t random = 1;
+	for(int64_t pos = 0; pos < noSamples; pos += c_chunk)
+	{
+		double re = cos(step * static_cast<double>(pos)), im = sin(step * static_cast<double>(pos));
+		const double cs = cos(step), sn = sin(step);
+		for(int64_t i = 0; i < c_chunk; i++)
+		{
+			random ^= random << 13;
+			random ^= random >> 17;
+			random ^= random << 5;
+			pcm[i] = static_cast<float>(0.5 * im) + (c_noise * static_cast<float>(static_cast<int32_t>(random)));
+			const double next = (re * cs) - (im * sn);
+			im = (re * sn) + (im * cs);
+			re = next;
+		}
+		if(!sdmTrellisMetalCopyToInput(input, pcm.data(), pos, (std::min)(c_chunk, noSamples - pos)))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+//-------------------------------------------------------------------------------------------
+
+static int sdmMetalTestEnvironment(const char *name, int preset)
+{
+	const char *value = getenv(name);
+	return (value != nullptr) ? atoi(value) : preset;
+}
+
+//-------------------------------------------------------------------------------------------
+// Version A, SDM_METAL_A or the best, against version B, SDM_METAL_B or the newest.
+
+TEST_F(SDMTrellisMetalTest, speed_Compare)
+{
+	const int c_noSteps = 65536;
+	const int c_noPairs = 7;
+	SDMMetalBlockPtr block(allocateSDMTrellisMetalBlockData());
+	ASSERT_TRUE(block != nullptr);
+	ASSERT_TRUE(initSDMTrellisBlockMetal(256, 9, false, block.get()));
+	SDMMetalInputPtr input(allocateSDMTrellisMetalInput(static_cast<size_t>(512) * c_noSteps));
+	ASSERT_TRUE(input != nullptr);
+	ASSERT_TRUE(sdmMetalTestBenchInput(input.get(), 256, static_cast<int64_t>(512) * c_noSteps));
+	for(int noBlocks : { 512, 64 })
+	{
+		block->noBlocks = noBlocks;
+		for(int i = 0; i < noBlocks; i++)
+		{
+			block->block[i].start = i * c_noSteps;
+			block->block[i].from = i * c_noSteps;
+			block->block[i].to = (i + 1) * c_noSteps;
+		}
+		SDMMetalOutputPtr output(allocateSDMTrellisMetalBlockOutput(block.get()));
+		ASSERT_TRUE(output != nullptr);
+		for(SDMTrellisMetalPaths paths : { e_sdmMetalPathsLow, e_sdmMetalPathsHigh })
+		{
+			const int best = testSDMTrellisMetalVersion(paths);
+			const int version[2] = { sdmMetalTestEnvironment("SDM_METAL_A", best), sdmMetalTestEnvironment("SDM_METAL_B", testSDMTrellisMetalNoVersions()) };
+			std::vector<double> ratios, speeds[2];
+			int noWins = 0;
+			for(int pair = -1; pair < c_noPairs; pair++)
+			{
+				double time[2] = { 0.0, 0.0 };
+				for(int k = 0; k < 2; k++)
+				{
+					const int which = (pair & 1) ? (1 - k) : k;
+					ASSERT_TRUE(testSDMTrellisMetalSetVersion(paths, version[which]));
+					ASSERT_TRUE(runSDMTrellisMetal(block.get(), input.get(), output.get(), noBlocks, paths));
+					time[which] = testSDMTrellisMetalRunTime(output.get());
+				}
+				if(pair >= 0)
+				{
+					ratios.push_back(time[0] / time[1]);
+					noWins += (time[1] < time[0]) ? 1 : 0;
+					for(int k = 0; k < 2; k++)
+					{
+						speeds[k].push_back((static_cast<double>(noBlocks) * c_noSteps * 1.0e-6) / time[k]);
+					}
+				}
+			}
+			ASSERT_TRUE(testSDMTrellisMetalSetVersion(paths, best));
+			std::sort(ratios.begin(), ratios.end());
+			std::sort(speeds[0].begin(), speeds[0].end());
+			std::sort(speeds[1].begin(), speeds[1].end());
+			printf("BENCH compare trellises=%d paths=%d A=%d B=%d msteps_A=%.1f msteps_B=%.1f ratio=%.4f wins=%d/%d\n", noBlocks, static_cast<int>(paths),
+				version[0], version[1], speeds[0][c_noPairs / 2], speeds[1][c_noPairs / 2], ratios[c_noPairs / 2], noWins, c_noPairs);
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+// The whole pipeline with the blocks that PCMToDSDTrellis uses for each rate.
+
+TEST_F(SDMTrellisMetalTest, speed_Rates)
+{
+	const struct { int dsdRate, noBlocks, blockSize; } c_rates[] = { { 64, 32, 131072 }, { 128, 64, 131072 }, { 256, 128, 262144 },
+		{ 512, 512, 262144 }, { 1024, 1024, 524288 } };
+	for(const auto& r : c_rates)
+	{
+		const int noSamples = r.noBlocks * r.blockSize;
+		SDMMetalBlockPtr block(allocateSDMTrellisMetalBlockData());
+		ASSERT_TRUE(block != nullptr);
+		ASSERT_TRUE(initSDMTrellisBlockMetal(r.dsdRate, 9, false, block.get()));
+		block->prefBlockSamples = r.blockSize;
+		ASSERT_EQ(sdmTrellisMetalCalcBlockSize(block.get(), noSamples), r.noBlocks);
+		SDMMetalInputPtr input(allocateSDMTrellisMetalInput(noSamples));
+		SDMMetalOutputPtr output(allocateSDMTrellisMetalBlockOutput(block.get()));
+		ASSERT_TRUE(input && output);
+		ASSERT_TRUE(sdmMetalTestBenchInput(input.get(), r.dsdRate, noSamples));
+		std::vector<uint8_t> packed(noSamples >> 3);
+		for(SDMTrellisMetalPaths paths : { e_sdmMetalPathsLow, e_sdmMetalPathsHigh })
+		{
+			std::vector<std::pair<double, double> > times;
+			const int noRuns = (r.dsdRate < 1024) ? 4 : 2;
+			for(int run = 0; run < noRuns; run++)
+			{
+				ASSERT_TRUE(runSDMTrellisMetal(block.get(), input.get(), output.get(), r.noBlocks, paths));
+				ASSERT_TRUE(sdmTrellisMetalFindSplices(block.get(), output.get(), r.noBlocks));
+				ASSERT_TRUE(sdmTrellisMetalPack(block.get(), output.get(), packed.data(), noSamples >> 3, true));
+				if(run > 0)
+				{
+					times.push_back({ testSDMTrellisMetalRunTime(output.get()), testSDMTrellisMetalOtherTime(output.get()) });
+				}
+			}
+			std::sort(times.begin(), times.end());
+			const std::pair<double, double> t = times[times.size() / 2];
+			const double seconds = static_cast<double>(noSamples) / (44100.0 * r.dsdRate);
+			printf("BENCH rate=%d paths=%d blocks=%d trellis_ms=%.1f other_ms=%.1f realtime_stereo=%.2f\n", r.dsdRate, static_cast<int>(paths),
+				r.noBlocks, t.first * 1000.0, t.second * 1000.0, seconds / (2.0 * (t.first + t.second)));
+		}
+	}
 }
 
 //-------------------------------------------------------------------------------------------

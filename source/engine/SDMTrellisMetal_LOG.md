@@ -4,8 +4,8 @@
 
 - Running.
 - Machine: MacBookPro-M1Pro.
-- Steps done: 0 to 5. Next: 6.
-- Best version, Low and High: V1, not timed yet. Iterations in a row without an improvement: 0.
+- Steps done: 0 to 6. Next: 7, the iterations.
+- Best version: Low V1, 272 M steps/s; High V1, 100 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
 
@@ -13,6 +13,7 @@
 
 | No. | Idea | Low ratio | High ratio | Result | Commit |
 |-----|------|-----------|------------|--------|--------|
+| 1 | A lane per path, table for duplicates, rank by counting, push | - | - | start: 272 / 100 M steps/s | step 6 |
 
 ## Step 0 - check the start (2026-12-28)
 
@@ -76,3 +77,14 @@
   one, for the low pass to settle.
 - Windows without a join: -102.1 dB (16 paths), -102.4 dB (32 paths) at DSD64, -166 dB at DSD256.
 - Gate B: 55 passed. Gate C: 55 passed, no validation messages. FIRConvolutionAddOverlapMetal*: 14 passed.
+
+## Step 6 - the benchmark, iteration 1 (2026-12-28)
+
+- speed_Compare (versions from SDM_METAL_A, SDM_METAL_B) and speed_Rates. The gates choose a version with
+  SDM_METAL_LOW, SDM_METAL_HIGH.
+- V1 against itself, 512 trellises: run 1 Low 1.012, High 0.999 (macOS was indexing files), run 2 Low
+  1.000, High 1.009. 64 trellises: Low 66.3, High 52.4 M steps/s.
+- speed_Rates, multiple of real time for stereo, whole pipeline, Low / High: DSD64 4.83 / 3.97 (32 blocks),
+  DSD128 4.12 / 3.38 (64), DSD256 3.99 / 2.39 (128), DSD512 3.69 / 1.51 (512), DSD1024 1.78 / 0.85 (1024).
+- So DSD1024 High is not yet fast enough. All but the trellis takes 359 ms of it, against 6664 ms.
+- Gates B, C, D: 55 passed each, no validation messages.
