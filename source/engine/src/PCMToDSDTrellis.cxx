@@ -1,5 +1,7 @@
 #include "engine/inc/PCMToDSDTrellis.h"
 
+#include <algorithm>
+
 //-------------------------------------------------------------------------------------------
 namespace omega
 {
@@ -241,7 +243,12 @@ bool PCMToDSDTrellis::initSDMCPU()
     bool res = false;
     if(m_sdmTrellisBlock.init(m_dsdTimes, m_order, 31, m_noBlocks))
     {
-        const int noOutSamples = m_noBlocks * m_outSamplesPerBlock;
+        // A pass takes whole input blocks until it has at least m_noBlocks trellis blocks, so
+        // it can end up with more of them when that is not a multiple of blocksPerInput():
+        // 12 instead of 10 at DSD512, where an input block makes 4.
+        const int bpi = (std::max)(blocksPerInput(), 1);
+        const int maxBlocks = ((m_noBlocks + bpi - 1) / bpi) * bpi;
+        const int noOutSamples = maxBlocks * m_outSamplesPerBlock;
         m_outputCPU = new uint8_t [noOutSamples >> 3];
         if(m_outputCPU != nullptr)
         {
