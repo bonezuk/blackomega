@@ -209,6 +209,7 @@ if (OMEGA_MACOSX)
 		../engine/test/FFTvDSPTest.cxx
 		../engine/test/FIRConvolutionAddOverlapVDSPTest.cxx
 		../engine/test/FIRConvolutionAddOverlapMetalTest.cxx
+		../engine/test/SDMTrellisMetalTest.cxx
 	)
 endif (OMEGA_MACOSX)
 

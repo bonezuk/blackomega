@@ -12,7 +12,7 @@ if (OMEGA_MACOSX)
     # the transforms, the embedded library below the kernels. OmegaMetalCommon.mm
     # holds the device and the queue. The Metal files, and only they, are compiled
     # with ARC, so C++ structs may hold Objective-C objects as members.
-    set(ENGINE_METAL_SOURCE src/OmegaMetalCommon.mm src/FIRConvolutionAddOverlapMetal.mm)
+    set(ENGINE_METAL_SOURCE src/OmegaMetalCommon.mm src/FIRConvolutionAddOverlapMetal.mm src/SDMTrellisMetal.mm)
     list(APPEND ENGINE_SOURCE ${ENGINE_METAL_SOURCE})
     set_source_files_properties(${ENGINE_METAL_SOURCE} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
@@ -44,6 +44,40 @@ if (OMEGA_MACOSX)
         VERBATIM
     )
     list(APPEND ENGINE_SOURCE ${FIR_METAL_EMBEDDED})
+
+    # The kernels of the block trellis (SDMTrellisMetal.mm), likewise: all their
+    # files go into one library. They share the headers with the C++ code.
+    set(SDM_METAL_NAMES SDMTrellisMetal SDMTrellisMetalTest)
+    set(SDM_METAL_HEADERS
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/SDMTrellisMetalCommon.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/inc/SDMTrellisMetal.h)
+    set(SDM_METAL_AIRS)
+    foreach(SDM_METAL_NAME ${SDM_METAL_NAMES})
+        set(SDM_METAL_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/${SDM_METAL_NAME}.metal)
+        set(SDM_METAL_AIR ${CMAKE_CURRENT_BINARY_DIR}/${SDM_METAL_NAME}.air)
+        add_custom_command(
+            OUTPUT ${SDM_METAL_AIR}
+            COMMAND ${XCRUN_EXECUTABLE} -sdk macosx metal -std=metal3.1
+                    -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET} -Wall -Werror
+                    -DOMEGA_MACOSX -I${ROOT_PROJECT_PATH}/source
+                    -c ${SDM_METAL_SOURCE} -o ${SDM_METAL_AIR}
+            DEPENDS ${SDM_METAL_SOURCE} ${SDM_METAL_HEADERS}
+            VERBATIM
+        )
+        list(APPEND SDM_METAL_AIRS ${SDM_METAL_AIR})
+    endforeach()
+    set(SDM_METAL_LIB ${CMAKE_CURRENT_BINARY_DIR}/SDMTrellisMetal.metallib)
+    set(SDM_METAL_EMBEDDED ${CMAKE_CURRENT_BINARY_DIR}/SDMTrellisMetalLib.cxx)
+    add_custom_command(
+        OUTPUT ${SDM_METAL_EMBEDDED}
+        COMMAND ${XCRUN_EXECUTABLE} -sdk macosx metallib ${SDM_METAL_AIRS} -o ${SDM_METAL_LIB}
+        COMMAND ${CMAKE_COMMAND} -DIN=${SDM_METAL_LIB} -DOUT=${SDM_METAL_EMBEDDED}
+                -DNAME=g_sdmTrellisMetalLib
+                -P ${ROOT_PROJECT_PATH}/source/build/cmake/EmbedMetalLib.cmake
+        DEPENDS ${SDM_METAL_AIRS} ${ROOT_PROJECT_PATH}/source/build/cmake/EmbedMetalLib.cmake
+        VERBATIM
+    )
+    list(APPEND ENGINE_SOURCE ${SDM_METAL_EMBEDDED})
 endif()
 
 qt_add_resources(ENGINE_UI_RESOURCES engine.qrc)

@@ -4,7 +4,7 @@
 
 - Running.
 - Machine: MacBookPro-M1Pro.
-- Steps done: 0, 1, 2. Next: 3.
+- Steps done: 0 to 3. Next: 4.
 - Best version, Low and High: none yet. Iterations in a row without an improvement: 0.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
@@ -40,3 +40,10 @@
 - New inc/OmegaMetalCommon.h and src/OmegaMetalCommon.mm: omegaMetalDevice(), omegaMetalQueue().
   FIRConvolutionAddOverlapMetal.mm uses them; nothing else in it changed.
 - Gate A: 132 passed, 0 failed.
+
+## Step 3 - structures, set-up, integrator sums (2026-12-28)
+
+- New SDMTrellisMetal.h, .mm, .metal, SDMTrellisMetalCommon.h, SDMTrellisMetalTest.metal and .cxx. The
+  shaders include SDMTrellisMetal.h, so the CPU and the GPU use one definition of the structures.
+- The trellis data holds only the 32 survivors, not the 64 candidates of the CUDA struct.
+- Gate B: 10 passed. Gate C: 10 passed, no validation messages.

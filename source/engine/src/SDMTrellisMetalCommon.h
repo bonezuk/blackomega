@@ -1,0 +1,102 @@
+//-------------------------------------------------------------------------------------------
+#ifndef __OMEGA_ENGINE_SDMTRELLISMETALCOMMON_H
+#define __OMEGA_ENGINE_SDMTRELLISMETALCOMMON_H
+//-------------------------------------------------------------------------------------------
+// Shared by SDMTrellisMetal.mm and the .metal files: the parameters of the kernels, and for
+// the .metal files the functions that more than one kernel uses. The pipeline kernels are in
+// SDMTrellisMetal.metal. SDMTrellisMetalTest.metal runs the functions one at a time for the
+// unit tests.
+//-------------------------------------------------------------------------------------------
+
+#if defined(__METAL_VERSION__)
+#include <metal_stdlib>
+#endif
+
+#include "engine/inc/SDMTrellisMetal.h"
+
+//-------------------------------------------------------------------------------------------
+namespace omega
+{
+namespace engine
+{
+//-------------------------------------------------------------------------------------------
+
+typedef struct s_SDMTrellisMetalSumParams
+{
+	/* integratorInvariant of the trellis that block 0 continues from, modulo 4, in fixed point
+	   with 62 fraction bits. */
+	int64_t invariant;
+	float gain;
+	int noBlocks;
+} SDMTrellisMetalSumParams;
+
+//-------------------------------------------------------------------------------------------
+#if defined(__METAL_VERSION__)
+//-------------------------------------------------------------------------------------------
+// x * gain in fixed point with 62 fraction bits, modulo 4. The product of two floats has at
+// most 48 significant bits, so it is exact but for what lies below 2^-62. Sums of these wrap
+// on purpose: the first integrator is only needed modulo 2.
+//-------------------------------------------------------------------------------------------
+
+static inline ulong sdmTrellisFixedPoint(float x, float gain)
+{
+	const uint a = as_type<uint>(x);
+	const uint b = as_type<uint>(gain);
+	const int expA = (int)((a >> 23) & 0xff);
+	const int expB = (int)((b >> 23) & 0xff);
+	if(expA == 0 || expB == 0)
+	{
+		// Zero, or too small to matter.
+		return 0;
+	}
+	const ulong mantissa = (ulong)((a & 0x7fffff) | 0x800000) * (ulong)((b & 0x7fffff) | 0x800000);
+	// value = mantissa * 2^(expA - 150) * 2^(expB - 150)
+	const int shift = expA + expB - 300 + 62;
+	ulong v = 0;
+	if(shift >= 0)
+	{
+		v = (shift < 64) ? (mantissa << shift) : 0;
+	}
+	else if(shift > -64)
+	{
+		v = mantissa >> (-shift);
+	}
+	return ((a ^ b) >> 31) ? (0ul - v) : v;
+}
+
+//-------------------------------------------------------------------------------------------
+// The first integrator of a block after the first one, from the sum of the input before it:
+//     J(start) = J0 + sum(x[0..start-1]) - start   (mod 2), in [-1, 1)
+// See SDMTrellisBlock::calcFirstIntegrator. Call with all 32 lanes of a SIMD-group; they
+// share the work and all return the result.
+//-------------------------------------------------------------------------------------------
+
+static inline float sdmTrellisFirstIntegrator(const device SDMTrellisBlockDataMetal *pBlock,
+	constant SDMTrellisMetalSumParams &params, int blk, uint lane, threadgroup ulong *sums)
+{
+	ulong sum = 0;
+	for(int i = (int)lane; i < blk; i += 32)
+	{
+		sum += (ulong)pBlock->partialSum[i];
+	}
+	sums[lane] = sum;
+	metal::simdgroup_barrier(metal::mem_flags::mem_threadgroup);
+	sum = (ulong)params.invariant;
+	for(int i = 0; i < 32; i++)
+	{
+		sum += sums[i];
+	}
+	sum -= (ulong)(pBlock->block[blk].start & 1) << 62;
+	metal::simdgroup_barrier(metal::mem_flags::mem_threadgroup);
+	// Dropping the top bit leaves the value modulo 2; the next one is then the sign.
+	return (float)as_type<int>((uint)((sum << 1) >> 32)) * 0x1p-31f;
+}
+
+//-------------------------------------------------------------------------------------------
+#endif
+//-------------------------------------------------------------------------------------------
+} // namespace engine
+} // namespace omega
+//-------------------------------------------------------------------------------------------
+#endif
+//-------------------------------------------------------------------------------------------
