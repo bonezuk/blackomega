@@ -3,7 +3,7 @@
 ## STATE
 
 - Machine: MacBookPro-M1Pro. Task: FIR overlap-add on the GPU with Metal, macOS only.
-- Steps done: 0, 1. Next: step 2 (the implementation).
+- Steps done: 0, 1, 2. Next: step 3 (more tests).
 - Step 0: gate A 108 passed, 0 failed. Branch macos_fft_smdtrellis_1, tree clean;
   FIRvDSPConv LOG is DONE; Metal toolchain 32023.883 present.
 - Not run: MSVC, GCC, real Intel Mac, Apple GPUs other than M1 Pro.
@@ -37,3 +37,20 @@
 - Learned: the CMake dev warnings at configure are pre-existing (FetchContent
   timestamps), not from this block.
 - Commit: "FIR Metal step 1: shaders, pre-built and embedded in the engine".
+
+## Step 2 - the implementation (2026-12-28)
+
+- New inc/FIRConvolutionAddOverlapMetal.h (the spec's API) and src/FIRConvolutionAddOverlapMetal.mm:
+  shared context via std::call_once, MPSGraph FFT executables per filter (at most 8 batch
+  sizes, newest dropped after waiting for the last run, half plan added lazily like CUDA),
+  CPU double filter spectrum via FFTvDSP<tfloat64> x 0.5/N, one MPSCommandBuffer per run
+  (raw kernels + MPSGraph in issue order), CopyToHost waits and checks the whole chain.
+- CMake: the .mm appended to ENGINE_SOURCE with -fobjc-arc (only this file); find_library
+  Metal, MetalPerformanceShaders, MetalPerformanceShadersGraph in OmegaEnviroment.cmake;
+  linked PRIVATE in the engine's OMEGA_MACOSX block.
+- New test/FIRConvolutionAddOverlapMetalTest.cxx: the four CUDA tests ported, float buffers,
+  THE LIMIT 4e-6 * max(1, P) found first and checked once, coefficients freed; listed in
+  TEST_OBJECTIVE_SOURCE.
+- Gates: A 108 passed. B 4 passed, no SKIPPED, ratios 0.088 / 0.088 / 0.176 / 0.170.
+  C: validation on, no error or failed lines. D (arch -x86_64): 4 passed, same ratios.
+- Commit: "FIR Metal step 2: overlap-add on the GPU with MPSGraph FFTs".

@@ -208,6 +208,7 @@ if (OMEGA_MACOSX)
 		../audioio/test/CoreAudioMockIF.cxx
 		../engine/test/FFTvDSPTest.cxx
 		../engine/test/FIRConvolutionAddOverlapVDSPTest.cxx
+		../engine/test/FIRConvolutionAddOverlapMetalTest.cxx
 	)
 endif (OMEGA_MACOSX)
 

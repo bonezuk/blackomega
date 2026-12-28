@@ -8,6 +8,13 @@ if (OMEGA_MACOSX)
     # added by name because the glob above picks up .cxx files only.
     list(APPEND ENGINE_SOURCE src/FFTvDSP.mm)
 
+    # FIRConvolutionAddOverlapMetal.mm is the Metal FIR overlap-add: MPSGraph does
+    # the transforms, the embedded library below the kernels. This file, and only
+    # this one, is compiled with ARC, so C++ structs may hold Objective-C objects
+    # as members.
+    list(APPEND ENGINE_SOURCE src/FIRConvolutionAddOverlapMetal.mm)
+    set_source_files_properties(src/FIRConvolutionAddOverlapMetal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+
     # The Metal FIR kernels are compiled here, at build time, and embedded in the
     # engine library: no shader is ever compiled from source at run time. MSL 3.1
     # is the version of macOS 14, the oldest the app runs on.
@@ -258,8 +265,10 @@ target_link_libraries(engine PRIVATE
 
 # FFTvDSP.mm calls the vDSP DFT routines of the Accelerate framework. Only the
 # engine does: the header declares no Apple types, so PRIVATE is enough.
+# FIRConvolutionAddOverlapMetal.mm calls Metal and MPSGraph, likewise PRIVATE.
 if (OMEGA_MACOSX)
-    target_link_libraries(engine PRIVATE ${ACCELERATE_FRAMEWORK_UNIT})
+    target_link_libraries(engine PRIVATE ${ACCELERATE_FRAMEWORK_UNIT}
+        ${METAL_FRAMEWORK_UNIT} ${METALPERFORMANCESHADERS_FRAMEWORK_UNIT} ${METALPERFORMANCESHADERSGRAPH_FRAMEWORK_UNIT})
 endif()
 
 # FIRConvolutionAddOverlapFFTW.h is a public engine header and includes
