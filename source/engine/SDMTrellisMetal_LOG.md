@@ -5,7 +5,7 @@
 - Running.
 - Machine: MacBookPro-M1Pro.
 - Steps done: 0 to 6. Next: 7, the iterations.
-- Best version: Low V3, 370 M steps/s; High V2, 246 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
+- Best version: Low V4, 409 M steps/s; High V2, 246 M steps/s (512 trellises). Iterations in a row without an improvement: 0.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
 
@@ -15,7 +15,8 @@
 |-----|------|-----------|------------|--------|--------|
 | 1 | A lane per path, table for duplicates, rank by counting, push | - | - | start: 272 / 100 M steps/s | step 6 |
 | 2 | Search the cost that separates the survivors; move only second survivors | 1.316, 1.316 | 2.446, 2.447 | improved, both | f9385f3 |
-| 3 | Less threadgroup memory; minimum by fixed shuffles for Low | 1.032, 1.031 | 1.019, 1.010 | improved, Low | this one |
+| 3 | Less threadgroup memory; minimum by fixed shuffles for Low | 1.032, 1.031 | 1.019, 1.010 | improved, Low | 185ab3c |
+| 4 | Fewer branches: first tries of the search unrolled | 1.106, 1.105 | 1.019, 1.020 | improved, Low | this one |
 
 ## Step 0 - check the start (2026-12-28)
 
@@ -118,3 +119,13 @@
 - Tried and slower: table of half the size with a verdict passed between pairs (0.97), several thresholds
   per try (0.70), interpolation (0.76). Same bits as V2 without fast math.
 - High stays at V2. Gates B, C: 56 passed.
+
+## Iteration 4 - branches (2026-12-28)
+
+- Found when a search with an extra branch, but as many tries, ran at 0.73. So: 3 tries (Low) or 1 (High)
+  without a branch before the loop, table written without a branch (Low only), one branch to receive.
+- 64 trellises: Low 1.18, High 1.06 times the best before. 1024: Low 0.96, High 1.04.
+- High: 1.0189 and 1.0196 against V2, under the limit of 1.02, so High stays at V2.
+- Tried and no better: finish with a simd_min when one is missing (0.74), threshold relative to the lowest
+  cost (more tries), steps in cost instead of bits (0.68), receiving without a branch (High 0.93).
+- Same bits as V2 without fast math. Gates B, C: 56 passed.
