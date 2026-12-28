@@ -3512,7 +3512,7 @@ bool initSDMTrellisBlockCUDA(int dsdRate, int order, bool isClans, SDMTrellisBlo
     if(isPointerForCUDADevice(pData))
     {
         SDMTrellisBlockDataCUDA blockCPU;
-        bool res = initSDMTrellisBlockCUDA(dsdRate, order, isClans, &blockCPU);
+        bool res = initSDMTrellisBlockCUDA(dsdRate, order, isClans, &blockCPU, baseFrequency);
         if(res)
         {
             copySDMTrellisCUDABlockData(&blockCPU, pData);

@@ -2263,6 +2263,39 @@ TEST_F(SDMTrellisCUDATest, runBlockTrellisDSD1024_V2_64Lane)
 
 //-------------------------------------------------------------------------------------------
 
+// Block data set up in device memory must get the splice filter of its base frequency, the
+// same one as block data set up in host memory.
+
+TEST_F(SDMTrellisCUDATest, initBlockOnDeviceKeepsBaseFrequency)
+{
+    constexpr int c_dsdRate = 64;
+    constexpr int c_noFrequencies = 2;
+    const int c_baseFrequency[c_noFrequencies] = { 44100, 48000 };
+
+    SDMTrellisSpliceFilterCUDA expect[c_noFrequencies];
+    SDMTrellisBlockDataCUDA *pTrellisBlockGPU = allocateSDMTrellisCUDABlockData();
+    ASSERT_TRUE(pTrellisBlockGPU != nullptr);
+
+    for(int idx = 0; idx < c_noFrequencies; idx++)
+    {
+        SDMTrellisBlockDataCUDA trellisBlockCPU;
+        ASSERT_TRUE(initSDMTrellisBlockCUDA(c_dsdRate, 9, false, &trellisBlockCPU, c_baseFrequency[idx]));
+        memcpy(&expect[idx], &trellisBlockCPU.spliceFilter, sizeof(SDMTrellisSpliceFilterCUDA));
+
+        ASSERT_TRUE(initSDMTrellisBlockCUDA(c_dsdRate, 9, false, pTrellisBlockGPU, c_baseFrequency[idx]));
+        memset(&trellisBlockCPU, 0, sizeof(SDMTrellisBlockDataCUDA));
+        copySDMTrellisCUDABlockData(pTrellisBlockGPU, &trellisBlockCPU);
+        EXPECT_EQ(memcmp(&expect[idx], &trellisBlockCPU.spliceFilter, sizeof(SDMTrellisSpliceFilterCUDA)), 0)
+            << "base frequency " << c_baseFrequency[idx];
+    }
+    // The two filters are different, otherwise the test above could not fail.
+    EXPECT_NE(memcmp(&expect[0], &expect[1], sizeof(SDMTrellisSpliceFilterCUDA)), 0);
+
+    freeSDMTrellisCUDABlockData(pTrellisBlockGPU);
+}
+
+//-------------------------------------------------------------------------------------------
+
 TEST_F(SDMTrellisCUDATest, stepSliceFilter)
 {
     constexpr int c_dsdRate = 64;
@@ -2611,7 +2644,7 @@ TEST_F(SDMTrellisCUDATest, packBytesLSB)
 
 TEST_F(SDMTrellisCUDATest, packBytesMSB)
 {
-    testSDMTrellisPackBytes(true);
+    testSDMTrellisPackBytes(false);
 }
 
 //-------------------------------------------------------------------------------------------

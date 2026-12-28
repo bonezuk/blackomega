@@ -4,7 +4,7 @@
 
 - Running.
 - Machine: MacBookPro-M1Pro.
-- Steps done: 0. Next: 1.
+- Steps done: 0, 1. Next: 2.
 - Best version, Low and High: none yet. Iterations in a row without an improvement: 0.
 - Step 0 count: gate A 132 passed, 0 failed, 16 skipped (8 lane SIMD, not supported on this CPU).
 - Not run: MSVC, GCC, real Intel Mac, other Apple GPUs, and the CUDA fixes of step 1.
@@ -26,3 +26,11 @@
 - Gate A runs the suites that read files alone, and then the SDMTrellisBlock suites, which use no files,
   as 5 shards (allowed by AGENTS.local.md). The shards must be started one after the other: all copies
   delete and create the same temporary folder while they start.
+
+## Step 1 - the two CUDA fixes (2026-12-28)
+
+- SDMTrellisCUDATest.packBytesMSB passes isLSB = false. initSDMTrellisBlockCUDA passes baseFrequency to
+  its call for the CPU copy. New test SDMTrellisCUDATest.initBlockOnDeviceKeepsBaseFrequency.
+- NOT COMPILED AND NOT RUN: no CUDA here. Checked by reading; the Release build here is not affected.
+- Stuart runs on a CUDA machine:
+  --gtest_filter='SDMTrellisCUDATest.packBytes*:SDMTrellisCUDATest.initBlockOnDevice*'
