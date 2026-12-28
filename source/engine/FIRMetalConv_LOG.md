@@ -2,8 +2,9 @@
 
 ## STATE
 
+- DONE.
 - Machine: MacBookPro-M1Pro. Task: FIR overlap-add on the GPU with Metal, macOS only.
-- Steps done: 0, 1, 2, 3, 4. Next: step 5 (final checks).
+- Steps done: 0, 1, 2, 3, 4, 5. No next step.
 - Step 0: gate A 108 passed, 0 failed. Branch macos_fft_smdtrellis_1.
 - Step 4: Metal beats the CPU everywhere; 6 stages batch 8 0.285 ms vs 0.663 ms threaded;
   10 stages batch 2 5.220 ms vs 18.473 ms threaded. All within 2x of the pre-measured figures.
@@ -84,3 +85,16 @@
   - 10 stages, batch 2: metal 5.220, cpu t1 32.578, cpu t10 18.473 (pre-measured metal 5.2)
 - Gates: A 108 passed. B 14 passed, no SKIPPED, chain -117.26 dB. Debug layer never set.
 - Commit: "FIR Metal step 4: benchmark Metal against the CPU".
+
+## Step 5 - final checks and report (2026-12-28)
+
+- Built everything in Release, Debug and RelWithDebInfo, one after the other; no compiler
+  warning for any new file (forced recompile of the .metal, .mm and test .cxx: clean).
+- Gates: Release A 108 passed; B 14 passed, no SKIPPED; C validation on, clean; D
+  (arch -x86_64) 14 passed. Debug B 14 passed; C validation on, clean. Both at -O0.
+- Wraps: header, .mm and test file inside #if defined(OMEGA_MACOSX); every new CMake line
+  under a macOS guard (elseif (OMEGA_MACOSX) branch, if (OMEGA_MACOSX) blocks).
+- git diff --stat 645a57a HEAD: only the new Metal files, the two build-cmake files and
+  this log; the engine CMakeLists change is macOS lines only (one replaced link line inside
+  if (OMEGA_MACOSX)). No do-not-modify file touched.
+- Commit: "FIR Metal step 5: final checks".
