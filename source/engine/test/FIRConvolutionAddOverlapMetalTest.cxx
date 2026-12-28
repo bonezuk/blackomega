@@ -15,6 +15,7 @@
 #include "engine/inc/Codec.h"
 #include "engine/inc/FIRFilterDB.h"
 #include "engine/inc/FIRConvolutionAddOverlap.h"
+#include "engine/inc/FIRConvolutionAddOverlapFFTW.h"
 #include "engine/inc/FIRConvolutionAddOverlapMetal.h"
 #include "track/model/test/TrackDBTestEnviroment.h"
 
@@ -23,6 +24,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <random>
+#include <thread>
+#include <vector>
 
 using namespace omega;
 
@@ -91,6 +95,17 @@ struct MetalError
 		EXPECT_LE(maxErr, limit) << name;
 	}
 };
+
+// Random values in [-1, 1], a seeded generator per test so a failure repeats.
+static void metalFillRandom(std::vector<tfloat64> &v, unsigned seed)
+{
+	std::mt19937 rng(seed);
+	std::uniform_real_distribution<tfloat64> dist(-1.0, 1.0);
+	for(size_t i = 0; i < v.size(); i++)
+	{
+		v[i] = dist(rng);
+	}
+}
 
  //-------------------------------------------------------------------------------------------
  // The plain filter at the same frequency: one block in, one block out, against the CPU
@@ -512,6 +527,563 @@ TEST_F(FIRConvolutionAddOverlapMetal, halfLowPassFFTDoubleFrequencyOctaveUpscale
 
 	error.check("halfLowPassFFTDoubleFrequencyOctaveUpscaleBatch");
 	delete [] lpCoeff;
+}
+
+ //-------------------------------------------------------------------------------------------
+ // Step 3: sizes, chains, threads and errors. The expected values come from the double
+ // FFTW classes with their default library; random input in [-1, 1] unless stated.
+ //-------------------------------------------------------------------------------------------
+
+TEST_F(FIRConvolutionAddOverlapMetal, plainSizes)
+{
+	const int c_M[3] = {513, 4097, 65537};
+	const int c_L[3] = {1024, 4096, 65536};
+	const int c_noBlocks = 6;
+
+	MetalError error;
+	for(int s = 0; s < 3; s++)
+	{
+		std::vector<tfloat64> fir(c_M[s]);
+		metalFillRandom(fir, 100 + s);
+		std::vector<tfloat64> in(c_noBlocks * c_L[s]);
+		metalFillRandom(in, 200 + s);
+
+		engine::FIRConvolutionAddOverlapFFTW cpu;
+		ASSERT_TRUE(cpu.init(&fir[0], c_M[s], c_L[s]));
+		FIRConvAddOverlapMetal_Data *gpu = FIRConvAddOverlapMetal_Init(&fir[0], c_M[s], c_L[s]);
+		ASSERT_TRUE(gpu != NULL);
+
+		std::vector<float> inF(in.size());
+		for(size_t i = 0; i < in.size(); i++)
+		{
+			inF[i] = static_cast<float>(in[i]);
+		}
+		std::vector<float> out(c_noBlocks * c_L[s]);
+
+		for(int b = 0; b < c_noBlocks; b++)
+		{
+			std::vector<tfloat64> expect(c_L[s]);
+			cpu.process(&in[b * c_L[s]], &expect[0]);
+			ASSERT_TRUE(FIRConvAddOverlapMetal_Process(&inF[b * c_L[s]], &out[b * c_L[s]], gpu));
+			error.add(&expect[0], &out[b * c_L[s]], c_L[s]);
+		}
+		FIRConvAddOverlapMetal_Free(gpu);
+	}
+	error.check("plainSizes");
+}
+
+TEST_F(FIRConvolutionAddOverlapMetal, octaveSizes)
+{
+	const int c_M[3] = {513, 4097, 65537};
+	const int c_L[3] = {1024, 4096, 65536};
+	const int c_maxBatch = 3;
+	const int c_noBlocks = 7;
+	// 7 blocks as runs of 3, 1 and 3.
+	const int c_runs[3] = {3, 1, 3};
+
+	MetalError error;
+	for(int s = 0; s < 3; s++)
+	{
+		std::vector<tfloat64> fir(c_M[s]);
+		metalFillRandom(fir, 300 + s);
+		const int inBlock = c_L[s] / 2;
+		std::vector<tfloat64> in(c_noBlocks * inBlock);
+		metalFillRandom(in, 400 + s);
+
+		engine::FIRConvolutionAddOverlapFFTWOctaveUpscale cpu;
+		ASSERT_TRUE(cpu.init(&fir[0], c_M[s], c_L[s]));
+		FIRConvAddOverlapMetal_Data *gpu = FIRConvAddOverlapMetal_InitBatch(&fir[0], c_M[s], c_L[s], c_maxBatch);
+		ASSERT_TRUE(gpu != NULL);
+		ASSERT_EQ(FIRConvAddOverlapMetal_MaxBatch(gpu), c_maxBatch);
+
+		std::vector<float> inF(in.size());
+		for(size_t i = 0; i < in.size(); i++)
+		{
+			inF[i] = static_cast<float>(in[i]);
+		}
+		std::vector<float> out(c_noBlocks * c_L[s]);
+
+		int b = 0;
+		for(int r = 0; r < 3; r++)
+		{
+			const int count = c_runs[r];
+			ASSERT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch(&inF[b * inBlock], &out[b * c_L[s]], count, gpu));
+			for(int k = 0; k < count; k++)
+			{
+				std::vector<tfloat64> expect(c_L[s]);
+				cpu.process(&in[(b + k) * inBlock], &expect[0]);
+				error.add(&expect[0], &out[(b + k) * c_L[s]], c_L[s]);
+			}
+			b += count;
+		}
+		ASSERT_EQ(b, c_noBlocks);
+		FIRConvAddOverlapMetal_Free(gpu);
+	}
+	error.check("octaveSizes");
+}
+
+TEST_F(FIRConvolutionAddOverlapMetal, largeSizes)
+{
+	const engine::FIRFilterType c_type[2] = {engine::e_lpQuarter_DSD256, engine::e_lpQuarter_DSD1024};
+	const int c_L[2] = {524288, 2097152};
+	const int c_noBlocks = 3;
+
+	MetalError error;
+	for(int s = 0; s < 2; s++)
+	{
+		int firSize = 0;
+		tfloat64 *fir = engine::getFIRFilterFromDB(c_type[s], firSize);
+		ASSERT_TRUE(fir != NULL);
+
+		const int inBlock = c_L[s] / 2;
+		std::vector<tfloat64> in(c_noBlocks * inBlock);
+		metalFillRandom(in, 500 + s);
+
+		engine::FIRConvolutionAddOverlapFFTWOctaveUpscale cpu;
+		ASSERT_TRUE(cpu.init(fir, firSize, c_L[s]));
+		FIRConvAddOverlapMetal_Data *gpu = FIRConvAddOverlapMetal_InitBatch(fir, firSize, c_L[s], 1);
+		ASSERT_TRUE(gpu != NULL);
+
+		std::vector<float> inF(in.size());
+		for(size_t i = 0; i < in.size(); i++)
+		{
+			inF[i] = static_cast<float>(in[i]);
+		}
+		std::vector<float> out(c_noBlocks * c_L[s]);
+
+		for(int b = 0; b < c_noBlocks; b++)
+		{
+			std::vector<tfloat64> expect(c_L[s]);
+			cpu.process(&in[b * inBlock], &expect[0]);
+			ASSERT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch(&inF[b * inBlock], &out[b * c_L[s]], 1, gpu));
+			error.add(&expect[0], &out[b * c_L[s]], c_L[s]);
+		}
+		FIRConvAddOverlapMetal_Free(gpu);
+		delete [] fir;
+	}
+	error.check("largeSizes");
+}
+
+TEST_F(FIRConvolutionAddOverlapMetal, mixedModes)
+{
+	// One filter, blocks alternating between Process and OctaveUpscale_Process. Expected:
+	// one plain CPU chain, given for the octave blocks 2 * the input, zero stuffed: the
+	// octave output is 2 * (h * x zero stuffed), which is the plain filter of 2 * x zero
+	// stuffed, so the carry has the right gain in both directions.
+	const int c_M = 4097;
+	const int c_L = 4096;
+	const int c_noBlocks = 8;
+
+	std::vector<tfloat64> fir(c_M);
+	metalFillRandom(fir, 600);
+	std::vector<tfloat64> rand(c_noBlocks * c_L);
+	metalFillRandom(rand, 601);
+
+	engine::FIRConvolutionAddOverlapFFTW cpu;
+	ASSERT_TRUE(cpu.init(&fir[0], c_M, c_L));
+	FIRConvAddOverlapMetal_Data *gpu = FIRConvAddOverlapMetal_InitBatch(&fir[0], c_M, c_L, 1);
+	ASSERT_TRUE(gpu != NULL);
+
+	MetalError error;
+	std::vector<tfloat64> cpuIn(c_L);
+	std::vector<float> metalIn(c_L);
+	std::vector<float> out(c_L);
+	for(int b = 0; b < c_noBlocks; b++)
+	{
+		std::fill(cpuIn.begin(), cpuIn.end(), 0.0);
+		if(b & 1)
+		{
+			for(int i = 0; i < c_L / 2; i++)
+			{
+				const tfloat64 v = rand[b * c_L + i];
+				cpuIn[2 * i] = 2.0 * v;
+				cpuIn[2 * i + 1] = 0.0;
+				metalIn[i] = static_cast<float>(v);
+			}
+			ASSERT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_Process(metalIn.data(), out.data(), gpu));
+		}
+		else
+		{
+			for(int i = 0; i < c_L; i++)
+			{
+				cpuIn[i] = rand[b * c_L + i];
+				metalIn[i] = static_cast<float>(cpuIn[i]);
+			}
+			ASSERT_TRUE(FIRConvAddOverlapMetal_Process(metalIn.data(), out.data(), gpu));
+		}
+
+		std::vector<tfloat64> expect(c_L);
+		cpu.process(cpuIn.data(), expect.data());
+		error.add(expect.data(), out.data(), c_L);
+	}
+	error.check("mixedModes");
+
+	FIRConvAddOverlapMetal_Free(gpu);
+}
+
+TEST_F(FIRConvolutionAddOverlapMetal, repeatable)
+{
+	// The same input through two new filters, batch 4: identical, bit for bit.
+	const int c_M = 4097;
+	const int c_L = 4096;
+	const int c_maxBatch = 4;
+	const int c_noBlocks = 4;
+
+	std::vector<tfloat64> fir(c_M);
+	metalFillRandom(fir, 700);
+	std::vector<tfloat64> in(c_noBlocks * (c_L / 2));
+	metalFillRandom(in, 701);
+
+	std::vector<float> inF(in.size());
+	for(size_t i = 0; i < in.size(); i++)
+	{
+		inF[i] = static_cast<float>(in[i]);
+	}
+
+	FIRConvAddOverlapMetal_Data *f1 = FIRConvAddOverlapMetal_InitBatch(&fir[0], c_M, c_L, c_maxBatch);
+	FIRConvAddOverlapMetal_Data *f2 = FIRConvAddOverlapMetal_InitBatch(&fir[0], c_M, c_L, c_maxBatch);
+	ASSERT_TRUE(f1 != NULL);
+	ASSERT_TRUE(f2 != NULL);
+
+	std::vector<float> out1(c_noBlocks * c_L);
+	std::vector<float> out2(c_noBlocks * c_L);
+	ASSERT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch(inF.data(), out1.data(), c_noBlocks, f1));
+	ASSERT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch(inF.data(), out2.data(), c_noBlocks, f2));
+
+	for(size_t i = 0; i < out1.size(); i++)
+	{
+		EXPECT_EQ(out1[i], out2[i]) << "index " << i;
+	}
+
+	FIRConvAddOverlapMetal_Free(f1);
+	FIRConvAddOverlapMetal_Free(f2);
+}
+
+TEST_F(FIRConvolutionAddOverlapMetal, chainOnDevice)
+{
+	// The three filter chain of FIRConvolutionAddOverlapSIMD.filterBankQtConcurrent, batch
+	// 4, 6 runs: once with handles from filter to filter, once host to host at every
+	// stage. Two chains of new filters, the same input: identical, bit for bit.
+	const int c_noStages = 3;
+	const engine::FIRFilterType c_type[3] = {engine::e_lpHalf_DSD1, engine::e_lpQuarter_DSD2, engine::e_lpQuarter_DSD4};
+	const int c_M[3] = {2049, 4097, 8193};
+	const int c_L[3] = {2048, 4096, 8192};
+	const int c_maxBatch = 4;
+	const int c_noRuns = 6;
+
+	tfloat64 *fir[3];
+	FIRConvAddOverlapMetal_Data *dev[3];
+	FIRConvAddOverlapMetal_Data *host[3];
+	for(int s = 0; s < c_noStages; s++)
+	{
+		int firSize = 0;
+		fir[s] = engine::getFIRFilterFromDB(c_type[s], firSize);
+		ASSERT_TRUE(fir[s] != NULL);
+		ASSERT_EQ(firSize, c_M[s]);
+		dev[s] = FIRConvAddOverlapMetal_InitBatch(fir[s], c_M[s], c_L[s], c_maxBatch);
+		host[s] = FIRConvAddOverlapMetal_InitBatch(fir[s], c_M[s], c_L[s], c_maxBatch);
+		ASSERT_TRUE(dev[s] != NULL);
+		ASSERT_TRUE(host[s] != NULL);
+	}
+
+	const int inBlock = c_L[0] / 2;	// stage 0 is an octave upscale: 1024
+	std::vector<tfloat64> in(c_noRuns * c_maxBatch * inBlock);
+	metalFillRandom(in, 800);
+	std::vector<float> inF(in.size());
+	for(size_t i = 0; i < in.size(); i++)
+	{
+		inF[i] = static_cast<float>(in[i]);
+	}
+
+	std::vector<float> outDev(c_noRuns * c_maxBatch * c_L[2]);
+	std::vector<float> outHost(outDev.size());
+	std::vector<float> stage0(c_maxBatch * c_L[0]);
+	std::vector<float> stage1(c_maxBatch * c_L[1]);
+
+	for(int k = 0; k < c_noRuns; k++)
+	{
+		const float *inK = &inF[k * c_maxBatch * inBlock];
+
+		// Handles from filter to filter, CopyToHost once at the end of the chain.
+		const FIRConvMetalBuffer *buf = FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_HostToDevice(inK, c_maxBatch, dev[0]);
+		ASSERT_TRUE(buf != NULL);
+		buf = FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_Device(buf, c_maxBatch, dev[1]);
+		ASSERT_TRUE(buf != NULL);
+		buf = FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_Device(buf, c_maxBatch, dev[2]);
+		ASSERT_TRUE(buf != NULL);
+		ASSERT_TRUE(FIRConvAddOverlapMetal_CopyToHost(buf, &outDev[k * c_maxBatch * c_L[2]], static_cast<size_t>(c_maxBatch) * c_L[2]));
+
+		// Host to host at every stage.
+		ASSERT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch(inK, stage0.data(), c_maxBatch, host[0]));
+		ASSERT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch(stage0.data(), stage1.data(), c_maxBatch, host[1]));
+		ASSERT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch(stage1.data(), &outHost[k * c_maxBatch * c_L[2]], c_maxBatch, host[2]));
+	}
+
+	for(size_t i = 0; i < outDev.size(); i++)
+	{
+		EXPECT_EQ(outDev[i], outHost[i]) << "index " << i;
+	}
+
+	for(int s = 0; s < c_noStages; s++)
+	{
+		FIRConvAddOverlapMetal_Free(dev[s]);
+		FIRConvAddOverlapMetal_Free(host[s]);
+		delete [] fir[s];
+	}
+}
+
+TEST_F(FIRConvolutionAddOverlapMetal, chainAccuracy)
+{
+	// The 6 stage chain and input of FIRConvolutionAddOverlapSIMDFloat.chainAccuracy (the
+	// DSD64 from 44.1 kHz chain), on Metal, against the double chain: below -110 dB. About
+	// -117 was measured beforehand.
+	const int c_noStages = 6;
+	const engine::FIRFilterType c_type[6] = {
+		engine::e_lpHalf_DSD2, engine::e_lpQuarter_DSD4, engine::e_lpQuarter_DSD8,
+		engine::e_lpQuarter_DSD16, engine::e_lpQuarter_DSD32, engine::e_lpQuarter_DSD64 };
+	const int c_M[6] = {4097, 8193, 16385, 32769, 65537, 131073};
+	const int c_L[6] = {4096, 8192, 16384, 32768, 65536, 131072};	// L
+
+	const int c_inputBlockSize = 2048;	// stage 0 input block, 8 blocks of it
+	const int c_noBlocks = 8;
+	const int c_skipBlocks = 3;			// the filter transient of the first blocks
+
+	// 2 * pi * 1000 / 44100, written out so the file needs no M_PI.
+	const tfloat64 c_W = 6.2831853071795864769 * 1000.0 / 44100.0;
+
+	tfloat64 *fir[6];
+	FIRConvAddOverlapMetal_Data *gpu[6];
+	engine::FIRConvolutionAddOverlapFFTWOctaveUpscale cpu[6];
+	for(int s = 0; s < c_noStages; s++)
+	{
+		int firSize = 0;
+		fir[s] = engine::getFIRFilterFromDB(c_type[s], firSize);
+		ASSERT_TRUE(fir[s] != NULL);
+		ASSERT_EQ(firSize, c_M[s]);
+		gpu[s] = FIRConvAddOverlapMetal_InitBatch(fir[s], c_M[s], c_L[s], 1);
+		ASSERT_TRUE(gpu[s] != NULL);
+		ASSERT_TRUE(cpu[s].init(fir[s], c_M[s], c_L[s]));
+	}
+
+	// The sine: block b holds samples b * 2048 .. b * 2048 + 2047.
+	std::vector<tfloat64> in(c_noBlocks * c_inputBlockSize);
+	for(int n = 0; n < c_noBlocks * c_inputBlockSize; n++)
+	{
+		in[n] = 0.5 * sin(c_W * (double)n);
+	}
+
+	std::vector<tfloat64> outD[6];
+	std::vector<float> outM[6];
+	for(int s = 0; s < c_noStages; s++)
+	{
+		outD[s].resize(c_L[s]);
+		outM[s].resize(c_L[s]);
+	}
+
+	tfloat64 sumErr = 0.0, sumRef = 0.0;
+	for(int b = 0; b < c_noBlocks; b++)
+	{
+		const tfloat64 *curD = &in[b * c_inputBlockSize];
+		std::vector<float> curM(c_inputBlockSize);
+		for(int i = 0; i < c_inputBlockSize; i++)
+		{
+			curM[i] = static_cast<float>(curD[i]);
+		}
+
+		for(int s = 0; s < c_noStages; s++)
+		{
+			cpu[s].process(curD, &outD[s][0]);
+			ASSERT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_Process(curM.data(), &outM[s][0], gpu[s]));
+			curD = &outD[s][0];
+			curM = outM[s];
+		}
+
+		if(b < c_skipBlocks)
+		{
+			continue;	// the filter transient
+		}
+
+		for(int i = 0; i < c_L[c_noStages - 1]; i++)
+		{
+			const tfloat64 ref = outD[c_noStages - 1][i];
+			const tfloat64 diff = static_cast<tfloat64>(outM[c_noStages - 1][i]) - ref;
+			sumErr += diff * diff;
+			sumRef += ref * ref;
+		}
+	}
+
+	const tfloat64 error_dB = 10.0 * log10(sumErr / sumRef);
+	fprintf(stdout, "TARGET chain=6 metal error_dB=%.2f\n", error_dB);
+	EXPECT_LT(error_dB, -110.0);
+
+	for(int s = 0; s < c_noStages; s++)
+	{
+		FIRConvAddOverlapMetal_Free(gpu[s]);
+		delete [] fir[s];
+	}
+}
+
+TEST_F(FIRConvolutionAddOverlapMetal, twoThreads)
+{
+	// Two filters, each driven by its own std::thread for 100 blocks, L = 8192: identical
+	// to the same work done alone.
+	const int c_M = 8193;
+	const int c_L = 8192;
+	const int c_noBlocks = 100;
+
+	std::vector<tfloat64> fir(c_M);
+	metalFillRandom(fir, 900);
+	std::vector<tfloat64> in(c_noBlocks * c_L);
+	metalFillRandom(in, 901);
+	std::vector<float> inF(in.size());
+	for(size_t i = 0; i < in.size(); i++)
+	{
+		inF[i] = static_cast<float>(in[i]);
+	}
+
+	FIRConvAddOverlapMetal_Data *f1 = FIRConvAddOverlapMetal_Init(&fir[0], c_M, c_L);
+	FIRConvAddOverlapMetal_Data *f2 = FIRConvAddOverlapMetal_Init(&fir[0], c_M, c_L);
+	FIRConvAddOverlapMetal_Data *f3 = FIRConvAddOverlapMetal_Init(&fir[0], c_M, c_L);
+	ASSERT_TRUE(f1 != NULL);
+	ASSERT_TRUE(f2 != NULL);
+	ASSERT_TRUE(f3 != NULL);
+
+	std::vector<float> out1(c_noBlocks * c_L);
+	std::vector<float> out2(c_noBlocks * c_L);
+	std::vector<float> out3(c_noBlocks * c_L);
+
+	std::thread t1([&]() {
+		for(int b = 0; b < c_noBlocks; b++)
+		{
+			EXPECT_TRUE(FIRConvAddOverlapMetal_Process(&inF[b * c_L], &out1[b * c_L], f1));
+		}
+	});
+	std::thread t2([&]() {
+		for(int b = 0; b < c_noBlocks; b++)
+		{
+			EXPECT_TRUE(FIRConvAddOverlapMetal_Process(&inF[b * c_L], &out2[b * c_L], f2));
+		}
+	});
+	for(int b = 0; b < c_noBlocks; b++)
+	{
+		EXPECT_TRUE(FIRConvAddOverlapMetal_Process(&inF[b * c_L], &out3[b * c_L], f3));
+	}
+	t1.join();
+	t2.join();
+
+	for(size_t i = 0; i < out1.size(); i++)
+	{
+		EXPECT_EQ(out1[i], out3[i]) << "index " << i;
+		EXPECT_EQ(out2[i], out3[i]) << "index " << i;
+	}
+
+	FIRConvAddOverlapMetal_Free(f1);
+	FIRConvAddOverlapMetal_Free(f2);
+	FIRConvAddOverlapMetal_Free(f3);
+}
+
+TEST_F(FIRConvolutionAddOverlapMetal, invalidArguments)
+{
+	// InitBatch returns NULL for every refusal it lists, among them the three sizes the
+	// spec names. Free(NULL) is safe.
+	std::vector<tfloat64> fir(4097);
+	metalFillRandom(fir, 1000);
+	std::vector<tfloat64> fir3(3, 0.25);
+
+	EXPECT_TRUE(FIRConvAddOverlapMetal_InitBatch(NULL, 4097, 4096, 1) == NULL);
+	EXPECT_TRUE(FIRConvAddOverlapMetal_InitBatch(&fir[0], 1, 4096, 1) == NULL);
+	EXPECT_TRUE(FIRConvAddOverlapMetal_InitBatch(&fir[0], 4097, 1, 1) == NULL);
+	EXPECT_TRUE(FIRConvAddOverlapMetal_InitBatch(&fir[0], 513, 1023, 1) == NULL);
+	EXPECT_TRUE(FIRConvAddOverlapMetal_InitBatch(&fir[0], 4097, 4096, 0) == NULL);
+	EXPECT_TRUE(FIRConvAddOverlapMetal_InitBatch(&fir[0], 4097, 2048, 1) == NULL);
+	EXPECT_TRUE(FIRConvAddOverlapMetal_InitBatch(&fir[0], 4096, 4096, 1) == NULL);
+	EXPECT_TRUE(FIRConvAddOverlapMetal_InitBatch(&fir3[0], 3, 2, 1) == NULL);	// N = 4 < 8
+	EXPECT_TRUE(FIRConvAddOverlapMetal_InitBatch(&fir[0], 1001, 2000, 1) == NULL);	// no vDSP transform
+	EXPECT_TRUE(FIRConvAddOverlapMetal_Init(NULL, 4097, 2048) == NULL);
+	FIRConvAddOverlapMetal_Free(NULL);
+
+	// The run functions refuse NULL, noBlocks 0 and noBlocks > maxBatch, a handle with too
+	// few samples, and the filter's own handle. After each refusal the filter still gives
+	// the right output.
+	const int c_M = 4097;
+	const int c_L = 4096;
+	const int c_maxBatch = 4;
+
+	FIRConvAddOverlapMetal_Data *gpu = FIRConvAddOverlapMetal_InitBatch(&fir[0], c_M, c_L, c_maxBatch);
+	ASSERT_TRUE(gpu != NULL);
+
+	engine::FIRConvolutionAddOverlapFFTWOctaveUpscale cpu;
+	ASSERT_TRUE(cpu.init(&fir[0], c_M, c_L));
+
+	std::vector<tfloat64> in(c_L / 2);
+	metalFillRandom(in, 1001);
+	std::vector<float> inF(c_L / 2);
+	for(size_t i = 0; i < in.size(); i++)
+	{
+		inF[i] = static_cast<float>(in[i]);
+	}
+
+	// One valid run, to have a handle and a CPU state to compare against.
+	std::vector<tfloat64> expect(c_L);
+	cpu.process(in.data(), expect.data());
+	const FIRConvMetalBuffer *buf = FIRConvAddOverlapMetal_OctaveUpscale_Process_HostToDevice(inF.data(), gpu);
+	ASSERT_TRUE(buf != NULL);
+	std::vector<float> got(c_L);
+	ASSERT_TRUE(FIRConvAddOverlapMetal_CopyToHost(buf, got.data(), static_cast<size_t>(c_L)));
+	MetalError error;
+	error.add(expect.data(), got.data(), c_L);
+
+	// NULL in, NULL filter, for every run function.
+	EXPECT_FALSE(FIRConvAddOverlapMetal_Process(NULL, got.data(), gpu));
+	EXPECT_FALSE(FIRConvAddOverlapMetal_Process(inF.data(), got.data(), NULL));
+	EXPECT_FALSE(FIRConvAddOverlapMetal_OctaveUpscale_Process(NULL, got.data(), gpu));
+	EXPECT_FALSE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch(NULL, got.data(), 1, gpu));
+	EXPECT_FALSE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch(inF.data(), got.data(), 1, NULL));
+	EXPECT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_Process_HostToDevice(NULL, gpu) == NULL);
+	EXPECT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_HostToDevice(NULL, 1, gpu) == NULL);
+	EXPECT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_Process_Device(NULL, gpu) == NULL);
+	EXPECT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_Device(NULL, 1, gpu) == NULL);
+
+	// noBlocks 0 and noBlocks > maxBatch.
+	EXPECT_FALSE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch(inF.data(), got.data(), 0, gpu));
+	EXPECT_FALSE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch(inF.data(), got.data(), c_maxBatch + 1, gpu));
+	EXPECT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_HostToDevice(inF.data(), c_maxBatch + 1, gpu) == NULL);
+	EXPECT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_Device(buf, c_maxBatch + 1, gpu) == NULL);
+
+	// A handle with too few samples: the handle holds one block, three blocks are asked.
+	EXPECT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_Device(buf, 3, gpu) == NULL);
+
+	// The filter's own output as its input.
+	EXPECT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_Process_Device(buf, gpu) == NULL);
+	EXPECT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_Device(buf, 2, gpu) == NULL);
+
+	// CopyToHost refuses NULL and more samples than there are.
+	EXPECT_FALSE(FIRConvAddOverlapMetal_CopyToHost(NULL, got.data(), 1));
+	EXPECT_FALSE(FIRConvAddOverlapMetal_CopyToHost(buf, NULL, 1));
+	EXPECT_FALSE(FIRConvAddOverlapMetal_CopyToHost(buf, got.data(), static_cast<size_t>(c_L) + 1));
+
+	// The filter still gives the right output after all those refusals.
+	std::vector<float> out(c_L);
+	ASSERT_TRUE(FIRConvAddOverlapMetal_OctaveUpscale_Process(inF.data(), out.data(), gpu));
+	cpu.process(in.data(), expect.data());
+	error.add(expect.data(), out.data(), c_L);
+	error.check("invalidArguments");
+
+	FIRConvAddOverlapMetal_Free(gpu);
+}
+
+TEST_F(FIRConvolutionAddOverlapMetal, budget)
+{
+	// BatchForBudget as documented: 32 wanted with room for 31 gives 16; room for all
+	// gives 32; no room gives 1.
+	const int M = 4097;
+	const int L = 4096;
+	const size_t B = FIRConvAddOverlapMetal_BytesPerBlock(M, L);
+	ASSERT_GT(B, static_cast<size_t>(0));
+
+	EXPECT_EQ(FIRConvAddOverlapMetal_BatchForBudget(&M, &L, 1, 32, 31 * B), 16);
+	EXPECT_EQ(FIRConvAddOverlapMetal_BatchForBudget(&M, &L, 1, 32, 32 * B), 32);
+	EXPECT_EQ(FIRConvAddOverlapMetal_BatchForBudget(&M, &L, 1, 32, B - 1), 1);
 }
 
  //-------------------------------------------------------------------------------------------

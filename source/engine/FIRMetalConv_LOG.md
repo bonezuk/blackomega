@@ -3,9 +3,9 @@
 ## STATE
 
 - Machine: MacBookPro-M1Pro. Task: FIR overlap-add on the GPU with Metal, macOS only.
-- Steps done: 0, 1, 2. Next: step 3 (more tests).
-- Step 0: gate A 108 passed, 0 failed. Branch macos_fft_smdtrellis_1, tree clean;
-  FIRvDSPConv LOG is DONE; Metal toolchain 32023.883 present.
+- Steps done: 0, 1, 2, 3. Next: step 4 (benchmark Metal against the CPU).
+- Step 0: gate A 108 passed, 0 failed. Branch macos_fft_smdtrellis_1.
+- Step 3: gate B 14 passed, no SKIPPED; chain error -117.26 dB; largest ratio 0.246.
 - Not run: MSVC, GCC, real Intel Mac, Apple GPUs other than M1 Pro.
 
 ## Step 0 - check the start (2026-12-28)
@@ -54,3 +54,17 @@
 - Gates: A 108 passed. B 4 passed, no SKIPPED, ratios 0.088 / 0.088 / 0.176 / 0.170.
   C: validation on, no error or failed lines. D (arch -x86_64): 4 passed, same ratios.
 - Commit: "FIR Metal step 2: overlap-add on the GPU with MPSGraph FFTs".
+
+## Step 3 - more tests (2026-12-28)
+
+- Ten tests appended to FIRConvolutionAddOverlapMetalTest.cxx: plainSizes, octaveSizes,
+  largeSizes (DSD256 / DSD1024, N = 2^20 and 2^22), mixedModes, repeatable, chainOnDevice
+  (the 3-stage PCMToDSD bank, handles vs host, EXPECT_EQ), chainAccuracy, twoThreads,
+  invalidArguments (every refusal, right output after each), budget (16 / 32 / 1).
+- Expected values: the double FFTW classes with their default library (vDSP on macOS).
+- Gates: A 108 passed. B 14 passed, no SKIPPED, ratios 0.081 to 0.246, chain -117.26 dB
+  (about -117 measured beforehand). C: validation on, no error or failed lines.
+  D (arch -x86_64): 14 passed, same ratios and chain error.
+- One fix needed: EXPECT_EQ(ptr, NULL) does not compile with this gtest (pointer vs long);
+  the repo style EXPECT_TRUE(x == NULL) is used for the refusals.
+- Commit: "FIR Metal step 3: tests for sizes, chains, threads and errors".
