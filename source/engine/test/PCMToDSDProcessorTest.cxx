@@ -740,3 +740,126 @@ TEST(PCM2DSDProcessor, runProcessorDSD64_192kHz_ContinuousParts)
 }
 
 //-------------------------------------------------------------------------------------------
+// The same with audio made here, so that it runs everywhere: both channels, at the rates that the
+// player uses, against a converter each. The passes that are full in both must be the same bytes.
+//-------------------------------------------------------------------------------------------
+
+static void testProcessorStream(int frequency, int dsdTimes, double seconds)
+{
+	const int c_itemSize = 2048;
+	const int c_noChannels = 2;
+	const int noSamples = static_cast<int>(seconds * frequency);
+	std::vector<sample_t> x(static_cast<size_t>(noSamples) * c_noChannels);
+	for(int i = 0; i < noSamples; i++)
+	{
+		for(int ch = 0; ch < c_noChannels; ch++)
+		{
+			x[(static_cast<size_t>(i) * c_noChannels) + ch] = 0.5 * sin(6.283185307179586 * (1000.0 + (500.0 * ch)) * i / frequency);
+		}
+	}
+
+	engine::PCMToDSDProcessor processor;
+	ASSERT_TRUE(processor.init(engine::e_SampleDSD8MSB, frequency, dsdTimes, c_noChannels));
+	const double frameRate = static_cast<double>(processor.outputFrequency()) / 64.0;
+	std::vector<uint8_t> streams[2];
+	engine::RData outputData(c_itemSize, c_noChannels, c_noChannels);
+	int64_t noFrames = 0, lastPartFrames = 0;
+	double maxTimeError = 0.0, lastPartError = 0.0;
+	int pos = 0;
+	while(true)
+	{
+		while(!processor.isFinalised() && processor.available() < c_itemSize)
+		{
+			if(pos < noSamples)
+			{
+				const int n = (std::min)(c_itemSize, noSamples - pos);
+				engine::RData inputData(c_itemSize, c_noChannels, c_noChannels);
+				inputData.start() = static_cast<double>(pos) / frequency;
+				engine::RData::Part& part = inputData.nextPart();
+				memcpy(inputData.partData(0), &x[static_cast<size_t>(pos) * c_noChannels], static_cast<size_t>(n) * c_noChannels * sizeof(sample_t));
+				part.length() = n;
+				part.start() = static_cast<double>(pos) / frequency;
+				pos += n;
+				part.end() = static_cast<double>(pos) / frequency;
+				part.done() = true;
+				inputData.end() = static_cast<double>(pos) / frequency;
+				processor.push(inputData);
+			}
+			else
+			{
+				processor.finalise();
+			}
+		}
+		if(processor.available() <= 0)
+		{
+			break;
+		}
+		outputData.reset();
+		processor.pull(outputData);
+		ASSERT_GT(outputData.noParts(), 0);
+		for(int idx = 0; idx < outputData.noParts(); idx++)
+		{
+			const engine::RData::Part& p = outputData.partConst(idx);
+			// As in the test above, the time of the last part is left out: from 96 kHz up the
+			// processor adds a part of padding after the end.
+			maxTimeError = (std::max)(maxTimeError, lastPartError);
+			lastPartError = fabs(static_cast<double>(p.startConst()) - (static_cast<double>(noFrames) / frameRate));
+			lastPartFrames = p.lengthConst();
+			const uint8_t *b = reinterpret_cast<const uint8_t *>(outputData.partDataConst(idx));
+			for(int i = 0; i < p.lengthConst(); i++)
+			{
+				for(int ch = 0; ch < c_noChannels; ch++)
+				{
+					const uint8_t *f = &b[((static_cast<size_t>(i) * c_noChannels) + ch) * sizeof(sample_t)];
+					streams[ch].insert(streams[ch].end(), f, f + sizeof(sample_t));
+				}
+			}
+			noFrames += p.lengthConst();
+		}
+	}
+	printf("processor %d Hz to DSD%d: %.2f s out for %.2f s in, times within %.3g s\n", frequency, dsdTimes,
+		static_cast<double>(noFrames) / frameRate, seconds, maxTimeError);
+	const int64_t expectedFrames = static_cast<int64_t>(floor((seconds * frameRate) + 0.5));
+	EXPECT_GE(noFrames, expectedFrames);
+	EXPECT_LE(noFrames - expectedFrames, lastPartFrames);
+	EXPECT_LE(noFrames - expectedFrames, c_itemSize);
+	EXPECT_LT(maxTimeError, 0.5 / frameRate);
+
+	for(int ch = 0; ch < c_noChannels; ch++)
+	{
+		engine::PCMToDSDTrellis direct;
+		ASSERT_TRUE(direct.initInterleaved(frequency, dsdTimes, engine::e_SampleDSD8MSB, ch, c_noChannels));
+		direct.push(x.data(), noSamples);
+		direct.finalise();
+		const int avail = direct.available() / static_cast<int>(sizeof(sample_t));
+		std::vector<sample_t> out(static_cast<size_t>(avail) * c_noChannels);
+		ASSERT_EQ(direct.pullInterleaved(out.data(), avail), avail);
+
+		const size_t passBytes = static_cast<size_t>(direct.numberOfBlocks()) * (direct.outputSamplersPerBlock() / 8);
+		const size_t fullBytes = ((static_cast<size_t>(noSamples) / direct.inputRequired())) * passBytes;
+		// The processor leaves out the delay of the filters: 1024 * dsdTimes bits.
+		const size_t delay = (static_cast<size_t>(1024) * dsdTimes) / 8;
+		ASSERT_GE(fullBytes, 2 * passBytes);
+		ASSERT_GE(streams[ch].size(), fullBytes - delay);
+		size_t noWrong = 0;
+		const uint8_t *b = reinterpret_cast<const uint8_t *>(out.data());
+		for(size_t i = delay; i < fullBytes; i++)
+		{
+			const uint8_t want = b[((((i / 8) * c_noChannels) + ch) * 8) + (i % 8)];
+			noWrong += (streams[ch][i - delay] == want) ? 0 : 1;
+		}
+		EXPECT_EQ(noWrong, 0u) << "channel " << ch;
+	}
+}
+
+TEST(PCM2DSDProcessor, runProcessorDSD512)
+{
+	testProcessorStream(44100, 512, 6.5);
+}
+
+TEST(PCM2DSDProcessor, runProcessorDSD64_192kHz)
+{
+	testProcessorStream(192000, 64, 4.0);
+}
+
+//-------------------------------------------------------------------------------------------

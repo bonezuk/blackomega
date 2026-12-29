@@ -446,10 +446,93 @@ double sineTestDB(double rms)
     return (rms > 1.0e-15) ? 20.0 * log10(rms) : -300.0;
 }
 
+// The bits, the first in bit 0 of each byte, down to one sample per dsdTimes of them.
+std::vector<double> sineTestDemodulate(const std::vector<uint8_t>& dsd, int dsdTimes, int dsdRate)
+{
+    SineTestLowPass lp(20000.0, static_cast<double>(dsdRate));
+    std::vector<double> y;
+    long long bitIdx = 0;
+    for(size_t i = 0; i < dsd.size(); i++)
+    {
+        for(int k = 0; k < 8; k++)
+        {
+            double v = lp.step(((dsd[i] >> k) & 1) ? 1.0 : -1.0);
+            if((bitIdx % dsdTimes) == 0)
+            {
+                y.push_back(v);
+            }
+            bitIdx++;
+        }
+    }
+    return y;
+}
+
+struct SineTestResult
+{
+    // Residual of a window of 1ms. The worst window is the first.
+    struct Win { double rms; int start; };
+    std::vector<Win> wins;
+    double signalRMS;
+    double residualRMS;
+    double medianRMS;
+};
+
+// Fits the tone between the two samples, past the filter and trellis warm up, and measures what
+// is left without it.
+SineTestResult sineTestAnalyse(const std::vector<double>& y, int baseRate, double tone, int fitStart, int fitEnd)
+{
+    double I = 0.0, Q = 0.0;
+    for(int n = fitStart; n < fitEnd; n++)
+    {
+        double t = static_cast<double>(n) / static_cast<double>(baseRate);
+        I += y[n] * cos(2.0 * c_sinePi * tone * t);
+        Q += y[n] * sin(2.0 * c_sinePi * tone * t);
+    }
+    const double N = static_cast<double>(fitEnd - fitStart);
+    const double a = 2.0 * I / N, b = 2.0 * Q / N;
+    const double signalRMS = sqrt((a * a + b * b) / 2.0);
+
+    // Residual, overall and in 1ms windows.
+    const int window = baseRate / 1000;
+    std::vector<SineTestResult::Win> wins;
+    double sumAll = 0.0, sumWin = 0.0;
+    int noWin = 0, winStart = fitStart;
+    for(int n = fitStart; n < fitEnd; n++)
+    {
+        double t = static_cast<double>(n) / static_cast<double>(baseRate);
+        double r = y[n] - (a * cos(2.0 * c_sinePi * tone * t) + b * sin(2.0 * c_sinePi * tone * t));
+        sumAll += r * r;
+        sumWin += r * r;
+        noWin++;
+        if(noWin == window)
+        {
+            SineTestResult::Win w;
+            w.rms = sqrt(sumWin / static_cast<double>(window));
+            w.start = winStart;
+            wins.push_back(w);
+            sumWin = 0.0;
+            noWin = 0;
+            winStart = n + 1;
+        }
+    }
+    const double residualRMS = sqrt(sumAll / N);
+    std::sort(wins.begin(), wins.end(), [](const SineTestResult::Win& p, const SineTestResult::Win& q) { return p.rms > q.rms; });
+
+    // Median window level, as the floor the worst windows are measured against.
+    const double medianRMS = wins[wins.size() / 2].rms;
+
+    SineTestResult result;
+    result.wins = wins;
+    result.signalRMS = signalRMS;
+    result.residualRMS = residualRMS;
+    result.medianRMS = medianRMS;
+    return result;
+}
+
 }
 
 void testPCMToDSDTrellisSineResidual(int inputFrequency, int dsdTimes, double amplitude, double seconds, double worstLimitDB,
-    engine::PCMToDSD::ComputeMethod computeMethod = engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA)
+    engine::PCMToDSD::ComputeMethod computeMethod = engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA, double residualLimitDB = 0.0)
 {
 
 #if defined(OMEGA_CUDA)
@@ -494,66 +577,12 @@ void testPCMToDSDTrellisSineResidual(int inputFrequency, int dsdTimes, double am
     pullAll();
 
     // Demodulate to one sample per dsdTimes bits, the base rate.
-    SineTestLowPass lp(20000.0, static_cast<double>(dsdRate));
-    std::vector<double> y;
-    long long bitIdx = 0;
-    for(size_t i = 0; i < dsd.size(); i++)
-    {
-        for(int k = 0; k < 8; k++)
-        {
-            double v = lp.step(((dsd[i] >> k) & 1) ? 1.0 : -1.0);
-            if((bitIdx % dsdTimes) == 0)
-            {
-                y.push_back(v);
-            }
-            bitIdx++;
-        }
-    }
+    const std::vector<double> y = sineTestDemodulate(dsd, dsdTimes, dsdRate);
     ASSERT_GT(static_cast<int>(y.size()), 2 * baseRate);
 
-    // Fit the tone over the steady part, past the filter and trellis warm up.
-    const int fitStart = baseRate;
-    const int fitEnd = static_cast<int>(y.size()) - baseRate / 10;
-    double I = 0.0, Q = 0.0;
-    for(int n = fitStart; n < fitEnd; n++)
-    {
-        double t = static_cast<double>(n) / static_cast<double>(baseRate);
-        I += y[n] * cos(2.0 * c_sinePi * c_tone * t);
-        Q += y[n] * sin(2.0 * c_sinePi * c_tone * t);
-    }
-    const double N = static_cast<double>(fitEnd - fitStart);
-    const double a = 2.0 * I / N, b = 2.0 * Q / N;
-    const double signalRMS = sqrt((a * a + b * b) / 2.0);
-
-    // Residual, overall and in 1ms windows.
-    const int window = baseRate / 1000;
-    struct Win { double rms; int start; };
-    std::vector<Win> wins;
-    double sumAll = 0.0, sumWin = 0.0;
-    int noWin = 0, winStart = fitStart;
-    for(int n = fitStart; n < fitEnd; n++)
-    {
-        double t = static_cast<double>(n) / static_cast<double>(baseRate);
-        double r = y[n] - (a * cos(2.0 * c_sinePi * c_tone * t) + b * sin(2.0 * c_sinePi * c_tone * t));
-        sumAll += r * r;
-        sumWin += r * r;
-        noWin++;
-        if(noWin == window)
-        {
-            Win w;
-            w.rms = sqrt(sumWin / static_cast<double>(window));
-            w.start = winStart;
-            wins.push_back(w);
-            sumWin = 0.0;
-            noWin = 0;
-            winStart = n + 1;
-        }
-    }
-    const double residualRMS = sqrt(sumAll / N);
-    std::sort(wins.begin(), wins.end(), [](const Win& p, const Win& q) { return p.rms > q.rms; });
-
-    // Median window level, as the floor the worst windows are measured against.
-    const double medianRMS = wins[wins.size() / 2].rms;
+    const SineTestResult result = sineTestAnalyse(y, baseRate, c_tone, baseRate, static_cast<int>(y.size()) - baseRate / 10);
+    const std::vector<SineTestResult::Win>& wins = result.wins;
+    const double signalRMS = result.signalRMS, residualRMS = result.residualRMS, medianRMS = result.medianRMS;
 
     fprintf(stdout, "sine %d Hz at %d Hz in, DSD%d (%d Hz): %d bits, signal %.1f dB, residual %.1f dB, median window %.1f dB\n",
         static_cast<int>(c_tone), inputFrequency, dsdTimes, dsdRate, static_cast<int>(dsd.size() * 8), sineTestDB(signalRMS),
@@ -566,6 +595,10 @@ void testPCMToDSDTrellisSineResidual(int inputFrequency, int dsdTimes, double am
             static_cast<double>(wins[i].start) / static_cast<double>(baseRate), sineTestDB(wins[i].rms), bit, bit / blockBits, bit % blockBits);
     }
     EXPECT_LT(sineTestDB(wins[0].rms), worstLimitDB);
+    if(residualLimitDB < 0.0)
+    {
+        EXPECT_LT(sineTestDB(residualRMS), residualLimitDB);
+    }
 }
 
 //-------------------------------------------------------------------------------------------
@@ -804,6 +837,116 @@ TEST(PCMToDSDTrellis, baseFrequency_CPU)
 }
 
 //-------------------------------------------------------------------------------------------
+// One converter per channel, fed from one interleaved buffer as the player does, both at work at
+// the same time. seconds of a tone per channel, 1000 Hz, 1500 Hz and so on.
+//-------------------------------------------------------------------------------------------
+
+// Pull all that is available of every channel into streams of bytes.
+static void trellisTestPull(std::vector<QSharedPointer<engine::PCMToDSDTrellis> >& convs, std::vector<std::vector<uint8_t> >& streams)
+{
+	const int noChannels = static_cast<int>(convs.size());
+	const bool isDSD8 = (convs[0]->dataType() == engine::e_SampleDSD8LSB || convs[0]->dataType() == engine::e_SampleDSD8MSB);
+	const int frame = isDSD8 ? 8 : 4;
+	int avail = convs[0]->availablePCMSamples();
+	for(const auto& conv : convs)
+	{
+		avail = (std::min)(avail, conv->availablePCMSamples());
+	}
+	if(avail <= 0)
+	{
+		return;
+	}
+	std::vector<uint8_t> out(static_cast<size_t>(avail) * noChannels * frame);
+	for(int ch = 0; ch < noChannels; ch++)
+	{
+		ASSERT_EQ(convs[ch]->pullInterleaved(reinterpret_cast<sample_t *>(out.data()), avail), avail);
+	}
+	for(int ch = 0; ch < noChannels; ch++)
+	{
+		for(int i = 0; i < avail; i++)
+		{
+			const uint8_t *x = &out[((static_cast<size_t>(i) * noChannels) + ch) * frame];
+			streams[ch].insert(streams[ch].end(), x, x + frame);
+		}
+	}
+}
+
+static std::vector<sample_t> trellisTestTones(int frequency, int noSamples, int noChannels)
+{
+	std::vector<sample_t> x(static_cast<size_t>(noSamples) * noChannels);
+	for(int ch = 0; ch < noChannels; ch++)
+	{
+		const double step = 2.0 * c_sinePi * (1000.0 + (500.0 * ch)) / static_cast<double>(frequency);
+		for(int i = 0; i < noSamples; i++)
+		{
+			x[(static_cast<size_t>(i) * noChannels) + ch] = 0.5 * sin(step * static_cast<double>(i));
+		}
+	}
+	return x;
+}
+
+static void trellisTestConvert(engine::PCMToDSD::ComputeMethod method, const std::vector<sample_t>& x, int frequency, int dsdTimes,
+	engine::CodecDataType dataType, int noChannels, std::vector<std::vector<uint8_t> >& streams)
+{
+	std::vector<QSharedPointer<engine::PCMToDSDTrellis> > convs;
+	streams.assign(noChannels, std::vector<uint8_t>());
+	for(int ch = 0; ch < noChannels; ch++)
+	{
+		QSharedPointer<engine::PCMToDSDTrellis> conv(new engine::PCMToDSDTrellis(method));
+		ASSERT_TRUE(conv->initInterleaved(frequency, dsdTimes, dataType, ch, noChannels));
+		ASSERT_EQ(conv->computeMethod(), method);
+		convs.push_back(conv);
+	}
+	const int noSamples = static_cast<int>(x.size()) / noChannels;
+	const int c_chunk = 2048;
+	for(int pos = 0; pos < noSamples; pos += c_chunk)
+	{
+		for(auto& conv : convs)
+		{
+			conv->push(&x[static_cast<size_t>(pos) * noChannels], (std::min)(c_chunk, noSamples - pos));
+		}
+		trellisTestPull(convs, streams);
+	}
+	for(auto& conv : convs)
+	{
+		conv->finalise();
+	}
+	trellisTestPull(convs, streams);
+	for(auto& conv : convs)
+	{
+		EXPECT_EQ(conv->available(), 0);
+	}
+}
+
+static void testTrellisStereo(engine::PCMToDSD::ComputeMethod method, int frequency, int dsdTimes)
+{
+	const int c_noChannels = 2;
+	std::vector<std::vector<uint8_t> > streams;
+	trellisTestConvert(method, trellisTestTones(frequency, 3 * frequency, c_noChannels), frequency, dsdTimes, engine::e_SampleDSD8LSB,
+		c_noChannels, streams);
+	ASSERT_FALSE(::testing::Test::HasFatalFailure());
+	const int baseRate = engine::PCMToDSD::baseFrequency(frequency);
+	for(int ch = 0; ch < c_noChannels; ch++)
+	{
+		const std::vector<double> y = sineTestDemodulate(streams[ch], dsdTimes, baseRate * dsdTimes);
+		ASSERT_GT(static_cast<int>(y.size()), 2 * baseRate);
+		// A trace of the other channel would be left in the residual.
+		const SineTestResult result = sineTestAnalyse(y, baseRate, 1000.0 + (500.0 * ch), baseRate / 2, static_cast<int>(y.size()) - (baseRate / 5));
+		printf("stereo %d Hz to DSD%d channel %d: signal %.1f dB, residual %.1f dB, worst window %.1f dB\n", frequency, dsdTimes, ch,
+			sineTestDB(result.signalRMS), sineTestDB(result.residualRMS), sineTestDB(result.wins[0].rms));
+		EXPECT_GT(sineTestDB(result.signalRMS), -20.0);
+		EXPECT_LT(sineTestDB(result.wins[0].rms), -75.0);
+	}
+}
+
+TEST(PCMToDSDTrellis, stereo_CPU)
+{
+	testTrellisStereo(engine::PCMToDSD::e_computeMethodCPU, 44100, 64);
+	testTrellisStereo(engine::PCMToDSD::e_computeMethodCPU, 192000, 64);
+	testTrellisStereo(engine::PCMToDSD::e_computeMethodCPU, 44100, 512);
+	testTrellisStereo(engine::PCMToDSD::e_computeMethodCPU, 192000, 512);
+}
+
 #if defined(OMEGA_MACOSX)
 //-------------------------------------------------------------------------------------------
 // Metal
@@ -948,6 +1091,221 @@ TEST(PCMToDSDTrellis, filterBank_Metal)
 	testFilterBankMetal(44100, 256);
 	testFilterBankMetal(44100, 1024);
 	testFilterBankMetal(192000, 1024);
+}
+
+//-------------------------------------------------------------------------------------------
+// The same limit for the joins as the CPU has, and an overall residual at most 3 dB above the one
+// measured with the CPU, which is the last argument without its + 3.
+
+static void testSineResidualMetal(int frequency, int dsdTimes, double residualCPU)
+{
+	SKIP_WITHOUT_METAL();
+	testPCMToDSDTrellisSineResidual(frequency, dsdTimes, 0.5, 4.0, -75.0, engine::PCMToDSD::e_computeMethodMetal, residualCPU + 3.0);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD64_Metal)
+{
+	testSineResidualMetal(44100, 64, -99.2);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD64_Metal)
+{
+	testSineResidualMetal(48000, 64, -100.9);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD64_Metal)
+{
+	testSineResidualMetal(192000, 64, -100.7);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD64_Metal)
+{
+	testSineResidualMetal(96000, 64, -100.9);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD128_Metal)
+{
+	testSineResidualMetal(44100, 128, -100.3);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD128_Metal)
+{
+	testSineResidualMetal(48000, 128, -101.4);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD128_Metal)
+{
+	testSineResidualMetal(192000, 128, -101.4);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD128_Metal)
+{
+	testSineResidualMetal(96000, 128, -101.4);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD256_Metal)
+{
+	testSineResidualMetal(44100, 256, -100.4);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD256_Metal)
+{
+	testSineResidualMetal(48000, 256, -101.5);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD256_Metal)
+{
+	testSineResidualMetal(192000, 256, -101.5);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD256_Metal)
+{
+	testSineResidualMetal(96000, 256, -101.5);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD512_Metal)
+{
+	testSineResidualMetal(44100, 512, -100.4);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD512_Metal)
+{
+	testSineResidualMetal(48000, 512, -101.5);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD512_Metal)
+{
+	testSineResidualMetal(192000, 512, -101.5);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD512_Metal)
+{
+	testSineResidualMetal(96000, 512, -101.5);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_44k1_DSD1024_Metal)
+{
+	testSineResidualMetal(44100, 1024, -101.4);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_48k_DSD1024_Metal)
+{
+	testSineResidualMetal(48000, 1024, -102.4);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_192k_DSD1024_Metal)
+{
+	testSineResidualMetal(192000, 1024, -102.4);
+}
+
+TEST(PCMToDSDTrellis, sineResidual_96k_DSD1024_Metal)
+{
+	testSineResidualMetal(96000, 1024, -102.4);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST(PCMToDSDTrellis, stereo_Metal)
+{
+	SKIP_WITHOUT_METAL();
+	testTrellisStereo(engine::PCMToDSD::e_computeMethodMetal, 44100, 64);
+	testTrellisStereo(engine::PCMToDSD::e_computeMethodMetal, 192000, 64);
+	testTrellisStereo(engine::PCMToDSD::e_computeMethodMetal, 44100, 512);
+	testTrellisStereo(engine::PCMToDSD::e_computeMethodMetal, 192000, 512);
+}
+
+//-------------------------------------------------------------------------------------------
+// Without being asked for.
+
+TEST(PCMToDSDTrellis, metalIsTheDefault)
+{
+	SKIP_WITHOUT_METAL();
+	engine::PCMToDSDTrellis trellis;
+	EXPECT_EQ(trellis.computeMethod(), engine::PCMToDSD::isComputeMethodAvailable(engine::PCMToDSD::e_computeMethodCUDA) ?
+		engine::PCMToDSD::e_computeMethodCUDA : engine::PCMToDSD::e_computeMethodMetal);
+}
+
+//-------------------------------------------------------------------------------------------
+// All formats hold the same bits: bytes with the first bit at the bottom or at the top, and DSD
+// over PCM with two bytes below a marker that alternates.
+
+static uint8_t trellisTestReverse(uint8_t b)
+{
+	uint8_t r = 0;
+	for(int i = 0; i < 8; i++)
+	{
+		r |= static_cast<uint8_t>(((b >> i) & 1) << (7 - i));
+	}
+	return r;
+}
+
+TEST(PCMToDSDTrellis, outputFormats_Metal)
+{
+	SKIP_WITHOUT_METAL();
+	const std::vector<sample_t> x = trellisTestTones(44100, 2 * 44100, 2);
+	const engine::CodecDataType c_types[4] = { engine::e_SampleDSD8LSB, engine::e_SampleDSD8MSB, engine::e_SampleInt24, engine::e_SampleInt32 };
+	std::vector<std::vector<uint8_t> > streams[4];
+	for(int i = 0; i < 4; i++)
+	{
+		trellisTestConvert(engine::PCMToDSD::e_computeMethodMetal, x, 44100, 64, c_types[i], 2, streams[i]);
+		ASSERT_FALSE(::testing::Test::HasFatalFailure());
+	}
+	for(int ch = 0; ch < 2; ch++)
+	{
+		const std::vector<uint8_t>& lsb = streams[0][ch];
+		ASSERT_GT(lsb.size(), static_cast<size_t>(2 * 44100 * 8));
+		ASSERT_EQ(streams[1][ch].size(), lsb.size());
+		size_t noWrong = 0;
+		for(size_t i = 0; i < lsb.size(); i++)
+		{
+			noWrong += (streams[1][ch][i] == trellisTestReverse(lsb[i])) ? 0 : 1;
+		}
+		EXPECT_EQ(noWrong, 0u);
+		for(int type = 2; type < 4; type++)
+		{
+			ASSERT_EQ(streams[type][ch].size(), 2 * lsb.size());
+			const uint32_t *words = reinterpret_cast<const uint32_t *>(streams[type][ch].data());
+			noWrong = 0;
+			for(size_t i = 0; i < (lsb.size() / 2); i++)
+			{
+				uint32_t want = (static_cast<uint32_t>(streams[1][ch][2 * i]) << 8) | streams[1][ch][(2 * i) + 1];
+				want |= (i & 1) ? 0xfffa0000 : 0x00050000;
+				noWrong += (words[i] == ((type == 3) ? (want << 8) : want)) ? 0 : 1;
+			}
+			EXPECT_EQ(noWrong, 0u);
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+// As many bytes come out as with the CPU, whatever the length of the input.
+
+TEST(PCMToDSDTrellis, shortInputs_Metal)
+{
+	SKIP_WITHOUT_METAL();
+	for(int dsdTimes : { 64, 512 })
+	{
+		PCMToDSDTrellisMetalAccess probe;
+		ASSERT_TRUE(probe.initInterleaved(44100, dsdTimes, engine::e_SampleDSD8LSB, 0, 1));
+		const int noIn = probe.noInputSamples(), noPass = probe.inputRequired();
+		for(int noSamples : { 1, noIn - 1, noIn, noIn + 1, (3 * noIn) + 5, noPass, noPass + 1, noPass + (2 * noIn) + 7 })
+		{
+			SCOPED_TRACE(::testing::Message() << "DSD" << dsdTimes << ", " << noSamples << " samples");
+			const std::vector<sample_t> x = trellisTestTones(44100, noSamples, 1);
+			std::vector<std::vector<uint8_t> > metal;
+			trellisTestConvert(engine::PCMToDSD::e_computeMethodMetal, x, 44100, dsdTimes, engine::e_SampleDSD8LSB, 1, metal);
+			ASSERT_FALSE(::testing::Test::HasFatalFailure());
+			// Whole input blocks, the last one filled up with zeros. The CPU does the same.
+			const size_t noBlocks = (noSamples + noIn - 1) / noIn;
+			EXPECT_EQ(metal[0].size(), noBlocks * noIn * dsdTimes / 8);
+			if(noSamples <= ((3 * noIn) + 5))
+			{
+				std::vector<std::vector<uint8_t> > cpu;
+				trellisTestConvert(engine::PCMToDSD::e_computeMethodCPU, x, 44100, dsdTimes, engine::e_SampleDSD8LSB, 1, cpu);
+				EXPECT_EQ(cpu[0].size(), metal[0].size());
+			}
+		}
+	}
 }
 
 //-------------------------------------------------------------------------------------------

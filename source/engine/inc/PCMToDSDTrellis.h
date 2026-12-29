@@ -76,6 +76,14 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         // noInputSamples() doubles, contiguous as the batched filters want them.
         double *m_inStageDevice;
 #endif
+#if defined(OMEGA_MACOSX)
+        // The upscaled samples of a pass, the trellis and its output, all in GPU memory.
+        SDMTrellisInputMetal *m_sSArrayMetal;
+        SDMTrellisBlockDataMetal *m_sdmTrellisMetal;
+        SDMTrellisBlockOutputMetal *m_sdmTOutputMetal;
+        // The input of one filter bank batch.
+        std::vector<float> m_inStageMetal;
+#endif
         double *m_sSArrayHost;
         SDMTrellisBlockSIMD m_sdmTrellisBlock;
         uint8_t *m_outputCPU;
@@ -90,6 +98,16 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         virtual bool initSDMCUDA();
         virtual void freeSDMCUDA();
         virtual bool processSDMTrellisCUDA(std::vector<uint8_t *>& oPtrVector);
+#endif
+#if defined(OMEGA_MACOSX)
+        virtual bool initSDMMetal();
+        virtual void freeSDMMetal();
+        virtual bool processSDMTrellisMetal(std::vector<uint8_t *>& oPtrVector);
+        // The stages of a pass. Each waits for the GPU and returns false if it failed.
+        virtual bool upscaleMetal(const std::vector<double *>& inputs);
+        virtual bool runTrellisMetal(int noBlocks);
+        virtual bool findSplicesMetal(int noBlocks);
+        virtual bool packMetal(int noBytes, const std::vector<uint8_t *>& outputs);
 #endif
         virtual void sdmTrellisMain();
 #if defined(OMEGA_WIN32)

@@ -22,10 +22,22 @@ PCMToDSDTrellis::PCMToDSDTrellis() : PCMToDSD(),
     m_outputGPU(nullptr),
     m_inStageDevice(nullptr),
 #endif
+#if defined(OMEGA_MACOSX)
+    m_sSArrayMetal(nullptr),
+    m_sdmTrellisMetal(nullptr),
+    m_sdmTOutputMetal(nullptr),
+    m_inStageMetal(),
+#endif
     m_sSArrayHost(nullptr),
     m_sdmTrellisBlock(),
     m_outputCPU(nullptr)
-{}
+{
+    // The base class takes CUDA or the CPU.
+    if(m_computeMethod == e_computeMethodCPU && isComputeMethodAvailable(e_computeMethodMetal))
+    {
+        m_computeMethod = e_computeMethodMetal;
+    }
+}
 
 //-------------------------------------------------------------------------------------------
 
@@ -41,6 +53,12 @@ PCMToDSDTrellis::PCMToDSDTrellis(PCMToDSD::ComputeMethod computeMethod) : PCMToD
     m_sdmTOutputGPU(nullptr),
     m_outputGPU(nullptr),
     m_inStageDevice(nullptr),
+#endif
+#if defined(OMEGA_MACOSX)
+    m_sSArrayMetal(nullptr),
+    m_sdmTrellisMetal(nullptr),
+    m_sdmTOutputMetal(nullptr),
+    m_inStageMetal(),
 #endif
     m_sSArrayHost(nullptr),
     m_sdmTrellisBlock(),
@@ -379,6 +397,156 @@ bool PCMToDSDTrellis::processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector)
     return true;
 }
 
+#if defined(OMEGA_MACOSX)
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::initSDMMetal()
+{
+    bool res = false;
+
+    freeSDMMetal();
+
+    m_sdmTrellisMetal = allocateSDMTrellisMetalBlockData();
+    if(m_sdmTrellisMetal != nullptr && initSDMTrellisBlockMetal(m_dsdTimes, m_order, false, m_sdmTrellisMetal, baseFrequency(m_inputFrequency)))
+    {
+        const int noOutSamples = m_noBlocks * m_outSamplesPerBlock;
+        m_sdmTrellisMetal->prefBlockSamples = m_outSamplesPerBlock;
+        if(sdmTrellisMetalCalcBlockSize(m_sdmTrellisMetal, noOutSamples) == m_noBlocks)
+        {
+            m_sSArrayMetal = allocateSDMTrellisMetalInput(noOutSamples);
+            m_sdmTOutputMetal = allocateSDMTrellisMetalBlockOutput(m_sdmTrellisMetal);
+            m_inStageMetal.resize(static_cast<size_t>(m_filterBatchMetal) * m_inputQueue->arraySize());
+            res = (m_sSArrayMetal != nullptr && m_sdmTOutputMetal != nullptr);
+        }
+    }
+    return res;
+}
+
+//-------------------------------------------------------------------------------------------
+
+void PCMToDSDTrellis::freeSDMMetal()
+{
+    freeSDMTrellisMetalInput(m_sSArrayMetal);
+    m_sSArrayMetal = nullptr;
+    freeSDMTrellisMetalBlockOutput(m_sdmTOutputMetal);
+    m_sdmTOutputMetal = nullptr;
+    freeSDMTrellisMetalBlockData(m_sdmTrellisMetal);
+    m_sdmTrellisMetal = nullptr;
+    m_inStageMetal.clear();
+}
+
+//-------------------------------------------------------------------------------------------
+// The input blocks through the filter bank, in batches, into the input of the trellis.
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::upscaleMetal(const std::vector<double *>& inputs)
+{
+    const size_t inSize = m_inputQueue->arraySize();
+    const size_t outSize = static_cast<size_t>(m_outSamplesPerBlock) * blocksPerInput();
+    const int noInputs = static_cast<int>(inputs.size());
+
+    // The GPU runs what it is given in order, so only the end of the last batch is waited for.
+    for(int idx = 0; idx < noInputs; idx += m_filterBatchMetal)
+    {
+        const int count = (std::min)(m_filterBatchMetal, noInputs - idx);
+        for(int i = 0; i < count; i++)
+        {
+            const double *in = inputs[idx + i];
+            float *stage = &m_inStageMetal[i * inSize];
+            for(size_t n = 0; n < inSize; n++)
+            {
+                stage[n] = static_cast<float>(in[n]);
+            }
+        }
+        const FIRConvMetalBuffer *X = processFilterBankBatchMetal(m_inStageMetal.data(), count);
+        if(X == nullptr || !sdmTrellisMetalCopyFIRToInput(m_sSArrayMetal, X, idx * outSize, count * outSize))
+        {
+            sdmTrellisMetalWaitForInput(m_sSArrayMetal);
+            return false;
+        }
+    }
+    return sdmTrellisMetalWaitForInput(m_sSArrayMetal);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::runTrellisMetal(int noBlocks)
+{
+    return runSDMTrellisMetal(m_sdmTrellisMetal, m_sSArrayMetal, m_sdmTOutputMetal, noBlocks,
+        m_is32Lane ? e_sdmMetalPathsLow : e_sdmMetalPathsHigh);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::findSplicesMetal(int noBlocks)
+{
+    return sdmTrellisMetalFindSplices(m_sdmTrellisMetal, m_sdmTOutputMetal, noBlocks);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::packMetal(int noBytes, const std::vector<uint8_t *>& outputs)
+{
+    return sdmTrellisMetalPackByBlock(m_sdmTrellisMetal, m_sdmTOutputMetal, noBytes, isLSB(), outputs, m_outputQueue->arraySize(), nullptr);
+}
+
+//-------------------------------------------------------------------------------------------
+// A pass, as on CUDA: input blocks -> filter bank -> trellis -> splices -> packed output blocks.
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::processSDMTrellisMetal(std::vector<uint8_t *>& oPtrVector)
+{
+    const int bpi = blocksPerInput();
+    std::vector<double *> inputs;
+    int nBlocks = 0;
+
+    while(m_inputQueue->lengthOfQueue() > 0 && nBlocks < m_noBlocks)
+    {
+        inputs.push_back(m_inputQueue->pull());
+        nBlocks += bpi;
+    }
+    bool res = upscaleMetal(inputs);
+    for(size_t idx = 0; idx < inputs.size(); idx++)
+    {
+        m_inputQueue->free(inputs[idx]);
+    }
+    if(!res)
+    {
+        fprintf(stderr, "PCMToDSDTrellis: filter bank failed on %d input blocks\n", static_cast<int>(inputs.size()));
+        return false;
+    }
+
+    const int outNoSamples = nBlocks * m_outSamplesPerBlock;
+    nBlocks = sdmTrellisMetalCalcBlockSize(m_sdmTrellisMetal, outNoSamples);
+    if(nBlocks < 0 || !reallocIfRequiredSDMTrellisMetalBlockOutput(m_sdmTrellisMetal, m_sdmTOutputMetal))
+    {
+        fprintf(stderr, "PCMToDSDTrellis: no room for the output of %d samples\n", outNoSamples);
+        return false;
+    }
+    if(!runTrellisMetal(nBlocks))
+    {
+        fprintf(stderr, "PCMToDSDTrellis: trellis run failed on %d blocks\n", nBlocks);
+        return false;
+    }
+    if(!findSplicesMetal(nBlocks))
+    {
+        fprintf(stderr, "PCMToDSDTrellis: splice search failed on %d blocks\n", nBlocks);
+        return false;
+    }
+    for(size_t idx = 0; idx < inputs.size(); idx++)
+    {
+        oPtrVector.push_back(m_outputQueue->get());
+    }
+    if(!packMetal(outNoSamples / 8, oPtrVector))
+    {
+        fprintf(stderr, "PCMToDSDTrellis: packing failed on %d blocks\n", nBlocks);
+        return false;
+    }
+    return true;
+}
+
+//-------------------------------------------------------------------------------------------
+#endif
 //-------------------------------------------------------------------------------------------
 
 void PCMToDSDTrellis::sdmTrellisMain()
@@ -406,6 +574,13 @@ void PCMToDSDTrellis::sdmTrellisMain()
             if(m_computeMethod == e_computeMethodCUDA)
             {
                 processSDMTrellisCUDA(oPtrVector);
+            }
+            else
+#endif
+#if defined(OMEGA_MACOSX)
+            if(m_computeMethod == e_computeMethodMetal)
+            {
+                processSDMTrellisMetal(oPtrVector);
             }
             else
 #endif
@@ -590,10 +765,30 @@ bool PCMToDSDTrellis::initInterleaved(int inputFrequency, int dsdTimes, CodecDat
     bool res;
 
     res = PCMToDSD::initInterleavedBase(inputFrequency, dsdTimes, dataType, channelIndex, noChannels);
+#if defined(OMEGA_MACOSX)
+    if(m_computeMethod == e_computeMethodMetal)
+    {
+        if(res)
+        {
+            setDefaultForTrellis(noChannels);
+            res = initSDMMetal();
+        }
+        if(!res)
+        {
+            fprintf(stderr, "PCMToDSDTrellis: Metal could not be set up for %d Hz to DSD%d, using the CPU\n", inputFrequency, dsdTimes);
+            PCMToDSDTrellis::done();
+            m_computeMethod = e_computeMethodCPU;
+            res = PCMToDSD::initInterleavedBase(inputFrequency, dsdTimes, dataType, channelIndex, noChannels);
+        }
+    }
+#endif
     if(!res)
         return false;
 
-    setDefaultForTrellis(noChannels);
+    if(m_computeMethod != e_computeMethodMetal)
+    {
+        setDefaultForTrellis(noChannels);
+    }
 #if defined(OMEGA_CUDA)
     if(m_computeMethod == e_computeMethodCUDA)
     {
@@ -625,6 +820,7 @@ bool PCMToDSDTrellis::initInterleaved(int inputFrequency, int dsdTimes, CodecDat
     }
     else
 #endif
+    if(m_computeMethod == e_computeMethodCPU)
     {
         res = initSDMCPU();
     }
@@ -642,6 +838,9 @@ void PCMToDSDTrellis::done()
     PCMToDSD::done();
 #if defined(OMEGA_CUDA)
     freeSDMCUDA();
+#endif
+#if defined(OMEGA_MACOSX)
+    freeSDMMetal();
 #endif
     freeSDMCPU();
 }
@@ -700,7 +899,7 @@ int PCMToDSDTrellis::reservedOutputBytes() const
 
 int PCMToDSDTrellis::requiredMultipler() const
 {
-    if(m_dsdTimes < 512)
+    if(m_dsdTimes < 512 || m_computeMethod == e_computeMethodMetal)
     {
         return 2;
     }

@@ -511,6 +511,22 @@ static bool sdmTrellisMetalInputCompleted(const SDMTrellisInputMetal *pInput)
 
 //-------------------------------------------------------------------------------------------
 
+bool sdmTrellisMetalWaitForInput(const SDMTrellisInputMetal *pInput)
+{
+	if(pInput == nullptr)
+	{
+		return false;
+	}
+	if(!pInput->copies.empty())
+	{
+		// The queue runs them in order.
+		[pInput->copies.back() waitUntilCompleted];
+	}
+	return sdmTrellisMetalInputCompleted(pInput);
+}
+
+//-------------------------------------------------------------------------------------------
+
 struct s_SDMTrellisBlockOutputMetal
 {
 	id<MTLBuffer> bits;

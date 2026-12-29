@@ -183,6 +183,11 @@ ENGINE_EXPORT bool sdmTrellisMetalCopyToInput(SDMTrellisInputMetal *pInput, cons
    again straight away. */
 ENGINE_EXPORT bool sdmTrellisMetalCopyFIRToInput(SDMTrellisInputMetal *pInput, const FIRConvMetalBuffer *in, size_t offset, size_t noSamples);
 
+/* Wait for what has been copied to the input. false if it is not good, because a copy or a FIR
+   filter failed. runSDMTrellisMetal checks it too, but can only say that something failed: after
+   this function said true, the same input can be used for another try. */
+ENGINE_EXPORT bool sdmTrellisMetalWaitForInput(const SDMTrellisInputMetal *pInput);
+
 /* Room for the output of every block of pBlock, which must have been divided into blocks. */
 ENGINE_EXPORT SDMTrellisBlockOutputMetal *allocateSDMTrellisMetalBlockOutput(const SDMTrellisBlockDataMetal *pBlock);
 ENGINE_EXPORT void freeSDMTrellisMetalBlockOutput(SDMTrellisBlockOutputMetal *pOutput);
