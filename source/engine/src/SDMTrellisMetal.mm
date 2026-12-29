@@ -760,8 +760,10 @@ static NSUInteger sdmTrellisMetalTableSize(int order, SDMTrellisMetalPaths paths
 //-------------------------------------------------------------------------------------------
 
 bool runSDMTrellisMetal(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputMetal *pInput,
-	SDMTrellisBlockOutputMetal *pOutput, int noBlocks, SDMTrellisMetalPaths paths)
+	SDMTrellisBlockOutputMetal *pOutput, int noBlocks, SDMTrellisMetalPaths paths, const volatile bool *pIsRunning)
 {
+	// With pIsRunning, the segments given to the GPU that have not finished yet.
+	const NSUInteger c_maxSegmentsAhead = 2;
 	id<MTLBuffer> block = sdmTrellisMetalBlockBuffer(pBlock);
 	if(block == nil || pOutput == nullptr || (paths != e_sdmMetalPathsLow && paths != e_sdmMetalPathsHigh))
 	{
@@ -786,6 +788,7 @@ bool runSDMTrellisMetal(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputM
 	id<MTLComputePipelineState> pipeline = g_sdmTrellisMetal.run[sdmTrellisMetalPathsIndex(paths)];
 
 	bool res = true;
+	bool isStopped = false;
 	@autoreleasepool
 	{
 		SDMTrellisMetalRunParams params;
@@ -803,6 +806,18 @@ bool runSDMTrellisMetal(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputM
 
 		for(int64_t start = 0; start < maxSteps; start += params.segmentSteps)
 		{
+			if(pIsRunning != nullptr)
+			{
+				if(segments.count >= c_maxSegmentsAhead)
+				{
+					[segments[segments.count - c_maxSegmentsAhead] waitUntilCompleted];
+				}
+				if(!*pIsRunning)
+				{
+					isStopped = true;
+					break;
+				}
+			}
 			params.segmentStart = static_cast<int>(start);
 			id<MTLCommandBuffer> cb = [omegaMetalQueue() commandBuffer];
 			encoder = [cb computeCommandEncoder];
@@ -819,6 +834,7 @@ bool runSDMTrellisMetal(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputM
 			[cb commit];
 			[segments addObject:cb];
 		}
+		[sums waitUntilCompleted];
 		[segments.lastObject waitUntilCompleted];
 
 		res = sdmTrellisMetalInputCompleted(pInput) && (sums.status == MTLCommandBufferStatusCompleted);
@@ -838,6 +854,7 @@ bool runSDMTrellisMetal(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputM
 			pOutput->runTime += cb.GPUEndTime - cb.GPUStartTime;
 		}
 	}
+	res = res && !isStopped;
 	if(res)
 	{
 		memcpy(&pBlock->trellis, &pBlock->lastTrellis, sizeof(SDMTrellisDataMetal));

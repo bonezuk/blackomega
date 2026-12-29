@@ -200,9 +200,11 @@ ENGINE_EXPORT uint32_t *sdmTrellisMetalOutputWords(SDMTrellisBlockOutputMetal *p
 ENGINE_EXPORT int sdmTrellisMetalOutputBit(SDMTrellisBlockOutputMetal *pOutput, int blk, int k);
 
 /* Run the trellis over the first noBlocks blocks, and wait for it. Block 0 continues from
-   pBlock->trellis, which holds the state at the end of the last block afterwards. */
+   pBlock->trellis, which holds the state at the end of the last block afterwards.
+   If pIsRunning is given and another thread sets it to false, the run ends early (within about
+   0.1 seconds) and returns false, with pBlock->trellis as it was. */
 ENGINE_EXPORT bool runSDMTrellisMetal(SDMTrellisBlockDataMetal *pBlock, const SDMTrellisInputMetal *pInput,
-	SDMTrellisBlockOutputMetal *pOutput, int noBlocks, SDMTrellisMetalPaths paths);
+	SDMTrellisBlockOutputMetal *pOutput, int noBlocks, SDMTrellisMetalPaths paths, const volatile bool *pIsRunning = nullptr);
 
 /* Find where to go from each block to the next one: block[i].splice and block[i].minEnergy of all
    blocks but the last. */

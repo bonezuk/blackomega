@@ -448,6 +448,11 @@ bool PCMToDSDTrellis::upscaleMetal(const std::vector<double *>& inputs)
     // The GPU runs what it is given in order, so only the end of the last batch is waited for.
     for(int idx = 0; idx < noInputs; idx += m_filterBatchMetal)
     {
+        if(!m_isRunning)
+        {
+            sdmTrellisMetalWaitForInput(m_sSArrayMetal);
+            return false;
+        }
         const int count = (std::min)(m_filterBatchMetal, noInputs - idx);
         for(int i = 0; i < count; i++)
         {
@@ -473,7 +478,7 @@ bool PCMToDSDTrellis::upscaleMetal(const std::vector<double *>& inputs)
 bool PCMToDSDTrellis::runTrellisMetal(int noBlocks)
 {
     return runSDMTrellisMetal(m_sdmTrellisMetal, m_sSArrayMetal, m_sdmTOutputMetal, noBlocks,
-        m_is32Lane ? e_sdmMetalPathsLow : e_sdmMetalPathsHigh);
+        m_is32Lane ? e_sdmMetalPathsLow : e_sdmMetalPathsHigh, &m_isRunning);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -492,6 +497,7 @@ bool PCMToDSDTrellis::packMetal(int noBytes, const std::vector<uint8_t *>& outpu
 
 //-------------------------------------------------------------------------------------------
 // A pass, as on CUDA: input blocks -> filter bank -> trellis -> splices -> packed output blocks.
+// Once m_isRunning is false it ends early, which is no failure.
 //-------------------------------------------------------------------------------------------
 
 bool PCMToDSDTrellis::processSDMTrellisMetal(std::vector<uint8_t *>& oPtrVector)
@@ -510,6 +516,10 @@ bool PCMToDSDTrellis::processSDMTrellisMetal(std::vector<uint8_t *>& oPtrVector)
     {
         m_inputQueue->free(inputs[idx]);
     }
+    if(!m_isRunning)
+    {
+        return false;
+    }
     if(!res)
     {
         fprintf(stderr, "PCMToDSDTrellis: filter bank failed on %d input blocks\n", static_cast<int>(inputs.size()));
@@ -525,12 +535,24 @@ bool PCMToDSDTrellis::processSDMTrellisMetal(std::vector<uint8_t *>& oPtrVector)
     }
     if(!runTrellisMetal(nBlocks))
     {
+        if(!m_isRunning)
+        {
+            return false;
+        }
         fprintf(stderr, "PCMToDSDTrellis: trellis run failed on %d blocks\n", nBlocks);
+        return false;
+    }
+    if(!m_isRunning)
+    {
         return false;
     }
     if(!findSplicesMetal(nBlocks))
     {
         fprintf(stderr, "PCMToDSDTrellis: splice search failed on %d blocks\n", nBlocks);
+        return false;
+    }
+    if(!m_isRunning)
+    {
         return false;
     }
     for(size_t idx = 0; idx < inputs.size(); idx++)

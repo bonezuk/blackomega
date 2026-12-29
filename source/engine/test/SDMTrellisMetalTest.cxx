@@ -7,11 +7,13 @@
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <random>
+#include <thread>
 #include <vector>
 
 #include "engine/inc/SDMTrellisBlock.h"
@@ -1938,6 +1940,68 @@ static bool sdmMetalTestBenchInput(SDMTrellisInputMetal *input, int dsdRate, int
 		}
 	}
 	return true;
+}
+
+//-------------------------------------------------------------------------------------------
+// Stopping a run: soon, and as if it had not been. The blocks are those of DSD1024, whose run
+// takes more than a second.
+
+TEST_F(SDMTrellisMetalTest, runStops)
+{
+	const int c_noBlocks = 512, c_blockSize = 524288;
+	const int noSamples = c_noBlocks * c_blockSize;
+	SDMMetalBlockPtr block(allocateSDMTrellisMetalBlockData());
+	ASSERT_TRUE(block != nullptr);
+	ASSERT_TRUE(initSDMTrellisBlockMetal(1024, 9, false, block.get()));
+	block->prefBlockSamples = c_blockSize;
+	ASSERT_EQ(sdmTrellisMetalCalcBlockSize(block.get(), noSamples), c_noBlocks);
+	SDMMetalInputPtr input(allocateSDMTrellisMetalInput(noSamples));
+	SDMMetalOutputPtr output(allocateSDMTrellisMetalBlockOutput(block.get()));
+	ASSERT_TRUE(input && output);
+	ASSERT_TRUE(sdmMetalTestBenchInput(input.get(), 1024, noSamples));
+	const std::vector<uint8_t> start(reinterpret_cast<const uint8_t *>(&block->trellis), reinterpret_cast<const uint8_t *>(&block->trellis + 1));
+
+	volatile bool isRunning = false;
+	EXPECT_FALSE(runSDMTrellisMetal(block.get(), input.get(), output.get(), c_noBlocks, e_sdmMetalPathsLow, &isRunning));
+	EXPECT_EQ(memcmp(start.data(), &block->trellis, start.size()), 0);
+
+	for(int delay : { 20, 150, 400 })
+	{
+		isRunning = true;
+		std::chrono::steady_clock::time_point stopped;
+		std::thread stopper([&]()
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+			stopped = std::chrono::steady_clock::now();
+			isRunning = false;
+		});
+		const bool res = runSDMTrellisMetal(block.get(), input.get(), output.get(), c_noBlocks, e_sdmMetalPathsLow, &isRunning);
+		const std::chrono::steady_clock::time_point ended = std::chrono::steady_clock::now();
+		stopper.join();
+		const double ms = std::chrono::duration<double, std::milli>(ended - stopped).count();
+		printf("stopped after %d ms: ended %.0f ms later\n", delay, ms);
+		EXPECT_FALSE(res);
+		EXPECT_LT(ms, 250.0);
+		EXPECT_EQ(memcmp(start.data(), &block->trellis, start.size()), 0);
+	}
+
+	// Afterwards, and with segments that wait for each other, the bits are those of a run without.
+	const size_t noWords = static_cast<size_t>(sdmTrellisMetalOutputWords(output.get(), 1) - sdmTrellisMetalOutputWords(output.get(), 0)) * c_noBlocks;
+	const uint32_t *words = sdmTrellisMetalOutputWords(output.get(), 0);
+	isRunning = true;
+	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+	ASSERT_TRUE(runSDMTrellisMetal(block.get(), input.get(), output.get(), c_noBlocks, e_sdmMetalPathsLow, &isRunning));
+	const std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+	const std::vector<uint32_t> bits(words, words + noWords);
+	const std::vector<uint8_t> end(reinterpret_cast<const uint8_t *>(&block->trellis), reinterpret_cast<const uint8_t *>(&block->trellis + 1));
+	memcpy(&block->trellis, start.data(), start.size());
+	const std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
+	ASSERT_TRUE(runSDMTrellisMetal(block.get(), input.get(), output.get(), c_noBlocks, e_sdmMetalPathsLow));
+	const std::chrono::steady_clock::time_point t3 = std::chrono::steady_clock::now();
+	printf("a run that can be stopped takes %.0f ms, one that cannot %.0f ms\n", std::chrono::duration<double, std::milli>(t1 - t0).count(),
+		std::chrono::duration<double, std::milli>(t3 - t2).count());
+	EXPECT_EQ(memcmp(bits.data(), words, noWords * sizeof(uint32_t)), 0);
+	EXPECT_EQ(memcmp(end.data(), &block->trellis, end.size()), 0);
 }
 
 //-------------------------------------------------------------------------------------------

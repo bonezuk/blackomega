@@ -4,7 +4,7 @@
 
 - Running.
 - Machine: MacBookPro-M1Pro.
-- Steps done: 0 to 3. Next: 4.
+- Steps done: 0 to 4. Next: 5.
 - Step 0 counts: gate A 47 passed, 1 failed (below); gate B 57 + 14 + 26 passed, 16 skipped (8 lane SIMD).
 - Known failure, not a fault: PCM2DSDProcessor.runProcessorDSD64_192kHz_ContinuousParts opens
   D:\Development\Temp\dsd\chopin1.wav, which only Stuart's Windows machine has.
@@ -40,3 +40,12 @@
   other was stopped. All gates are one process from here on.
 - Gates, one process each: A 79 passed, the known failure. C 84 passed, no validation message. D (x86_64)
   79 passed, the known failure. E 9 passed.
+
+## Step 4 - stopping (2026-12-29)
+
+- runSDMTrellisMetal takes pIsRunning. 2 segments ahead, not the 4 the spec allows at most: with 4, runStops
+  took 324 to 397 ms under shader validation, over its limit of 250. With 2 a run ends 20 to 30 ms after
+  the flag, 120 to 190 under validation, and is as fast: 875 ms by the clock with the flag and without.
+- Both channels destroyed in mid-pass: 0.04 to 0.18 s at DSD64 and DSD1024 (with 4 ahead; limit 0.5).
+- speed_Rates within 0.1% of before.
+- Gates: A 80 passed, the known failure. B 98 passed, 16 skipped. C 86 passed, no validation message.

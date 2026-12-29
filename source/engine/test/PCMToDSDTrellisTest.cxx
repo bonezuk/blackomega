@@ -4,6 +4,9 @@
 #include <cmath>
 #include <vector>
 
+#include <QElapsedTimer>
+#include <QThread>
+
 #include "engine/inc/Codec.h"
 #include "engine/inc/RData.h"
 #include "engine/inc/PCMToDSDTrellis.h"
@@ -1274,6 +1277,41 @@ TEST(PCMToDSDTrellis, outputFormats_Metal)
 			}
 			EXPECT_EQ(noWrong, 0u);
 		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+// Destroyed at different times in the first pass and just after it: the player would hang for as
+// long as that takes.
+
+TEST(PCMToDSDTrellis, stopWhileRunning_Metal)
+{
+	SKIP_WITHOUT_METAL();
+	const struct { int dsdTimes, delay; } c_cases[] = { { 64, 0 }, { 64, 20 }, { 64, 60 }, { 64, 120 }, { 1024, 0 }, { 1024, 50 },
+		{ 1024, 200 }, { 1024, 500 }, { 1024, 1000 }, { 1024, 2000 }, { 1024, 3000 } };
+	for(const auto& c : c_cases)
+	{
+		QSharedPointer<engine::PCMToDSDTrellis> convs[2];
+		for(int ch = 0; ch < 2; ch++)
+		{
+			convs[ch].reset(new engine::PCMToDSDTrellis(engine::PCMToDSD::e_computeMethodMetal));
+			ASSERT_TRUE(convs[ch]->initInterleaved(44100, c.dsdTimes, engine::e_SampleDSD8LSB, ch, 2));
+		}
+		const std::vector<sample_t> x = trellisTestTones(44100, convs[0]->inputRequired() * 2, 2);
+		for(auto& conv : convs)
+		{
+			conv->push(x.data(), static_cast<int>(x.size()) / 2);
+		}
+		QThread::msleep(c.delay);
+		QElapsedTimer timer;
+		timer.start();
+		for(auto& conv : convs)
+		{
+			conv.reset();
+		}
+		const double seconds = static_cast<double>(timer.nsecsElapsed()) * 1.0e-9;
+		printf("DSD%d destroyed %d ms after the input: took %.3f s\n", c.dsdTimes, c.delay, seconds);
+		EXPECT_LT(seconds, 0.5);
 	}
 }
 
