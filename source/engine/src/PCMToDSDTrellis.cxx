@@ -26,11 +26,15 @@ PCMToDSDTrellis::PCMToDSDTrellis() : PCMToDSD(),
     m_sSArrayMetal(nullptr),
     m_sdmTrellisMetal(nullptr),
     m_sdmTOutputMetal(nullptr),
+    m_startTrellisMetal(),
     m_inStageMetal(),
 #endif
     m_sSArrayHost(nullptr),
     m_sdmTrellisBlock(),
-    m_outputCPU(nullptr)
+    m_outputCPU(nullptr),
+    m_isPassFailed(false),
+    m_recentInputs(),
+    m_noRecentInputs(0)
 {
     // The base class takes CUDA or the CPU.
     if(m_computeMethod == e_computeMethodCPU && isComputeMethodAvailable(e_computeMethodMetal))
@@ -58,11 +62,15 @@ PCMToDSDTrellis::PCMToDSDTrellis(PCMToDSD::ComputeMethod computeMethod) : PCMToD
     m_sSArrayMetal(nullptr),
     m_sdmTrellisMetal(nullptr),
     m_sdmTOutputMetal(nullptr),
+    m_startTrellisMetal(),
     m_inStageMetal(),
 #endif
     m_sSArrayHost(nullptr),
     m_sdmTrellisBlock(),
-    m_outputCPU(nullptr)
+    m_outputCPU(nullptr),
+    m_isPassFailed(false),
+    m_recentInputs(),
+    m_noRecentInputs(0)
 {
     // The base class does not know Metal and has chosen the CPU.
     if(computeMethod == e_computeMethodMetal && isComputeMethodAvailable(computeMethod))
@@ -319,38 +327,35 @@ void PCMToDSDTrellis::freeSDMCPU()
 
 //-------------------------------------------------------------------------------------------
 
-bool PCMToDSDTrellis::processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector)
+double *PCMToDSDTrellis::pullInput()
 {
-    std::vector<int> indices;
-    std::vector<double *> inputs;
-    std::vector<double *> inputsToFree;
-
-    int req = inputRequired();
-    int outCount = 0;
-    int pos = 0;
-    int nBlocks = 0;
-
-    // Two kinds of block: each input array (m_noInputSamples samples) is ONE filter bank
-    // block, whose last stage output holds blocksPerInput() trellis blocks. outCount
-    // counts filter bank blocks, nBlocks counts trellis blocks. The same as the CUDA path.
-    while(m_inputQueue->lengthOfQueue() > 0 && pos < req && nBlocks < m_noBlocks)
+    double *in = m_inputQueue->pull();
+    if(!m_recentInputs.empty())
     {
-        double *in = m_inputQueue->pull();
-        inputsToFree.push_back(in);
-        indices.push_back(outCount);
-        inputs.push_back(in);
-        pos += m_inputQueue->arraySize();
-        nBlocks += blocksPerInput();
-        outCount++;
+        std::vector<double>& recent = m_recentInputs[m_noRecentInputs % m_recentInputs.size()];
+        recent.assign(in, in + m_inputQueue->arraySize());
+        m_noRecentInputs++;
     }
+    return in;
+}
 
-    double *outFStage = nullptr;
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::upscaleCPU(const std::vector<double *>& inputs)
+{
+    const int noInputs = static_cast<int>(inputs.size());
+    std::vector<int> indices;
+
+    for(int idx = 0; idx < noInputs; idx++)
+    {
+        indices.push_back(idx);
+    }
     for(int stage = 0; stage < m_filters.size(); stage++)
     {
         QSharedPointer<FIRConvolutionAddOverlapSIMDOctaveUpscale> pFilter = m_filters[stage].second;
         std::vector<double *> fInputs;
 
-        for(int idx = 0; idx < outCount; idx++)
+        for(int idx = 0; idx < noInputs; idx++)
         {
             double *in;
             if(stage == 0)
@@ -371,26 +376,55 @@ bool PCMToDSDTrellis::processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector)
             pFilter->transformBlock(blockIdx, fInputs[blockIdx]);
         });
 
-        outFStage = m_buffers.at(stage).get();
-        pFilter->overlapAdd(outFStage, outCount);
+        pFilter->overlapAdd(m_buffers.at(stage).get(), noInputs);
     }
+    return !m_filters.isEmpty();
+}
 
-    for(int idx = 0; idx < inputsToFree.size(); idx++)
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::runTrellisCPU(int noSamples)
+{
+    return m_sdmTrellisBlock.process(m_buffers.last().get(), noSamples, m_outputCPU, noSamples >> 3, isLSB()) == (noSamples >> 3);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector, int& noInputs, const char *&stage)
+{
+    std::vector<double *> inputs;
+
+    int req = inputRequired();
+    int pos = 0;
+    int nBlocks = 0;
+
+    // Two kinds of block: each input array (m_noInputSamples samples) is ONE filter bank
+    // block, whose last stage output holds blocksPerInput() trellis blocks. noInputs
+    // counts filter bank blocks, nBlocks counts trellis blocks. The same as the CUDA path.
+    while(m_inputQueue->lengthOfQueue() > 0 && pos < req && nBlocks < m_noBlocks)
     {
-        m_inputQueue->free(inputsToFree[idx]);
+        inputs.push_back(pullInput());
+        pos += m_inputQueue->arraySize();
+        nBlocks += blocksPerInput();
     }
+    noInputs = static_cast<int>(inputs.size());
 
-    if(outFStage == nullptr)
+    stage = "the filter bank";
+    const bool res = upscaleCPU(inputs);
+    for(int idx = 0; idx < inputs.size(); idx++)
+    {
+        m_inputQueue->free(inputs[idx]);
+    }
+    if(!res)
         return false;
 
-    int outNoSamples = nBlocks * m_outSamplesPerBlock;
-    int outDSDBytes = m_sdmTrellisBlock.process(outFStage, outNoSamples, m_outputCPU, outNoSamples >> 3, isLSB());
+    stage = "the trellis";
+    if(!runTrellisCPU(nBlocks * m_outSamplesPerBlock))
+        return false;
 
-    for(int idx = 0; idx < outCount; idx++)
+    for(int idx = 0; idx < noInputs; idx++)
     {
         uint8_t *oBuffer = m_outputQueue->get();
-        if(oBuffer == nullptr)
-            return false;
         memcpy(oBuffer, &m_outputCPU[idx * m_outputQueue->arraySize()], m_outputQueue->arraySize());
         oPtrVector.push_back(oBuffer);
     }
@@ -411,6 +445,7 @@ bool PCMToDSDTrellis::initSDMMetal()
     {
         const int noOutSamples = m_noBlocks * m_outSamplesPerBlock;
         m_sdmTrellisMetal->prefBlockSamples = m_outSamplesPerBlock;
+        m_startTrellisMetal = m_sdmTrellisMetal->trellis;
         if(sdmTrellisMetalCalcBlockSize(m_sdmTrellisMetal, noOutSamples) == m_noBlocks)
         {
             m_sSArrayMetal = allocateSDMTrellisMetalInput(noOutSamples);
@@ -500,7 +535,7 @@ bool PCMToDSDTrellis::packMetal(int noBytes, const std::vector<uint8_t *>& outpu
 // Once m_isRunning is false it ends early, which is no failure.
 //-------------------------------------------------------------------------------------------
 
-bool PCMToDSDTrellis::processSDMTrellisMetal(std::vector<uint8_t *>& oPtrVector)
+bool PCMToDSDTrellis::processSDMTrellisMetal(std::vector<uint8_t *>& oPtrVector, int& noInputs, const char *&stage)
 {
     const int bpi = blocksPerInput();
     std::vector<double *> inputs;
@@ -508,67 +543,101 @@ bool PCMToDSDTrellis::processSDMTrellisMetal(std::vector<uint8_t *>& oPtrVector)
 
     while(m_inputQueue->lengthOfQueue() > 0 && nBlocks < m_noBlocks)
     {
-        inputs.push_back(m_inputQueue->pull());
+        inputs.push_back(pullInput());
         nBlocks += bpi;
     }
-    bool res = upscaleMetal(inputs);
+    noInputs = static_cast<int>(inputs.size());
+
+    stage = "the filter bank";
+    const bool res = upscaleMetal(inputs);
     for(size_t idx = 0; idx < inputs.size(); idx++)
     {
         m_inputQueue->free(inputs[idx]);
     }
-    if(!m_isRunning)
-    {
+    if(!res || !m_isRunning)
         return false;
-    }
-    if(!res)
-    {
-        fprintf(stderr, "PCMToDSDTrellis: filter bank failed on %d input blocks\n", static_cast<int>(inputs.size()));
-        return false;
-    }
 
+    stage = "making room for the output";
     const int outNoSamples = nBlocks * m_outSamplesPerBlock;
     nBlocks = sdmTrellisMetalCalcBlockSize(m_sdmTrellisMetal, outNoSamples);
     if(nBlocks < 0 || !reallocIfRequiredSDMTrellisMetalBlockOutput(m_sdmTrellisMetal, m_sdmTOutputMetal))
-    {
-        fprintf(stderr, "PCMToDSDTrellis: no room for the output of %d samples\n", outNoSamples);
         return false;
-    }
-    if(!runTrellisMetal(nBlocks))
-    {
-        if(!m_isRunning)
-        {
-            return false;
-        }
-        fprintf(stderr, "PCMToDSDTrellis: trellis run failed on %d blocks\n", nBlocks);
+
+    // A run that failed leaves its input and the state of the trellis as they were.
+    stage = "the trellis";
+    if(!runTrellisMetal(nBlocks) && (!m_isRunning || !runTrellisMetal(nBlocks)))
         return false;
-    }
     if(!m_isRunning)
-    {
         return false;
-    }
-    if(!findSplicesMetal(nBlocks))
-    {
-        fprintf(stderr, "PCMToDSDTrellis: splice search failed on %d blocks\n", nBlocks);
+
+    stage = "the splice search";
+    if(!findSplicesMetal(nBlocks) || !m_isRunning)
         return false;
-    }
-    if(!m_isRunning)
-    {
-        return false;
-    }
-    for(size_t idx = 0; idx < inputs.size(); idx++)
+
+    stage = "packing";
+    for(int idx = 0; idx < noInputs; idx++)
     {
         oPtrVector.push_back(m_outputQueue->get());
     }
-    if(!packMetal(outNoSamples / 8, oPtrVector))
+    return packMetal(outNoSamples / 8, oPtrVector);
+}
+
+//-------------------------------------------------------------------------------------------
+#endif
+//-------------------------------------------------------------------------------------------
+
+void PCMToDSDTrellis::silentPass(std::vector<uint8_t *>& oPtrVector, int noInputs)
+{
+    while(static_cast<int>(oPtrVector.size()) < noInputs)
     {
-        fprintf(stderr, "PCMToDSDTrellis: packing failed on %d blocks\n", nBlocks);
+        oPtrVector.push_back(m_outputQueue->get());
+    }
+    for(uint8_t *out : oPtrVector)
+    {
+        // Four ones and four zeros, whichever bit is the first.
+        memset(out, 0x69, m_outputQueue->arraySize());
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::restartStages()
+{
+    std::vector<const double *> recent;
+    const size_t noRecent = (std::min)(m_noRecentInputs, m_recentInputs.size());
+
+    for(size_t idx = m_noRecentInputs - noRecent; idx < m_noRecentInputs; idx++)
+    {
+        recent.push_back(m_recentInputs[idx % m_recentInputs.size()].data());
+    }
+    if(!restartFilterBank(recent))
         return false;
+#if defined(OMEGA_MACOSX)
+    if(m_computeMethod == e_computeMethodMetal)
+    {
+        m_sdmTrellisMetal->trellis = m_startTrellisMetal;
+    }
+    else
+#endif
+    {
+        m_sdmTrellisBlock.reset();
     }
     return true;
 }
 
 //-------------------------------------------------------------------------------------------
-#endif
+
+int PCMToDSDTrellis::skipInputs()
+{
+    int noInputs = 0;
+    for(int nBlocks = 0; m_inputQueue->lengthOfQueue() > 0 && nBlocks < m_noBlocks; nBlocks += blocksPerInput())
+    {
+        m_inputQueue->free(pullInput());
+        noInputs++;
+    }
+    return noInputs;
+}
+
 //-------------------------------------------------------------------------------------------
 
 void PCMToDSDTrellis::sdmTrellisMain()
@@ -592,23 +661,66 @@ void PCMToDSDTrellis::sdmTrellisMain()
         if(m_inputQueue->size() > 0)
         {
             std::vector<uint8_t *> oPtrVector;
+            const char *method = "CPU";
+            const char *stage = "";
+            int noInputs = 0;
+            bool res;
+
+            if(m_isPassFailed && !restartStages())
+            {
+                stage = "starting again";
+                noInputs = skipInputs();
+                res = false;
+            }
+            else
 #if defined(OMEGA_CUDA)
             if(m_computeMethod == e_computeMethodCUDA)
             {
                 processSDMTrellisCUDA(oPtrVector);
+                res = true;
             }
             else
 #endif
 #if defined(OMEGA_MACOSX)
             if(m_computeMethod == e_computeMethodMetal)
             {
-                processSDMTrellisMetal(oPtrVector);
+                res = processSDMTrellisMetal(oPtrVector, noInputs, stage);
             }
             else
 #endif
             {
-                processSDMTrellisCPU(oPtrVector);
+                res = processSDMTrellisCPU(oPtrVector, noInputs, stage);
             }
+
+            if(!res && !m_isRunning)
+            {
+                // Not a failure: the pass ended early because the object is about to go.
+                for(uint8_t *out : oPtrVector)
+                {
+                    m_outputQueue->free(out);
+                }
+                break;
+            }
+            if(m_computeMethod == e_computeMethodCUDA)
+            {
+                method = "CUDA";
+            }
+            else if(m_computeMethod == e_computeMethodMetal)
+            {
+                method = "Metal";
+            }
+            if(!res)
+            {
+                silentPass(oPtrVector, noInputs);
+                fprintf(stderr, "PCMToDSDTrellis: %s failed at %s, DSD%d, channel %d, %d blocks: %.2f s of silence\n", method, stage,
+                    m_dsdTimes, m_channelIndex, noInputs * blocksPerInput(),
+                    static_cast<double>(noInputs) * m_inputQueue->arraySize() / m_inputFrequency);
+            }
+            else if(m_isPassFailed)
+            {
+                fprintf(stderr, "PCMToDSDTrellis: %s works again, DSD%d, channel %d\n", method, m_dsdTimes, m_channelIndex);
+            }
+            m_isPassFailed = !res;
 
             for(int idx = 0; idx < oPtrVector.size(); idx++)
             {
@@ -847,6 +959,12 @@ bool PCMToDSDTrellis::initInterleaved(int inputFrequency, int dsdTimes, CodecDat
         res = initSDMCPU();
     }
     m_available -= reservedOutputBytes();
+
+    // Each filter needs the block before the one it works on, so together the bank needs as many
+    // blocks as it has filters.
+    m_isPassFailed = false;
+    m_noRecentInputs = 0;
+    m_recentInputs.assign(noFilters(), std::vector<double>());
 
     if(res)
         res = startThreads();

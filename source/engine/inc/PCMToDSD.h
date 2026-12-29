@@ -3,6 +3,8 @@
 #define __OMEGA_ENGINE_PCMTODSD_H
 //-------------------------------------------------------------------------------------------
 
+#include <vector>
+
 #include <QVector>
 #include <QPair>
 #include <QSharedPointer>
@@ -178,6 +180,10 @@ class ENGINE_EXPORT PCMToDSD
         // Recreates the CUDA filter bank (made by init) for batches of up to maxBatch blocks.
         virtual bool setFilterBatchCUDA(int maxBatch);
 #endif
+        // Makes the filters of the bank anew, after a failure that can have left anything in what
+        // they carry from block to block, and feeds them recent, the last input blocks, the oldest
+        // first. With noFilters() of them the output goes on as if nothing had happened.
+        virtual bool restartFilterBank(const std::vector<const double *>& recent);
 #if defined(OMEGA_MACOSX)
         // Makes the Metal filter bank, in place of the one there is, if any. That one stays if
         // it fails.

@@ -633,6 +633,55 @@ bool PCMToDSD::setFilterBatchCUDA(int maxBatch)
 
 //-------------------------------------------------------------------------------------------
 #endif
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSD::restartFilterBank(const std::vector<const double *>& recent)
+{
+#if defined(OMEGA_MACOSX)
+    if(m_computeMethod == e_computeMethodMetal)
+    {
+        QVector<FIRFilterType> types;
+        for(int idx = 0; idx < m_filtersMetal.size(); idx++)
+        {
+            types.append(m_filtersMetal.at(idx).first);
+        }
+        if(!initFilterBankMetal(types))
+            return false;
+        for(const double *in : recent)
+        {
+            const std::vector<float> x(in, in + noInputSamples());
+            if(processFilterBankBatchMetal(x.data(), 1) == NULL)
+                return false;
+        }
+        return true;
+    }
+#endif
+    if(m_computeMethod != e_computeMethodCPU || m_filters.isEmpty())
+        return false;
+
+    QVector<QPair<FIRFilterType, QSharedPointer<FIRConvolutionAddOverlapSIMDOctaveUpscale> > > filters;
+    for(int idx = 0; idx < m_filters.size(); idx++)
+    {
+        int coeffLen;
+        const FIRFilterType type = m_filters.at(idx).first;
+        double *coeff = getFIRFilterFromDB(type, coeffLen);
+        if(coeff == NULL)
+            return false;
+        QSharedPointer<FIRConvolutionAddOverlapSIMDOctaveUpscale> pFilter(new FIRConvolutionAddOverlapSIMDOctaveUpscale());
+        const bool res = pFilter->init(coeff, coeffLen, filterBlockSize(type), m_noBlocks);
+        delete [] coeff;
+        if(!res)
+            return false;
+        filters.append(qMakePair(type, pFilter));
+    }
+    m_filters = filters;
+    for(const double *in : recent)
+    {
+        processFilterBankCPU(in, m_buffers.last().get());
+    }
+    return true;
+}
+
 #if defined(OMEGA_MACOSX)
 //-------------------------------------------------------------------------------------------
 

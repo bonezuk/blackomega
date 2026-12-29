@@ -81,6 +81,8 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         SDMTrellisInputMetal *m_sSArrayMetal;
         SDMTrellisBlockDataMetal *m_sdmTrellisMetal;
         SDMTrellisBlockOutputMetal *m_sdmTOutputMetal;
+        // The state before the first pass.
+        SDMTrellisDataMetal m_startTrellisMetal;
         // The input of one filter bank batch.
         std::vector<float> m_inStageMetal;
 #endif
@@ -88,11 +90,32 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         SDMTrellisBlockSIMD m_sdmTrellisBlock;
         uint8_t *m_outputCPU;
 
+        // The last pass failed.
+        bool m_isPassFailed;
+        // The last input blocks, for restartFilterBank. The next one goes to
+        // m_noRecentInputs modulo the size.
+        std::vector<std::vector<double> > m_recentInputs;
+        size_t m_noRecentInputs;
+
         virtual void done();
 
         virtual bool initSDMCPU();
         virtual void freeSDMCPU();
-        virtual bool processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector);
+        // A pass, of each method. noInputs is the number of input blocks it took from the queue, also
+        // when it fails, and stage is then the stage that failed.
+        virtual bool processSDMTrellisCPU(std::vector<uint8_t *>& oPtrVector, int& noInputs, const char *&stage);
+        // The stages of a pass on the CPU: into the last of m_buffers, and from there to m_outputCPU.
+        virtual bool upscaleCPU(const std::vector<double *>& inputs);
+        virtual bool runTrellisCPU(int noSamples);
+
+        // What goes out for a pass that failed: as many bytes as it owes, but silent. Before the next
+        // pass restartStages makes the filter bank anew and sets the trellis back to its start.
+        // skipInputs takes the input of a pass from the queue without a use for it.
+        virtual void silentPass(std::vector<uint8_t *>& oPtrVector, int noInputs);
+        virtual bool restartStages();
+        virtual int skipInputs();
+        // Every pull from the input queue goes through this, which keeps the last blocks.
+        virtual double *pullInput();
 
 #if defined(OMEGA_CUDA)
         virtual bool initSDMCUDA();
@@ -102,7 +125,7 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
 #if defined(OMEGA_MACOSX)
         virtual bool initSDMMetal();
         virtual void freeSDMMetal();
-        virtual bool processSDMTrellisMetal(std::vector<uint8_t *>& oPtrVector);
+        virtual bool processSDMTrellisMetal(std::vector<uint8_t *>& oPtrVector, int& noInputs, const char *&stage);
         // The stages of a pass. Each waits for the GPU and returns false if it failed.
         virtual bool upscaleMetal(const std::vector<double *>& inputs);
         virtual bool runTrellisMetal(int noBlocks);

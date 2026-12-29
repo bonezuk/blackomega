@@ -950,6 +950,174 @@ TEST(PCMToDSDTrellis, stereo_CPU)
 	testTrellisStereo(engine::PCMToDSD::e_computeMethodCPU, 192000, 512);
 }
 
+//-------------------------------------------------------------------------------------------
+// A stage that fails in the second of four passes, or in all of them. m_isRunning and the stages
+// belong to the thread of the trellis, noPasses is read after it has ended its work.
+//-------------------------------------------------------------------------------------------
+
+class PCMToDSDTrellisFailing : public engine::PCMToDSDTrellis
+{
+	public:
+		enum Failure { e_none, e_filterBank, e_trellisOnce, e_trellis, e_splices, e_packing, e_everyPass, e_setUp };
+
+		PCMToDSDTrellisFailing(ComputeMethod method, Failure failure) : engine::PCMToDSDTrellis(method), m_failure(failure), m_pass(0), m_noTries(0) {}
+		virtual ~PCMToDSDTrellisFailing()
+		{
+			// Before the functions below are gone, which the thread calls.
+			done();
+		}
+
+		int inputBlocksPerPass() const { return (numberOfBlocks() + blocksPerInput() - 1) / blocksPerInput(); }
+		int noPasses() const { return m_pass; }
+
+	protected:
+		Failure m_failure;
+		int m_pass;
+		int m_noTries;
+
+		// The first stage of every pass.
+		bool isFilterBankFailure()
+		{
+			m_pass++;
+			m_noTries = 0;
+			return (m_failure == e_filterBank && m_pass == 2) || m_failure == e_everyPass;
+		}
+		bool isTrellisFailure()
+		{
+			m_noTries++;
+			return m_pass == 2 && (m_failure == e_trellis || (m_failure == e_trellisOnce && m_noTries == 1));
+		}
+		// What a failed filter carries to the next block can be anything.
+		static std::vector<double *> garbage(const std::vector<double *>& inputs, int noSamples)
+		{
+			for(double *in : inputs)
+			{
+				std::fill(in, in + noSamples, 1.0e6);
+			}
+			return inputs;
+		}
+
+		virtual bool upscaleCPU(const std::vector<double *>& inputs)
+		{
+			if(isFilterBankFailure())
+			{
+				engine::PCMToDSDTrellis::upscaleCPU(garbage(inputs, noInputSamples()));
+				return false;
+			}
+			return engine::PCMToDSDTrellis::upscaleCPU(inputs);
+		}
+		virtual bool runTrellisCPU(int noSamples)
+		{
+			// The run changes the state of the trellis even so.
+			const bool res = engine::PCMToDSDTrellis::runTrellisCPU(noSamples);
+			return res && !isTrellisFailure();
+		}
+#if defined(OMEGA_MACOSX)
+		virtual bool initSDMMetal()
+		{
+			return m_failure != e_setUp && engine::PCMToDSDTrellis::initSDMMetal();
+		}
+		virtual bool upscaleMetal(const std::vector<double *>& inputs)
+		{
+			if(isFilterBankFailure())
+			{
+				engine::PCMToDSDTrellis::upscaleMetal(garbage(inputs, noInputSamples()));
+				return false;
+			}
+			return engine::PCMToDSDTrellis::upscaleMetal(inputs);
+		}
+		virtual bool runTrellisMetal(int noBlocks)
+		{
+			return !isTrellisFailure() && engine::PCMToDSDTrellis::runTrellisMetal(noBlocks);
+		}
+		virtual bool findSplicesMetal(int noBlocks)
+		{
+			return !(m_failure == e_splices && m_pass == 2) && engine::PCMToDSDTrellis::findSplicesMetal(noBlocks);
+		}
+		virtual bool packMetal(int noBytes, const std::vector<uint8_t *>& outputs)
+		{
+			const bool res = engine::PCMToDSDTrellis::packMetal(noBytes, outputs);
+			return res && !(m_failure == e_packing && m_pass == 2);
+		}
+#endif
+};
+
+static void trellisTestFailure(engine::PCMToDSD::ComputeMethod method, int dsdTimes, PCMToDSDTrellisFailing::Failure failure,
+	std::vector<uint8_t>& stream, size_t& passBytes, engine::PCMToDSD::ComputeMethod *pUsed = nullptr)
+{
+	const int c_frequency = 44100, c_noPasses = 4;
+	std::vector<QSharedPointer<engine::PCMToDSDTrellis> > convs;
+	QSharedPointer<PCMToDSDTrellisFailing> conv(new PCMToDSDTrellisFailing(method, failure));
+	ASSERT_TRUE(conv->initInterleaved(c_frequency, dsdTimes, engine::e_SampleDSD8LSB, 0, 1));
+	convs.push_back(conv);
+	if(pUsed != nullptr)
+	{
+		*pUsed = conv->computeMethod();
+	}
+	const int noSamples = c_noPasses * conv->inputBlocksPerPass() * conv->noInputSamples();
+	passBytes = static_cast<size_t>(noSamples / c_noPasses) * dsdTimes / 8;
+	std::vector<sample_t> x = trellisTestTones(c_frequency, noSamples, 1);
+	conv->push(x.data(), noSamples);
+	conv->finalise();
+	std::vector<std::vector<uint8_t> > streams(1);
+	// The input is pushed at once, so this waits for all four passes. It hung before.
+	trellisTestPull(convs, streams);
+	EXPECT_EQ(conv->available(), 0);
+	EXPECT_EQ(conv->noPasses(), c_noPasses);
+	stream.swap(streams[0]);
+	ASSERT_EQ(stream.size(), c_noPasses * passBytes);
+}
+
+static bool trellisTestIsSilent(const std::vector<uint8_t>& stream, size_t from, size_t to)
+{
+	return std::all_of(stream.begin() + from, stream.begin() + to, [](uint8_t b) { return b == 0x69; });
+}
+
+static void testTrellisFailures(engine::PCMToDSD::ComputeMethod method, int dsdTimes, const std::vector<PCMToDSDTrellisFailing::Failure>& failures)
+{
+	size_t passBytes = 0;
+	std::vector<uint8_t> good;
+	trellisTestFailure(method, dsdTimes, PCMToDSDTrellisFailing::e_none, good, passBytes);
+	ASSERT_FALSE(::testing::Test::HasFatalFailure());
+	for(PCMToDSDTrellisFailing::Failure failure : failures)
+	{
+		SCOPED_TRACE(::testing::Message() << "failure " << static_cast<int>(failure) << " at DSD" << dsdTimes);
+		std::vector<uint8_t> stream;
+		trellisTestFailure(method, dsdTimes, failure, stream, passBytes);
+		ASSERT_FALSE(::testing::Test::HasFatalFailure());
+		if(failure == PCMToDSDTrellisFailing::e_trellisOnce)
+		{
+			EXPECT_TRUE(stream == good);
+			continue;
+		}
+		if(failure == PCMToDSDTrellisFailing::e_everyPass)
+		{
+			EXPECT_TRUE(trellisTestIsSilent(stream, 0, stream.size()));
+			continue;
+		}
+		EXPECT_TRUE(std::equal(stream.begin(), stream.begin() + passBytes, good.begin()));
+		EXPECT_TRUE(trellisTestIsSilent(stream, passBytes, 2 * passBytes));
+		// From one input block into the third pass on. The tone is fitted from there, so what is
+		// left of it anywhere is in the residual.
+		const int c_baseRate = 44100, c_inputBlock = 2048;
+		const int passSamples = static_cast<int>(passBytes * 8 / dsdTimes);
+		const std::vector<double> y = sineTestDemodulate(stream, dsdTimes, c_baseRate * dsdTimes);
+		const SineTestResult result = sineTestAnalyse(y, c_baseRate, 1000.0, (2 * passSamples) + c_inputBlock, 4 * passSamples);
+		printf("DSD%d, failure %d: afterwards signal %.1f dB, worst window %.1f dB\n", dsdTimes, static_cast<int>(failure),
+			sineTestDB(result.signalRMS), sineTestDB(result.wins[0].rms));
+		EXPECT_GT(sineTestDB(result.signalRMS), -20.0);
+		EXPECT_LT(sineTestDB(result.wins[0].rms), -75.0);
+	}
+}
+
+TEST(PCMToDSDTrellis, failure_CPU)
+{
+	const std::vector<PCMToDSDTrellisFailing::Failure> c_failures = { PCMToDSDTrellisFailing::e_filterBank, PCMToDSDTrellisFailing::e_trellis,
+		PCMToDSDTrellisFailing::e_everyPass };
+	testTrellisFailures(engine::PCMToDSD::e_computeMethodCPU, 64, c_failures);
+	testTrellisFailures(engine::PCMToDSD::e_computeMethodCPU, 512, c_failures);
+}
+
 #if defined(OMEGA_MACOSX)
 //-------------------------------------------------------------------------------------------
 // Metal
@@ -1313,6 +1481,32 @@ TEST(PCMToDSDTrellis, stopWhileRunning_Metal)
 		printf("DSD%d destroyed %d ms after the input: took %.3f s\n", c.dsdTimes, c.delay, seconds);
 		EXPECT_LT(seconds, 0.5);
 	}
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST(PCMToDSDTrellis, failure_Metal)
+{
+	SKIP_WITHOUT_METAL();
+	const std::vector<PCMToDSDTrellisFailing::Failure> c_failures = { PCMToDSDTrellisFailing::e_filterBank, PCMToDSDTrellisFailing::e_trellisOnce,
+		PCMToDSDTrellisFailing::e_trellis, PCMToDSDTrellisFailing::e_splices, PCMToDSDTrellisFailing::e_packing, PCMToDSDTrellisFailing::e_everyPass };
+	testTrellisFailures(engine::PCMToDSD::e_computeMethodMetal, 64, c_failures);
+	testTrellisFailures(engine::PCMToDSD::e_computeMethodMetal, 512, c_failures);
+}
+
+//-------------------------------------------------------------------------------------------
+// Without memory for the trellis on the GPU, say, the CPU takes over.
+
+TEST(PCMToDSDTrellis, failure_SetUpMetal)
+{
+	SKIP_WITHOUT_METAL();
+	size_t passBytes = 0;
+	std::vector<uint8_t> cpu, stream;
+	engine::PCMToDSD::ComputeMethod used = engine::PCMToDSD::e_computeMethodMetal;
+	trellisTestFailure(engine::PCMToDSD::e_computeMethodCPU, 64, PCMToDSDTrellisFailing::e_none, cpu, passBytes);
+	trellisTestFailure(engine::PCMToDSD::e_computeMethodMetal, 64, PCMToDSDTrellisFailing::e_setUp, stream, passBytes, &used);
+	EXPECT_EQ(used, engine::PCMToDSD::e_computeMethodCPU);
+	EXPECT_TRUE(stream == cpu);
 }
 
 //-------------------------------------------------------------------------------------------

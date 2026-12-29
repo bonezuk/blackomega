@@ -4,7 +4,7 @@
 
 - Running.
 - Machine: MacBookPro-M1Pro.
-- Steps done: 0 to 4. Next: 5.
+- Steps done: 0 to 5. Next: 6.
 - Step 0 counts: gate A 47 passed, 1 failed (below); gate B 57 + 14 + 26 passed, 16 skipped (8 lane SIMD).
 - Known failure, not a fault: PCM2DSDProcessor.runProcessorDSD64_192kHz_ContinuousParts opens
   D:\Development\Temp\dsd\chopin1.wav, which only Stuart's Windows machine has.
@@ -49,3 +49,12 @@
 - Both channels destroyed in mid-pass: 0.04 to 0.18 s at DSD64 and DSD1024 (with 4 ahead; limit 0.5).
 - speed_Rates within 0.1% of before.
 - Gates: A 80 passed, the known failure. B 98 passed, 16 skipped. C 86 passed, no validation message.
+
+## Step 5 - failures on the CPU and Metal (2026-12-29)
+
+- As in the spec, with one addition: a new filter bank starts empty, and its delay (half a block per filter)
+  would lengthen the silence by 3 (DSD64) to 5 (DSD1024) input blocks. So the last input blocks are kept, one
+  per filter, and fed to the new bank first. The tone is clean from one input block into the next pass on.
+- The failure tests spoil the input of the failing filter bank with 1.0e6, so they do show that it is remade.
+- On CUDA a failed pass is still lost, as before; that is step 6.
+- Gates: A 83 passed, the known failure. E 13 passed.
