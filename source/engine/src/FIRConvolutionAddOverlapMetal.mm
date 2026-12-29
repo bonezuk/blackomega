@@ -217,6 +217,8 @@ struct s_FIRMetalFilter
 	id<MTLBuffer> y;	// maxBatch * N floats, private: the inverse transforms
 	int olapIdx;
 	id<MTLCommandBuffer> lastRun;
+	// What the last run returned. It keeps command buffers alive, so it goes with the next run.
+	std::unique_ptr<s_FIRConvMetalBuffer> handle;
 	s_FIRMetalPlanSet plans[8];
 	int planCount;
 
@@ -514,7 +516,8 @@ static const FIRConvMetalBuffer *firMetalRun(const float *hostIn, const FIRConvM
 				input = deviceIn->run;
 			}
 			std::shared_ptr<s_FIRMetalRun> run = std::make_shared<s_FIRMetalRun>(root, input);
-			return new s_FIRConvMetalBuffer(filter->out, static_cast<size_t>(noBlocks) * data->L, root, run, data);
+			filter->handle.reset(new s_FIRConvMetalBuffer(filter->out, static_cast<size_t>(noBlocks) * data->L, root, run, data));
+			return filter->handle.get();
 		}
 		@catch (NSException *e)
 		{
@@ -672,7 +675,6 @@ FIRConvAddOverlapMetal_Data *FIRConvAddOverlapMetal_InitBatch(const double *firC
 				{
 					ok = true;
 				}
-				delete warm;
 			}
 		}
 		@catch (NSException *e)
@@ -770,7 +772,6 @@ bool FIRConvAddOverlapMetal_Process(const float *in, float *out, FIRConvAddOverl
 		return false;
 	}
 	const bool ok = FIRConvAddOverlapMetal_CopyToHost(buffer, out, static_cast<size_t>(data->L));
-	delete buffer;
 	return ok;
 }
 
@@ -788,7 +789,6 @@ bool FIRConvAddOverlapMetal_OctaveUpscale_Process(const float *in, float *out, F
 		return false;
 	}
 	const bool ok = FIRConvAddOverlapMetal_CopyToHost(buffer, out, static_cast<size_t>(data->L));
-	delete buffer;
 	return ok;
 }
 
@@ -806,7 +806,6 @@ bool FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch(const float *in, float *o
 		return false;
 	}
 	const bool ok = FIRConvAddOverlapMetal_CopyToHost(buffer, out, static_cast<size_t>(noBlocks) * data->L);
-	delete buffer;
 	return ok;
 }
 
