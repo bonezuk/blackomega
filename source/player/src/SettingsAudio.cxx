@@ -1235,7 +1235,7 @@ void SettingsAudio::updateDSDPlaybackMode()
 void SettingsAudio::onDSDPlaybackModeChanged(int idx)
 {
 	audioio::AOQueryDevice::Device::DSDPlaybackMode mode = static_cast<audioio::AOQueryDevice::Device::DSDPlaybackMode>(ui.m_dsdPlaybackCombo->itemData(idx).toInt());
-	if(!m_device->setPlaybackModeOfDSD(mode))
+	if(m_device->setPlaybackModeOfDSD(mode))
 	{
 		updateDSDPlaybackMode();
 	}

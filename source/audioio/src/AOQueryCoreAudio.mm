@@ -132,10 +132,15 @@ void AOQueryCoreAudio::DeviceCoreAudio::setDSDOverPCM(int dsdFrequency, bool is2
 	switch(dsdFrequency)
 	{
 		case 2822400:
+		case 3072000:
 		case 5644800:
+		case 6144000:
 		case 11289600:
+		case 12288000:
 		case 22579200:
+		case 24576000:
 		case 45158400:
+		case 49152000:
 			isValid = true;
 			break;
 		default:
@@ -153,6 +158,8 @@ void AOQueryCoreAudio::DeviceCoreAudio::setDSDOverPCM(int dsdFrequency, bool is2
 		{
 			int val = static_cast<int>((is24Bit) ? AOQueryDevice::Device::e_dopInt24 : AOQueryDevice::Device::e_dopInt32);
 			m_dsdFrequencies.insert(dsdFrequency, val);
+			m_dsdOverPcmSupport |= val;
+			fprintf(stdout, "DevID=%s dsd_freq=%d\n", name().toUtf8().constData(), dsdFrequency);
 		}
 	}
 }
@@ -163,17 +170,12 @@ bool AOQueryCoreAudio::DeviceCoreAudio::isDSDFrequencySupported(int freq, bool i
 {
 	bool res = false;
 	
-	if(!isNative)
+	if(!isNative && m_dsdOverPcmSupport > 0)
 	{
-		if(m_dsdFrequencies.find(freq) != m_dsdFrequencies.end())
+		if(m_frequencySet.find(freq / 16) != m_frequencySet.end())
 		{
-			m_dsdOverPcmSupport = m_dsdFrequencies.find(freq).value();
+			res = true;
 		}
-		else
-		{
-			m_dsdOverPcmSupport = 0;
-		}
-		res = (m_dsdOverPcmSupport) ? true : false;
 	}
 	return res;
 }
