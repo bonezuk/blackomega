@@ -873,7 +873,8 @@ void PCMToDSDTrellis::defaultsForMetal(int dsdTimes, int noChannels, int blocksH
     int& outSamplesPerBlock, bool& is32Lane)
 {
     // blocksHigh must be this large for 32 paths, so that converting all channels takes at most
-    // 60% of the time of the GPU. An M1 Pro with 16 cores has 192 for stereo. 0: always 16 paths.
+    // 60% of the time of the GPU: 192 * load / 0.6, with the load measured for stereo on an M1 Pro
+    // with 16 cores, which has 192 (test speed_Chain). 0: always 16 paths.
     int minForHigh;
 
     switch(dsdTimes)
@@ -881,12 +882,12 @@ void PCMToDSDTrellis::defaultsForMetal(int dsdTimes, int noChannels, int blocksH
         case 128:
             noBlocks = 64;
             outSamplesPerBlock = c_defaultOutSamplesPerBlock;
-            minForHigh = 71;
+            minForHigh = 61;
             break;
         case 256:
             noBlocks = 128;
             outSamplesPerBlock = 2 * c_defaultOutSamplesPerBlock;
-            minForHigh = 90;
+            minForHigh = 80;
             break;
         case 512:
             noBlocks = 256;
@@ -902,7 +903,7 @@ void PCMToDSDTrellis::defaultsForMetal(int dsdTimes, int noChannels, int blocksH
         default:
             noBlocks = 32;
             outSamplesPerBlock = c_defaultOutSamplesPerBlock;
-            minForHigh = 52;
+            minForHigh = 39;
             break;
     }
     is32Lane = (minForHigh == 0 || blocksHigh < minForHigh);

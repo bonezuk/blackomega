@@ -26,7 +26,8 @@ the Qt 6 bundle script; faster kernels.
   an overlap or a path count.
 - Files that may change: PCMToDSD.h/.cxx, PCMToDSDTrellis.h/.cxx and their tests; SDMTrellisMetal.h,
   .mm and its test (stopping, memory); SDMTrellis.h (a getter); CMake lists if a file is added.
-  Nothing else: not the shaders, the FIR code, SDMTrellisCUDA.*, PCMUpscale or the player.
+  FIRConvolutionAddOverlapMetal.mm only for the handle leak found in step 7, as Stuart allowed.
+  Nothing else: not the shaders, the other FIR code, SDMTrellisCUDA.*, PCMUpscale or the player.
 - The CPU and CUDA paths do the same as before, apart from goals 3 and 4.
 - Never run two copies of OmegaUnitTests, or a build and a timing, at the same time.
 - Commits: stage files by name; never push. Message "PCMToDSDTrellis Metal step <n>: <what>", ending
@@ -67,18 +68,19 @@ blocksPerInput(), which is at most 4, so a pass never has more than m_noBlocks.
 
 ### Blocks per pass and paths
 
-| Rate | Blocks | Samples per block | Audio per pass | Paths | Estimated GPU load, stereo |
-|------|--------|-------------------|----------------|-------|----------------------------|
-| DSD64 | 32 | 131072 | 1.5 s | 32 | 16% |
-| DSD128 | 64 | 131072 | 1.5 s | 32 | 22% |
-| DSD256 | 128 | 262144 | 3 s | 32 | 28% |
-| DSD512 | 256 | 262144 | 3 s | 32 | 42% |
-| DSD1024 | 512 | 524288 | 6 s | 16 | 57% |
+| Rate | Blocks | Samples per block | Audio per pass | Paths | Load, stereo |
+|------|--------|-------------------|----------------|-------|--------------|
+| DSD64 | 32 | 131072 | 1.5 s | 32 | 12% |
+| DSD128 | 64 | 131072 | 1.5 s | 32 | 19% |
+| DSD256 | 128 | 262144 | 3 s | 32 | 25% |
+| DSD512 | 256 | 262144 | 3 s | 32 | 43% |
+| DSD1024 | 512 | 524288 | 6 s | 16 | 58% |
 
-(Loads on an M1 Pro, 16 cores, added up from measured parts. Step 7 measures the whole.)
+(Loads on an M1 Pro, 16 cores, measured in step 7: the highest of four runs. The estimates were 16, 22, 28,
+42 and 57%.)
 - 32 paths only if the estimated load stays at or below 60%, otherwise 16. As in the CUDA code, the
   question to the GPU is sdmTrellisMetalQueryBlockDimensions(noChannels, High), which is 192 here for
-  stereo. 32 paths need at least 192 * load / 0.6 of it: 52, 71, 90 and 135 for DSD64 to DSD512. DSD1024
+  stereo. 32 paths need at least 192 * load / 0.6 of it: 39, 61, 80 and 135 for DSD64 to DSD512. DSD1024
   always has 16. More channels, or a GPU with fewer cores, thus get 16 paths by themselves.
 - Memory: halve the number of blocks, not below 64 (nor below the table), while the trellis input
   of all channels together is more than a quarter of what Metal recommends the program to use

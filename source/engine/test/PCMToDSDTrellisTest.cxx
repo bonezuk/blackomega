@@ -1,4 +1,8 @@
 #include "gtest/gtest.h"
+#if defined(OMEGA_MACOSX)
+#include <mach/mach.h>
+#include <malloc/malloc.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -1202,7 +1206,7 @@ TEST(PCMToDSDTrellis, choosesPathsAndBlocks)
 		// The M1 Pro of the measurements, whose Metal recommends about 12 of its 16 GB.
 		{ 2, 16, 11.8, { 32, 64, 128, 256, 512 }, { false, false, false, false, true } },
 		{ 1, 16, 11.8, { 32, 64, 128, 256, 512 }, { false, false, false, false, true } },
-		{ 6, 16, 11.8, { 32, 64, 128, 256, 128 }, { false, true, true, true, true } },
+		{ 6, 16, 11.8, { 32, 64, 128, 256, 128 }, { false, false, true, true, true } },
 		{ 2, 8, 5.3, { 32, 64, 128, 256, 256 }, { false, false, false, true, true } },
 		{ 1, 8, 5.3, { 32, 64, 128, 256, 512 }, { false, false, false, false, true } },
 		{ 2, 10, 11.8, { 32, 64, 128, 256, 512 }, { false, false, false, true, true } },
@@ -1577,6 +1581,106 @@ TEST(PCMToDSDTrellis, shortInputs_Metal)
 				EXPECT_EQ(cpu[0].size(), metal[0].size());
 			}
 		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+// The whole chain for two channels at every rate, with the input kept two passes ahead.
+
+static double trellisTestMemoryMB()
+{
+	task_vm_info_data_t info;
+	mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+	if(task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS)
+	{
+		return 0.0;
+	}
+	return static_cast<double>(info.phys_footprint) / 1048576.0;
+}
+
+// The filters must not keep anything of a run once they have started the next one. Every handle
+// that stayed kept a command buffer, some kilobytes, for as long as the filter was there.
+
+static double trellisTestHeapMB()
+{
+	malloc_statistics_t info;
+	malloc_zone_statistics(nullptr, &info);
+	return static_cast<double>(info.size_in_use) / 1048576.0;
+}
+
+TEST(PCMToDSDTrellis, filterBankMemory_Metal)
+{
+	SKIP_WITHOUT_METAL();
+	PCMToDSDTrellisMetalAccess metal;
+	ASSERT_TRUE(metal.init(44100, 64, true));
+	const std::vector<float> in(metal.noInputSamples(), 0.1f);
+	std::vector<float> out;
+	double before = 0.0;
+	const int c_warmUp = 300, c_noRuns = 3000;
+	for(int i = 0; i < c_warmUp + c_noRuns; i++)
+	{
+		if(i == c_warmUp)
+		{
+			before = trellisTestHeapMB();
+		}
+		ASSERT_TRUE(metal.filterBank(in, 1, out));
+	}
+	const double growth = trellisTestHeapMB() - before;
+	printf("%d runs of the filter bank: %.1f MB more\n", c_noRuns, growth);
+	EXPECT_LT(growth, 5.0);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST(PCMToDSDTrellis, speed_Chain)
+{
+	SKIP_WITHOUT_METAL();
+	const int c_frequency = 44100, c_noPasses = 5;
+	for(int dsdTimes : { 64, 128, 256, 512, 1024 })
+	{
+		const double memoryBefore = trellisTestMemoryMB();
+		QElapsedTimer timer;
+		timer.start();
+		QSharedPointer<engine::PCMToDSDTrellis> convs[2];
+		for(int ch = 0; ch < 2; ch++)
+		{
+			convs[ch].reset(new engine::PCMToDSDTrellis(engine::PCMToDSD::e_computeMethodMetal));
+			ASSERT_TRUE(convs[ch]->initInterleaved(c_frequency, dsdTimes, engine::e_SampleDSD8LSB, ch, 2));
+		}
+		const double setUp = timer.nsecsElapsed() * 1.0e-9;
+		const int passSamples = convs[0]->numberOfBlocks() / convs[0]->blocksPerInput() * convs[0]->noInputSamples();
+		const std::vector<sample_t> x = trellisTestTones(c_frequency, passSamples, 2);
+		// 64 bits per frame.
+		const int passFrames = passSamples * (dsdTimes / 64);
+		std::vector<sample_t> out(static_cast<size_t>(passFrames) * 2);
+		timer.restart();
+		double first = 0.0, last = 0.0, memory = 0.0;
+		int pushed = 0;
+		for(int pass = 0; pass < c_noPasses; pass++)
+		{
+			while(pushed < c_noPasses + 2 && pushed < pass + 3)
+			{
+				for(auto& conv : convs)
+				{
+					conv->push(x.data(), passSamples);
+				}
+				pushed++;
+			}
+			for(auto& conv : convs)
+			{
+				ASSERT_EQ(conv->pullInterleaved(out.data(), passFrames), passFrames);
+			}
+			last = timer.nsecsElapsed() * 1.0e-9;
+			if(!pass)
+			{
+				first = last;
+			}
+			memory = (std::max)(memory, trellisTestMemoryMB());
+		}
+		const double seconds = static_cast<double>(passSamples) * (c_noPasses - 1) / c_frequency;
+		printf("BENCH chain rate=%d blocks=%d realtime_stereo=%.2f load=%.0f%% first_pass_s=%.2f set_up_s=%.2f pass_audio_s=%.2f memory_mb=%.0f\n",
+			dsdTimes, convs[0]->numberOfBlocks(), seconds / (last - first), 100.0 * (last - first) / seconds, first, setUp,
+			static_cast<double>(passSamples) / c_frequency, memory - memoryBefore);
 	}
 }
 

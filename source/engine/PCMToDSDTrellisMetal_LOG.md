@@ -4,7 +4,7 @@
 
 - Running.
 - Machine: MacBookPro-M1Pro.
-- Steps done: 0 to 6. Next: 7.
+- Steps done: 0 to 7. Next: 8.
 - Step 0 counts: gate A 47 passed, 1 failed (below); gate B 57 + 14 + 26 passed, 16 skipped (8 lane SIMD).
 - Known failure, not a fault: PCM2DSDProcessor.runProcessorDSD64_192kHz_ContinuousParts opens
   D:\Development\Temp\dsd\chopin1.wav, which only Stuart's Windows machine has.
@@ -68,3 +68,18 @@
   filter bank frees the old one first, as the GPU may not have room for two. outputCPUA and outputCPUB are
   vectors, so they no longer leak.
 - Gate A: 83 passed, the known failure (CPU and Metal: unchanged).
+
+## Step 7 - measuring (2026-12-29)
+
+- speed_Chain, stereo, lowest of four runs, times real time: DSD64 8.0, DSD128 5.3, DSD256 4.0, DSD512 2.3,
+  DSD1024 1.7. First pass after 0.2, 0.3, 0.7, 1.3 and 3.6 s; set-up 0.1 to 0.45 s for both channels.
+- Highest loads 12, 19, 25, 43 and 58%. The first three were estimated a tenth to a quarter too high: table in the
+  spec and limits for 32 paths corrected (39, 61, 80; DSD512 stays at 135, its load would give 138). With
+  that, 6 channels at DSD128 get 32 paths on 16 cores. Stereo does not change.
+- The long runs found a leak: 1.9 MB per pass at DSD512, 4.7 at DSD1024, 8 to 16 MB per set-up. Every device
+  run of a Metal FIR filter returned a new handle that nobody freed, and it kept command buffers alive. The
+  header says the filter owns it; now it does. Outside the files of this task: Stuart allowed it. Own commit.
+- New test filterBankMemory_Metal: 0.1 MB more after 3000 runs, 31.7 MB with the old filter code.
+- 10 minutes of stereo after the fix: DSD512 1447 to 1465 MB, 2.0 times real time; DSD1024 4075 to 4109 MB, 1.65
+  times. No silent pass. 50 set-ups, 10th to 50th: DSD1024 1173 to 1191 MB; DSD64 357 to 356 MB.
+- Gates: A 84 passed, the known failure. B 98 passed, 16 skipped.
