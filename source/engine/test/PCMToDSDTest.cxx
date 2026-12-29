@@ -540,3 +540,34 @@ TEST(PCMToDSD, DSD16_ComparisonLimit)
 }
 
 //-------------------------------------------------------------------------------------------
+// Both threads must have ended before the queues they use are freed.
+//-------------------------------------------------------------------------------------------
+
+#if !defined(OMEGA_WIN32)
+
+class PCMToDSDThreads : public engine::PCMToDSD
+{
+	public:
+		PCMToDSDThreads() : engine::PCMToDSD(engine::PCMToDSD::e_computeMethodCPU) {}
+		bool isAnyThread() const { return m_threadIDs[0] != 0 || m_threadIDs[1] != 0; }
+		void stop() { stopThreads(); }
+};
+
+TEST(PCMToDSD, stopsBothThreads)
+{
+	std::vector<sample_t> in(4 * 2048, 0.25);
+	for(int run = 0; run < 100; run++)
+	{
+		PCMToDSDThreads conv;
+		ASSERT_TRUE(conv.initInterleaved(44100, 16, engine::e_SampleDSD8LSB, 0, 1));
+		ASSERT_TRUE(conv.isAnyThread());
+		// Leave them with something to do.
+		conv.push(in.data(), static_cast<int>(in.size()));
+		conv.stop();
+		ASSERT_FALSE(conv.isAnyThread());
+	}
+}
+
+#endif
+
+//-------------------------------------------------------------------------------------------

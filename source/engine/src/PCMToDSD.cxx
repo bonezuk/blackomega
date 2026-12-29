@@ -980,7 +980,7 @@ void PCMToDSD::stopThreads()
         }
     }
 #else
-    for(int idx = 0; idx < 1; idx++)
+    for(int idx = 0; idx < 2; idx++)
     {
         if(m_threadIDs[idx] != 0)
         {

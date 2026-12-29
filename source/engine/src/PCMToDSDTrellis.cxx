@@ -241,6 +241,8 @@ bool PCMToDSDTrellis::processSDMTrellisCUDA(std::vector<uint8_t *>& oPtrVector)
 bool PCMToDSDTrellis::initSDMCPU()
 {
     bool res = false;
+    // For the filter that chooses the joins.
+    m_sdmTrellisBlock.setBaseFrequency(baseFrequency(m_inputFrequency));
     if(m_sdmTrellisBlock.init(m_dsdTimes, m_order, 31, m_noBlocks))
     {
         // A pass takes whole input blocks until it has at least m_noBlocks trellis blocks, so

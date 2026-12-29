@@ -317,6 +317,7 @@ template <typename T> class SDMTrellis
 		int process(const double *pcm, int noSamples, uint8_t *dsd, int noDSDBytes, bool isLSB);
 		
 		void setBaseFrequency(int freq);
+		int baseFrequency() const;
 		void setMaxNoOfPaths(int max);
 
 	protected:
@@ -462,6 +463,13 @@ template <typename T> void SDMTrellis<T>::setBaseFrequency(int freq)
 	{
 		m_baseFrequency = freq;
 	}
+}
+
+//-------------------------------------------------------------------------------------------
+
+template <typename T> int SDMTrellis<T>::baseFrequency() const
+{
+	return m_baseFrequency;
 }
 
 //-------------------------------------------------------------------------------------------

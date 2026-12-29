@@ -780,3 +780,27 @@ TEST(PCMToDSDTrellis, sineResidual_96k_DSD1024_CPU)
 }
 
 //-------------------------------------------------------------------------------------------
+// The frequency that a rate is a multiple of. The CPU path did not tell its trellis, which then
+// chose the joins of the 48 kHz rates with the filter for 44.1 kHz.
+//-------------------------------------------------------------------------------------------
+
+class PCMToDSDTrellisBaseFrequency : public engine::PCMToDSDTrellis
+{
+	public:
+		PCMToDSDTrellisBaseFrequency() : engine::PCMToDSDTrellis(engine::PCMToDSD::e_computeMethodCPU) {}
+		int trellisBaseFrequency() const { return m_sdmTrellisBlock.baseFrequency(); }
+};
+
+TEST(PCMToDSDTrellis, baseFrequency_CPU)
+{
+	const struct { int input, base; } c_rates[] = { { 44100, 44100 }, { 88200, 44100 }, { 176400, 44100 },
+		{ 48000, 48000 }, { 96000, 48000 }, { 192000, 48000 } };
+	for(const auto& rate : c_rates)
+	{
+		PCMToDSDTrellisBaseFrequency trellis;
+		ASSERT_TRUE(trellis.initInterleaved(rate.input, 64, engine::e_SampleDSD8LSB, 0, 1));
+		EXPECT_EQ(trellis.trellisBaseFrequency(), rate.base) << rate.input;
+	}
+}
+
+//-------------------------------------------------------------------------------------------
