@@ -70,6 +70,8 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         // size = m_noBlocks * m_outSamplesPerBlock
         float *m_sSArrayDevice;
         SDMTrellisBlockDataCUDA *m_sdmTrellisGPU;
+        // The state before the first pass.
+        SDMTrellisDataCUDA m_startTrellisCUDA;
         SDMTrellisBlockOutputCUDA *m_sdmTOutputGPU;
         uint8_t *m_outputGPU;
         // Staging for the input blocks of one filter bank batch, filterBatchCUDA() blocks of
@@ -120,7 +122,12 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
 #if defined(OMEGA_CUDA)
         virtual bool initSDMCUDA();
         virtual void freeSDMCUDA();
-        virtual bool processSDMTrellisCUDA(std::vector<uint8_t *>& oPtrVector);
+        virtual bool processSDMTrellisCUDA(std::vector<uint8_t *>& oPtrVector, int& noInputs, const char *&stage);
+        // The stages of a pass. An error of the filter bank can show up as late as in runTrellisCUDA.
+        virtual bool upscaleCUDA(const std::vector<double *>& inputs);
+        virtual bool runTrellisCUDA(int noBlocks);
+        virtual bool findSplicesCUDA(int noBlocks);
+        virtual bool packCUDA(int noBytes, std::vector<uint8_t *>& outputs);
 #endif
 #if defined(OMEGA_MACOSX)
         virtual bool initSDMMetal();

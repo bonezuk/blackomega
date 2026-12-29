@@ -1012,6 +1012,30 @@ class PCMToDSDTrellisFailing : public engine::PCMToDSDTrellis
 			const bool res = engine::PCMToDSDTrellis::runTrellisCPU(noSamples);
 			return res && !isTrellisFailure();
 		}
+#if defined(OMEGA_CUDA)
+		virtual bool upscaleCUDA(const std::vector<double *>& inputs)
+		{
+			if(isFilterBankFailure())
+			{
+				engine::PCMToDSDTrellis::upscaleCUDA(garbage(inputs, noInputSamples()));
+				return false;
+			}
+			return engine::PCMToDSDTrellis::upscaleCUDA(inputs);
+		}
+		virtual bool runTrellisCUDA(int noBlocks)
+		{
+			return !isTrellisFailure() && engine::PCMToDSDTrellis::runTrellisCUDA(noBlocks);
+		}
+		virtual bool findSplicesCUDA(int noBlocks)
+		{
+			return !(m_failure == e_splices && m_pass == 2) && engine::PCMToDSDTrellis::findSplicesCUDA(noBlocks);
+		}
+		virtual bool packCUDA(int noBytes, std::vector<uint8_t *>& outputs)
+		{
+			const bool res = engine::PCMToDSDTrellis::packCUDA(noBytes, outputs);
+			return res && !(m_failure == e_packing && m_pass == 2);
+		}
+#endif
 #if defined(OMEGA_MACOSX)
 		virtual bool initSDMMetal()
 		{
@@ -1118,6 +1142,22 @@ TEST(PCMToDSDTrellis, failure_CPU)
 	testTrellisFailures(engine::PCMToDSD::e_computeMethodCPU, 512, c_failures);
 }
 
+#if defined(OMEGA_CUDA)
+//-------------------------------------------------------------------------------------------
+
+TEST(PCMToDSDTrellis, failure_CUDA)
+{
+	if(!engine::PCMToDSDTrellis::isComputeMethodAvailable(engine::PCMToDSD::e_computeMethodCUDA))
+	{
+		GTEST_SKIP() << "No GPU for CUDA";
+	}
+	const std::vector<PCMToDSDTrellisFailing::Failure> c_failures = { PCMToDSDTrellisFailing::e_filterBank, PCMToDSDTrellisFailing::e_trellisOnce,
+		PCMToDSDTrellisFailing::e_trellis, PCMToDSDTrellisFailing::e_splices, PCMToDSDTrellisFailing::e_packing, PCMToDSDTrellisFailing::e_everyPass };
+	testTrellisFailures(engine::PCMToDSD::e_computeMethodCUDA, 64, c_failures);
+	testTrellisFailures(engine::PCMToDSD::e_computeMethodCUDA, 512, c_failures);
+}
+
+#endif
 #if defined(OMEGA_MACOSX)
 //-------------------------------------------------------------------------------------------
 // Metal

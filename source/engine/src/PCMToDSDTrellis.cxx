@@ -18,6 +18,7 @@ PCMToDSDTrellis::PCMToDSDTrellis() : PCMToDSD(),
 #if defined(OMEGA_CUDA)
     m_sSArrayDevice(nullptr),
     m_sdmTrellisGPU(nullptr),
+    m_startTrellisCUDA(),
     m_sdmTOutputGPU(nullptr),
     m_outputGPU(nullptr),
     m_inStageDevice(nullptr),
@@ -54,6 +55,7 @@ PCMToDSDTrellis::PCMToDSDTrellis(PCMToDSD::ComputeMethod computeMethod) : PCMToD
 #if defined(OMEGA_CUDA)
     m_sSArrayDevice(nullptr),
     m_sdmTrellisGPU(nullptr),
+    m_startTrellisCUDA(),
     m_sdmTOutputGPU(nullptr),
     m_outputGPU(nullptr),
     m_inStageDevice(nullptr),
@@ -148,6 +150,7 @@ bool PCMToDSDTrellis::initSDMCUDA()
             if(m_sdmTrellisGPU != nullptr)
             {
                 copySDMTrellisCUDABlockData(&trellisCPU, m_sdmTrellisGPU);
+                m_startTrellisCUDA = trellisCPU.trellis;
                 res = true;
             }
         }
@@ -200,92 +203,110 @@ void PCMToDSDTrellis::freeSDMCUDA()
 
 //-------------------------------------------------------------------------------------------
 
-bool PCMToDSDTrellis::processSDMTrellisCUDA(std::vector<uint8_t *>& oPtrVector)
+bool PCMToDSDTrellis::upscaleCUDA(const std::vector<double *>& inputs)
 {
-    const int req = inputRequired();
     const int inSize = m_inputQueue->arraySize();
-    const int bpi = blocksPerInput();
     const int batch = filterBatchCUDA();
-    const int samplesPerInput = m_outSamplesPerBlock * bpi;
-    int outCount = 0;
-    int pos = 0;
-    int nBlocks = 0;
+    const int samplesPerInput = m_outSamplesPerBlock * blocksPerInput();
+    const int noInputs = static_cast<int>(inputs.size());
 
     // The input blocks of this launch go through the filter bank together, in runs of up
     // to the filter batch: a run is staged contiguously in device memory, upscaled by the
     // whole bank with one pass per filter, and converted to single precision into its
     // place in the trellis input array.
-    while(m_inputQueue->lengthOfQueue() > 0 && pos < req && nBlocks < m_noBlocks)
+    for(int idx = 0; idx < noInputs; idx += batch)
     {
-        int count = 0;
-        while(count < batch && m_inputQueue->lengthOfQueue() > 0 && pos < req && nBlocks < m_noBlocks)
+        const int count = (std::min)(batch, noInputs - idx);
+        for(int i = 0; i < count; i++)
         {
-            double *in = m_inputQueue->pull();
-            cudaError_t err = cudaMemcpy(&m_inStageDevice[static_cast<size_t>(count) * inSize], in, inSize * sizeof(double), cudaMemcpyHostToDevice);
-            m_inputQueue->free(in);
+            cudaError_t err = cudaMemcpy(&m_inStageDevice[static_cast<size_t>(i) * inSize], inputs[idx + i], inSize * sizeof(double), cudaMemcpyHostToDevice);
             if(err != cudaSuccess)
             {
                 fprintf(stderr, "PCMToDSDTrellis: input staging failed (%s)\n", cudaGetErrorString(err));
                 return false;
             }
-            pos += inSize;
-            nBlocks += bpi;
-            count++;
         }
         const double *X = processFilterBankBatchOnDeviceCUDA(m_inStageDevice, count);
         if(X == nullptr)
-        {
-            fprintf(stderr, "PCMToDSDTrellis: filter bank failed on a batch of %d input blocks\n", count);
             return false;
-        }
-        float *oBlk = &m_sSArrayDevice[static_cast<size_t>(samplesPerInput) * outCount];
-        convertCUDADoubleToFloatNoSync(X, oBlk, samplesPerInput * count);
-        outCount += count;
+        convertCUDADoubleToFloatNoSync(X, &m_sSArrayDevice[static_cast<size_t>(samplesPerInput) * idx], samplesPerInput * count);
     }
+    return true;
+}
 
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::runTrellisCUDA(int noBlocks)
+{
+    return runSDMTrellis_V2(m_sdmTrellisGPU, m_sSArrayDevice, m_sdmTOutputGPU, noBlocks, m_is32Lane);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::findSplicesCUDA(int noBlocks)
+{
+    return sdmTrellisCUDAFindSplices(m_sdmTrellisGPU, m_sdmTOutputGPU, noBlocks);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::packCUDA(int noBytes, std::vector<uint8_t *>& outputs)
+{
+    std::vector<uint8_t> outputCPUA((static_cast<size_t>(m_noBlocks) * m_outSamplesPerBlock) / 8);
+    std::vector<uint8_t> outputCPUB((static_cast<size_t>(m_noBlocks) * m_outSamplesPerBlock) / 8);
+    sdmTrellisCUDAPack(m_sdmTrellisGPU, m_sdmTOutputGPU, outputCPUA.data(), noBytes, isLSB());
+    return sdmTrellisCUDAPackByBlock(m_sdmTrellisGPU, m_sdmTOutputGPU, m_outputGPU, noBytes, isLSB(), outputs,
+        m_outputQueue->arraySize(), outputCPUB.data());
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::processSDMTrellisCUDA(std::vector<uint8_t *>& oPtrVector, int& noInputs, const char *&stage)
+{
+    const int req = inputRequired();
+    const int bpi = blocksPerInput();
+    std::vector<double *> inputs;
+    int pos = 0;
+    int nBlocks = 0;
+
+    while(m_inputQueue->lengthOfQueue() > 0 && pos < req && nBlocks < m_noBlocks)
+    {
+        inputs.push_back(pullInput());
+        pos += m_inputQueue->arraySize();
+        nBlocks += bpi;
+    }
+    noInputs = static_cast<int>(inputs.size());
+
+    stage = "the filter bank";
+    const bool res = upscaleCUDA(inputs);
+    for(size_t idx = 0; idx < inputs.size(); idx++)
+    {
+        m_inputQueue->free(inputs[idx]);
+    }
+    if(!res)
+        return false;
+
+    stage = "making room for the output";
     int outNoSamples = nBlocks * m_outSamplesPerBlock;
     nBlocks = sdmTrellisCUDACalcBlockSize(m_sdmTrellisGPU, outNoSamples);
-    if(nBlocks < 0)
-    {
-        fprintf(stderr, "PCMToDSDTrellis: block size calculation failed for %d samples\n", outNoSamples);
-        return false;
-    }
-    if(!reallocIfRequiredSDMTrellisCUDABlockOuput(m_sdmTrellisGPU, m_sdmTOutputGPU))
-    {
-        fprintf(stderr, "PCMToDSDTrellis: trellis output allocation failed\n");
-        return false;
-    }
-
-    if(!runSDMTrellis_V2(m_sdmTrellisGPU, m_sSArrayDevice, m_sdmTOutputGPU, nBlocks, m_is32Lane))
-    {
-        fprintf(stderr, "PCMToDSDTrellis: trellis run failed on %d blocks\n", nBlocks);
-        return false;
-    }
-    if(!sdmTrellisCUDAFindSplices(m_sdmTrellisGPU, m_sdmTOutputGPU, nBlocks))
-    {
-        fprintf(stderr, "PCMToDSDTrellis: splice search failed on %d blocks\n", nBlocks);
-        return false;
-    }
-
-    for(int idx = 0; idx < outCount; idx++)
-    {
-        uint8_t *oBuffer = m_outputQueue->get();
-        if(oBuffer == nullptr)
-            return false;
-        oPtrVector.push_back(oBuffer);
-    }
-
-    uint8_t *outputCPUA = new uint8_t [ (m_noBlocks * m_outSamplesPerBlock) / 8 ];
-    uint8_t *outputCPUB = new uint8_t [ (m_noBlocks * m_outSamplesPerBlock) / 8 ];
-    sdmTrellisCUDAPack(m_sdmTrellisGPU, m_sdmTOutputGPU, outputCPUA, outNoSamples / 8, isLSB());
-
-    if(!sdmTrellisCUDAPackByBlock(m_sdmTrellisGPU, m_sdmTOutputGPU, m_outputGPU, outNoSamples / 8, 
-        isLSB(), oPtrVector, m_outputQueue->arraySize(), outputCPUB))
+    if(nBlocks < 0 || !reallocIfRequiredSDMTrellisCUDABlockOuput(m_sdmTrellisGPU, m_sdmTOutputGPU))
         return false;
 
-    delete [] outputCPUA;
-    delete [] outputCPUB;
-    return true;
+    // A run that failed leaves its input and the state of the trellis as they were.
+    stage = "the trellis";
+    if(!runTrellisCUDA(nBlocks) && !runTrellisCUDA(nBlocks))
+        return false;
+
+    stage = "the splice search";
+    if(!findSplicesCUDA(nBlocks))
+        return false;
+
+    stage = "packing";
+    for(int idx = 0; idx < noInputs; idx++)
+    {
+        oPtrVector.push_back(m_outputQueue->get());
+    }
+    return packCUDA(outNoSamples / 8, oPtrVector);
 }
 
 //-------------------------------------------------------------------------------------------
@@ -612,6 +633,12 @@ bool PCMToDSDTrellis::restartStages()
     }
     if(!restartFilterBank(recent))
         return false;
+#if defined(OMEGA_CUDA)
+    if(m_computeMethod == e_computeMethodCUDA)
+    {
+        return cudaMemcpy(&m_sdmTrellisGPU->trellis, &m_startTrellisCUDA, sizeof(SDMTrellisDataCUDA), cudaMemcpyHostToDevice) == cudaSuccess;
+    }
+#endif
 #if defined(OMEGA_MACOSX)
     if(m_computeMethod == e_computeMethodMetal)
     {
@@ -676,8 +703,7 @@ void PCMToDSDTrellis::sdmTrellisMain()
 #if defined(OMEGA_CUDA)
             if(m_computeMethod == e_computeMethodCUDA)
             {
-                processSDMTrellisCUDA(oPtrVector);
-                res = true;
+                res = processSDMTrellisCUDA(oPtrVector, noInputs, stage);
             }
             else
 #endif

@@ -4,7 +4,7 @@
 
 - Running.
 - Machine: MacBookPro-M1Pro.
-- Steps done: 0 to 5. Next: 6.
+- Steps done: 0 to 6. Next: 7.
 - Step 0 counts: gate A 47 passed, 1 failed (below); gate B 57 + 14 + 26 passed, 16 skipped (8 lane SIMD).
 - Known failure, not a fault: PCM2DSDProcessor.runProcessorDSD64_192kHz_ContinuousParts opens
   D:\Development\Temp\dsd\chopin1.wav, which only Stuart's Windows machine has.
@@ -58,3 +58,13 @@
 - The failure tests spoil the input of the failing filter bank with 1.0e6, so they do show that it is remade.
 - On CUDA a failed pass is still lost, as before; that is step 6.
 - Gates: A 83 passed, the known failure. E 13 passed.
+
+## Step 6 - the same for CUDA (2026-12-29)
+
+- NOT COMPILED WITH CUDA AND NOT RUN. Checked by reading, and the CUDA branches of PCMToDSD.cxx,
+  PCMToDSDTrellis.cxx and the test pass a syntax and type check against a stub cuda_runtime.h.
+- Stuart, on a CUDA machine: --gtest_filter='PCMToDSDTrellis.*' (failure_CUDA is new).
+- A pass now takes its input blocks from the queue first and then works on them, as Metal does. Remaking the
+  filter bank frees the old one first, as the GPU may not have room for two. outputCPUA and outputCPUB are
+  vectors, so they no longer leak.
+- Gate A: 83 passed, the known failure (CPU and Metal: unchanged).

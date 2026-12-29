@@ -633,6 +633,36 @@ bool PCMToDSD::setFilterBatchCUDA(int maxBatch)
 
 //-------------------------------------------------------------------------------------------
 #endif
+#if defined(OMEGA_CUDA)
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSD::remakeFilterBankCUDA()
+{
+    // All of the old ones go first: there may be no memory for two banks.
+    for(auto& filter : m_filtersCUDA)
+    {
+        if(filter.second != NULL)
+        {
+            FIRConvAddOverlapCUDA_Free(filter.second);
+            filter.second = NULL;
+        }
+    }
+    for(auto& filter : m_filtersCUDA)
+    {
+        int coeffLen;
+        double *coeff = getFIRFilterFromDB(filter.first, coeffLen);
+        if(coeff == NULL)
+            return false;
+        filter.second = FIRConvAddOverlapCUDA_InitBatch(coeff, coeffLen, filterBlockSize(filter.first), m_filterBatchCUDA);
+        delete [] coeff;
+        if(filter.second == NULL)
+            return false;
+    }
+    return !m_filtersCUDA.isEmpty();
+}
+
+//-------------------------------------------------------------------------------------------
+#endif
 //-------------------------------------------------------------------------------------------
 
 bool PCMToDSD::restartFilterBank(const std::vector<const double *>& recent)
@@ -651,6 +681,20 @@ bool PCMToDSD::restartFilterBank(const std::vector<const double *>& recent)
         {
             const std::vector<float> x(in, in + noInputSamples());
             if(processFilterBankBatchMetal(x.data(), 1) == NULL)
+                return false;
+        }
+        return true;
+    }
+#endif
+#if defined(OMEGA_CUDA)
+    if(m_computeMethod == e_computeMethodCUDA)
+    {
+        if(!remakeFilterBankCUDA())
+            return false;
+        for(const double *in : recent)
+        {
+            // Waits for the device, and so finds its errors.
+            if(!processFilterBankCUDA(in, m_fbOutput.get()))
                 return false;
         }
         return true;

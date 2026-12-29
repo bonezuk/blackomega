@@ -179,6 +179,9 @@ class ENGINE_EXPORT PCMToDSD
         virtual int filterBatchForBudgetCUDA(int wanted) const;
         // Recreates the CUDA filter bank (made by init) for batches of up to maxBatch blocks.
         virtual bool setFilterBatchCUDA(int maxBatch);
+        // Makes the filters again for the same batch. On failure some are missing (NULL) and the
+        // bank must not be used until another call makes them all.
+        virtual bool remakeFilterBankCUDA();
 #endif
         // Makes the filters of the bank anew, after a failure that can have left anything in what
         // they carry from block to block, and feeds them recent, the last input blocks, the oldest
