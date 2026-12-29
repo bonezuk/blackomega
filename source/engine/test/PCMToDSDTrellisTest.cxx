@@ -804,3 +804,152 @@ TEST(PCMToDSDTrellis, baseFrequency_CPU)
 }
 
 //-------------------------------------------------------------------------------------------
+#if defined(OMEGA_MACOSX)
+//-------------------------------------------------------------------------------------------
+// Metal
+//-------------------------------------------------------------------------------------------
+
+class PCMToDSDTrellisMetalAccess : public engine::PCMToDSDTrellis
+{
+	public:
+		PCMToDSDTrellisMetalAccess() : engine::PCMToDSDTrellis(engine::PCMToDSD::e_computeMethodMetal) {}
+
+		static void defaults(int dsdTimes, int noChannels, int noCores, double gigabytes, int& noBlocks, int& samples, bool& isLow)
+		{
+			// 24 blocks per core: see sdmTrellisMetalQueryBlockDimensions.
+			defaultsForMetal(dsdTimes, noChannels, (24 * noCores) / noChannels, static_cast<size_t>(gigabytes * 1073741824.0),
+				noBlocks, samples, isLow);
+		}
+
+		int filterBatch() const { return m_filterBatchMetal; }
+
+		bool filterBank(const std::vector<float>& in, int noBlocks, std::vector<float>& out)
+		{
+			const FIRConvMetalBuffer *X = processFilterBankBatchMetal(in.data(), noBlocks);
+			out.resize(static_cast<size_t>(noOutputSamples()) * noBlocks);
+			return X != nullptr && FIRConvAddOverlapMetal_CopyToHost(X, out.data(), out.size());
+		}
+};
+
+#define SKIP_WITHOUT_METAL() \
+	if(!engine::PCMToDSDTrellis::isComputeMethodAvailable(engine::PCMToDSD::e_computeMethodMetal)) \
+	{ \
+		GTEST_SKIP() << "No GPU for Metal"; \
+	}
+
+//-------------------------------------------------------------------------------------------
+
+TEST(PCMToDSDTrellis, choosesPathsAndBlocks)
+{
+	const int c_rates[5] = { 64, 128, 256, 512, 1024 };
+	const int c_samples[5] = { 131072, 131072, 262144, 262144, 524288 };
+	// For each rate: the number of blocks, and whether there are 16 paths instead of 32.
+	const struct { int noChannels, noCores; double gigabytes; int noBlocks[5]; bool isLow[5]; } c_cases[] = {
+		// The M1 Pro of the measurements, whose Metal recommends about 12 of its 16 GB.
+		{ 2, 16, 11.8, { 32, 64, 128, 256, 512 }, { false, false, false, false, true } },
+		{ 1, 16, 11.8, { 32, 64, 128, 256, 512 }, { false, false, false, false, true } },
+		{ 6, 16, 11.8, { 32, 64, 128, 256, 128 }, { false, true, true, true, true } },
+		{ 2, 8, 5.3, { 32, 64, 128, 256, 256 }, { false, false, false, true, true } },
+		{ 1, 8, 5.3, { 32, 64, 128, 256, 512 }, { false, false, false, false, true } },
+		{ 2, 10, 11.8, { 32, 64, 128, 256, 512 }, { false, false, false, true, true } },
+		{ 2, 32, 48.0, { 32, 64, 128, 256, 512 }, { false, false, false, false, true } },
+		{ 6, 32, 48.0, { 32, 64, 128, 256, 512 }, { false, false, false, true, true } },
+		{ 6, 8, 5.3, { 32, 64, 128, 128, 64 }, { true, true, true, true, true } } };
+	for(const auto& c : c_cases)
+	{
+		for(int i = 0; i < 5; i++)
+		{
+			SCOPED_TRACE(::testing::Message() << c.noChannels << " channels, " << c.noCores << " cores, DSD" << c_rates[i]);
+			int noBlocks = 0, samples = 0;
+			bool isLow = false;
+			PCMToDSDTrellisMetalAccess::defaults(c_rates[i], c.noChannels, c.noCores, c.gigabytes, noBlocks, samples, isLow);
+			EXPECT_EQ(noBlocks, c.noBlocks[i]);
+			EXPECT_EQ(samples, c_samples[i]);
+			EXPECT_EQ(isLow, c.isLow[i]);
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+// PCMUpscale and the plain PCMToDSD cannot do it, and must not say so.
+
+TEST(PCMToDSDTrellis, onlyTheTrellisHasMetal)
+{
+	EXPECT_FALSE(engine::PCMToDSD::isComputeMethodAvailable(engine::PCMToDSD::e_computeMethodMetal));
+	EXPECT_FALSE(engine::PCMUpscale::isComputeMethodAvailable(engine::PCMToDSD::e_computeMethodMetal));
+	engine::PCMUpscale upscale(engine::PCMToDSD::e_computeMethodMetal);
+	EXPECT_EQ(upscale.computeMethod(), engine::PCMToDSD::e_computeMethodCPU);
+	engine::PCMToDSDTrellis trellis(engine::PCMToDSD::e_computeMethodMetal);
+	const bool isMetal = engine::PCMToDSDTrellis::isComputeMethodAvailable(engine::PCMToDSD::e_computeMethodMetal);
+	EXPECT_EQ(trellis.computeMethod(), isMetal ? engine::PCMToDSD::e_computeMethodMetal : engine::PCMToDSD::e_computeMethodCPU);
+}
+
+//-------------------------------------------------------------------------------------------
+// The filter bank against that of the CPU, in calls of different numbers of blocks.
+
+static void testFilterBankMetal(int inputFrequency, int dsdTimes)
+{
+	PCMToDSDTrellisMetalAccess metal;
+	// init makes the filters only.
+	ASSERT_TRUE(metal.init(inputFrequency, dsdTimes, true));
+	engine::PCMUpscale upscale(engine::PCMToDSD::e_computeMethodCPU);
+	ASSERT_TRUE(upscale.init(inputFrequency, dsdTimes));
+	const int noIn = metal.noInputSamples(), noOut = metal.noOutputSamples();
+	ASSERT_EQ(upscale.noInputSamples(), noIn);
+	ASSERT_EQ(upscale.noOutputSamples(), noOut);
+	const int batch = metal.filterBatch();
+	// Every filter delays the signal by half a block, so the first 5 at DSD1024 are silent.
+	const int noBlocks = (std::max)((batch * 2) + 1, 12);
+
+	std::vector<double> in(static_cast<size_t>(noIn) * noBlocks);
+	uint32_t random = 1;
+	for(size_t i = 0; i < in.size(); i++)
+	{
+		random ^= random << 13;
+		random ^= random >> 17;
+		random ^= random << 5;
+		in[i] = 0.4 * sin(2.0 * c_sinePi * 1000.0 * static_cast<double>(i) / inputFrequency) + 0.1 * static_cast<double>(static_cast<int32_t>(random)) / 2147483648.0;
+	}
+	int noOutput = 0;
+	QSharedPointer<double> expected = upscale.upscale(in.data(), static_cast<int>(in.size()), noOutput);
+	ASSERT_FALSE(expected.isNull());
+
+	double sumError = 0.0, sumSignal = 0.0;
+	int done = 0;
+	for(int call = 0; done < noBlocks; call++)
+	{
+		const int noCall = (call == 1) ? 1 : (std::min)(batch, noBlocks - done);
+		const std::vector<float> part(in.begin() + static_cast<size_t>(noIn) * done, in.begin() + static_cast<size_t>(noIn) * (done + noCall));
+		std::vector<float> out;
+		ASSERT_TRUE(metal.filterBank(part, noCall, out));
+		const double *want = expected.get() + (static_cast<size_t>(noOut) * done);
+		for(size_t i = 0; i < out.size(); i++)
+		{
+			const double d = static_cast<double>(out[i]) - want[i];
+			sumError += d * d;
+			sumSignal += want[i] * want[i];
+		}
+		done += noCall;
+	}
+	// The tone and the noise did come through.
+	ASSERT_GT(sumSignal / static_cast<double>(static_cast<size_t>(noOut) * noBlocks), 0.01);
+	const double db = 10.0 * log10(sumError / sumSignal);
+	printf("filter bank %d Hz to DSD%d, batch %d: %.1f dB from the CPU's\n", inputFrequency, dsdTimes, batch, db);
+	EXPECT_LT(db, -110.0);
+}
+
+TEST(PCMToDSDTrellis, filterBank_Metal)
+{
+	SKIP_WITHOUT_METAL();
+	for(int frequency : { 44100, 48000, 88200, 96000, 176400, 192000 })
+	{
+		testFilterBankMetal(frequency, 64);
+	}
+	testFilterBankMetal(44100, 256);
+	testFilterBankMetal(44100, 1024);
+	testFilterBankMetal(192000, 1024);
+}
+
+//-------------------------------------------------------------------------------------------
+#endif
+//-------------------------------------------------------------------------------------------

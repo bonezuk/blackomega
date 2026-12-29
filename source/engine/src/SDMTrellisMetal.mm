@@ -213,6 +213,13 @@ int sdmTrellisMetalQueryBlockDimensions(int noChannels, SDMTrellisMetalPaths pat
 }
 
 //-------------------------------------------------------------------------------------------
+
+size_t sdmTrellisMetalRecommendedMemory()
+{
+	return isSDMTrellisMetalAvailable() ? static_cast<size_t>(omegaMetalDevice().recommendedMaxWorkingSetSize) : 0;
+}
+
+//-------------------------------------------------------------------------------------------
 // Set-up on the CPU
 //-------------------------------------------------------------------------------------------
 

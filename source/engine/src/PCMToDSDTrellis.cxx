@@ -45,13 +45,41 @@ PCMToDSDTrellis::PCMToDSDTrellis(PCMToDSD::ComputeMethod computeMethod) : PCMToD
     m_sSArrayHost(nullptr),
     m_sdmTrellisBlock(),
     m_outputCPU(nullptr)
-{}
+{
+    // The base class does not know Metal and has chosen the CPU.
+    if(computeMethod == e_computeMethodMetal && isComputeMethodAvailable(computeMethod))
+    {
+        m_computeMethod = computeMethod;
+    }
+}
 
 //-------------------------------------------------------------------------------------------
 
 PCMToDSDTrellis::~PCMToDSDTrellis()
 {
     PCMToDSDTrellis::done();
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::isComputeMethodAvailable(ComputeMethod method)
+{
+    if(method == e_computeMethodMetal)
+    {
+#if defined(OMEGA_MACOSX)
+        return isSDMTrellisMetalAvailable() && FIRConvAddOverlapMetal_IsAvailable();
+#else
+        return false;
+#endif
+    }
+    return PCMToDSD::isComputeMethodAvailable(method);
+}
+
+//-------------------------------------------------------------------------------------------
+
+PCMToDSD::ComputeMethod PCMToDSDTrellis::computeMethod() const
+{
+    return m_computeMethod;
 }
 
 //-------------------------------------------------------------------------------------------
@@ -441,6 +469,18 @@ bool PCMToDSDTrellis::startThreads()
 void PCMToDSDTrellis::setDefaultForTrellis(int noChannels)
 {
     int max32 = 0;
+
+    m_order = c_defaultTrellisOrder;
+#if defined(OMEGA_MACOSX)
+    if(m_computeMethod == e_computeMethodMetal)
+    {
+        max32 = sdmTrellisMetalQueryBlockDimensions(noChannels, e_sdmMetalPathsHigh);
+        defaultsForMetal(m_dsdTimes, noChannels, max32, sdmTrellisMetalRecommendedMemory(), m_noBlocks, m_outSamplesPerBlock, m_is32Lane);
+        fprintf(stdout, "Trellis: Metal rate=%d order=%d outSamplesPerBlock=%d noBlocks=%d paths=%d max32=%d\n", m_dsdTimes, m_order,
+            m_outSamplesPerBlock, m_noBlocks, m_is32Lane ? 16 : 32, max32);
+        return;
+    }
+#endif
 #if defined(OMEGA_CUDA)
     if(m_computeMethod == e_computeMethodCUDA)
     {
@@ -476,7 +516,6 @@ void PCMToDSDTrellis::setDefaultForTrellis(int noChannels)
         m_noBlocks = QThreadPool::globalInstance()->maxThreadCount() / noChannels;
         m_is32Lane = true;
     }
-    m_order = c_defaultTrellisOrder;
     m_outSamplesPerBlock = c_defaultOutSamplesPerBlock;
     if(m_dsdTimes == 256 || m_dsdTimes == 512)
     {
@@ -490,6 +529,60 @@ void PCMToDSDTrellis::setDefaultForTrellis(int noChannels)
         m_outSamplesPerBlock, m_noBlocks, (m_is32Lane) ? 1 : 0, max32);
 }
 
+#if defined(OMEGA_MACOSX)
+//-------------------------------------------------------------------------------------------
+// The numbers of blocks are multiples of blocksPerInput(), which is at most 4.
+//-------------------------------------------------------------------------------------------
+
+void PCMToDSDTrellis::defaultsForMetal(int dsdTimes, int noChannels, int blocksHigh, size_t memory, int& noBlocks,
+    int& outSamplesPerBlock, bool& is32Lane)
+{
+    // blocksHigh must be this large for 32 paths, so that converting all channels takes at most
+    // 60% of the time of the GPU. An M1 Pro with 16 cores has 192 for stereo. 0: always 16 paths.
+    int minForHigh;
+
+    switch(dsdTimes)
+    {
+        case 128:
+            noBlocks = 64;
+            outSamplesPerBlock = c_defaultOutSamplesPerBlock;
+            minForHigh = 71;
+            break;
+        case 256:
+            noBlocks = 128;
+            outSamplesPerBlock = 2 * c_defaultOutSamplesPerBlock;
+            minForHigh = 90;
+            break;
+        case 512:
+            noBlocks = 256;
+            outSamplesPerBlock = 2 * c_defaultOutSamplesPerBlock;
+            minForHigh = 135;
+            break;
+        case 1024:
+            noBlocks = 512;
+            outSamplesPerBlock = 4 * c_defaultOutSamplesPerBlock;
+            minForHigh = 0;
+            break;
+        case 64:
+        default:
+            noBlocks = 32;
+            outSamplesPerBlock = c_defaultOutSamplesPerBlock;
+            minForHigh = 52;
+            break;
+    }
+    is32Lane = (minForHigh == 0 || blocksHigh < minForHigh);
+
+    // The upscaled input of all channels gets at most a quarter of the memory.
+    const size_t c_minBlocks = 64;
+    const size_t perBlock = static_cast<size_t>(outSamplesPerBlock) * sizeof(float) * static_cast<size_t>((std::max)(noChannels, 1));
+    while(static_cast<size_t>(noBlocks) > c_minBlocks && (static_cast<size_t>(noBlocks) * perBlock) > (memory / 4))
+    {
+        noBlocks >>= 1;
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+#endif
 //-------------------------------------------------------------------------------------------
 
 bool PCMToDSDTrellis::initInterleaved(int inputFrequency, int dsdTimes, CodecDataType dataType, int channelIndex, int noChannels)

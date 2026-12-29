@@ -21,6 +21,9 @@
 #include "engine/inc/FFTRadix2Cuda.h"
 #include "engine/inc/FIRConvolutionAddOverlapCUDA.h"
 #endif
+#if defined(OMEGA_MACOSX)
+#include "engine/inc/FIRConvolutionAddOverlapMetal.h"
+#endif
 
 //-------------------------------------------------------------------------------------------
 namespace omega
@@ -35,7 +38,9 @@ class ENGINE_EXPORT PCMToDSD
         typedef enum
         {
             e_computeMethodCPU = 0,
-            e_computeMethodCUDA = 1
+            e_computeMethodCUDA = 1,
+            // Apple GPUs. PCMToDSDTrellis only: see its isComputeMethodAvailable.
+            e_computeMethodMetal = 2
         } ComputeMethod;
 
     public:
@@ -110,6 +115,11 @@ class ENGINE_EXPORT PCMToDSD
         // Most input blocks the CUDA filter bank takes in one call; 1 until setFilterBatchCUDA.
         int m_filterBatchCUDA;
 #endif
+#if defined(OMEGA_MACOSX)
+        QVector<QPair<FIRFilterType, FIRConvAddOverlapMetal_Data *> > m_filtersMetal;
+        // Most input blocks the Metal filter bank takes in one call.
+        int m_filterBatchMetal;
+#endif
 
         int m_available;
         // Number of channels in multiplexed input passed to push
@@ -167,6 +177,16 @@ class ENGINE_EXPORT PCMToDSD
         virtual int filterBatchForBudgetCUDA(int wanted) const;
         // Recreates the CUDA filter bank (made by init) for batches of up to maxBatch blocks.
         virtual bool setFilterBatchCUDA(int maxBatch);
+#endif
+#if defined(OMEGA_MACOSX)
+        // Makes the Metal filter bank, in place of the one there is, if any. That one stays if
+        // it fails.
+        virtual bool initFilterBankMetal(const QVector<FIRFilterType>& types);
+        virtual void freeFilterBankMetal();
+        // The bank over noBlocks consecutive input blocks in host memory, at most
+        // m_filterBatchMetal of them. Does not wait for the GPU. The output belongs to the
+        // last filter. NULL on failure.
+        virtual const FIRConvMetalBuffer *processFilterBankBatchMetal(const float *in, int noBlocks);
 #endif
 
         virtual bool startThreads();

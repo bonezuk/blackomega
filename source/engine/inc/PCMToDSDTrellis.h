@@ -8,6 +8,9 @@
 #if defined(OMEGA_CUDA)
 #include "engine/inc/SDMTrellisCUDA.h"
 #endif
+#if defined(OMEGA_MACOSX)
+#include "engine/inc/SDMTrellisMetal.h"
+#endif
 
 //-------------------------------------------------------------------------------------------
 namespace omega
@@ -33,6 +36,10 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         PCMToDSDTrellis();
         PCMToDSDTrellis(PCMToDSD::ComputeMethod computeMethod);
         virtual ~PCMToDSDTrellis();
+
+        // As that of PCMToDSD, and Metal as well.
+        static bool isComputeMethodAvailable(ComputeMethod method);
+        ComputeMethod computeMethod() const;
 
         virtual bool initInterleaved(int inputFrequency, int dsdTimes, CodecDataType dataType, int channelIndex, int noChannels);
 
@@ -93,6 +100,13 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         virtual bool startThreads();
 
         virtual void setDefaultForTrellis(int noChannels);
+#if defined(OMEGA_MACOSX)
+        // The blocks of a pass and the number of paths with Metal. blocksHigh is what
+        // sdmTrellisMetalQueryBlockDimensions(noChannels, e_sdmMetalPathsHigh) gives, and memory
+        // is sdmTrellisMetalRecommendedMemory(). is32Lane is true for 16 paths.
+        static void defaultsForMetal(int dsdTimes, int noChannels, int blocksHigh, size_t memory, int& noBlocks,
+            int& outSamplesPerBlock, bool& is32Lane);
+#endif
         virtual int requiredMultipler() const;
         int reservedOutputBytes() const;
 };

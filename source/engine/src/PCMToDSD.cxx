@@ -25,6 +25,14 @@ typedef struct
     int times;
 } DSDFilterInfo;
 
+#if defined(OMEGA_MACOSX)
+// The memory for the Metal filter bank of one channel. A larger batch is hardly faster: 32 blocks
+// at DSD64 instead of the 8 that fit save 0.2% of real time.
+constexpr size_t c_filterBankMemoryMetal = static_cast<size_t>(256) << 20;
+// The input blocks to spread evenly over the batches.
+constexpr int c_filterBankBlocksMetal = 32;
+#endif
+
 const DSDFilterInfo c_filterDescriptions[12] = {
     { e_lpHalf_DSD0_5, 1024, 0 }, // 0
     { e_lpHalf_DSD1, 2048, 1 },   // 1
@@ -53,6 +61,10 @@ PCMToDSD::PCMToDSD(): m_computeMethod(e_computeMethodCPU),
     m_filtersCUDA(),
     m_fbOutput(),
     m_filterBatchCUDA(1),
+#endif
+#if defined(OMEGA_MACOSX)
+    m_filtersMetal(),
+    m_filterBatchMetal(1),
 #endif
     m_available(0),
     m_noChannels(1),
@@ -97,6 +109,10 @@ PCMToDSD::PCMToDSD(ComputeMethod computeMethod) : m_computeMethod(computeMethod)
 	m_filtersCUDA(),
 	m_fbOutput(),
 	m_filterBatchCUDA(1),
+#endif
+#if defined(OMEGA_MACOSX)
+    m_filtersMetal(),
+    m_filterBatchMetal(1),
 #endif
 	m_available(0),
 	m_noChannels(1),
@@ -245,6 +261,9 @@ void PCMToDSD::done()
     m_fbOutput.clear();
     m_filterBatchCUDA = 1;
 #endif
+#if defined(OMEGA_MACOSX)
+    freeFilterBankMetal();
+#endif
 }
 
 //-------------------------------------------------------------------------------------------
@@ -274,7 +293,17 @@ bool PCMToDSD::init(int inputFrequency, int dsdTimes, bool isLSB)
         idx++;
     }
 
-    res = true;
+#if defined(OMEGA_MACOSX)
+    if(m_computeMethod == e_computeMethodMetal)
+    {
+        res = initFilterBankMetal(filters);
+        filters.clear();
+    }
+    else
+#endif
+    {
+        res = !filters.isEmpty();
+    }
     for(auto ppI = filters.begin(); ppI != filters.end() && res; ppI++)
     {
         int coeffLen;
@@ -312,11 +341,6 @@ bool PCMToDSD::init(int inputFrequency, int dsdTimes, bool isLSB)
             }
         }
     }
-    if(filters.isEmpty())
-    {
-        res = false;
-    }
-
     if(res)
     {
         if(m_computeMethod == e_computeMethodCPU)
@@ -336,7 +360,7 @@ bool PCMToDSD::init(int inputFrequency, int dsdTimes, bool isLSB)
             m_fbOutput = pBuffer;
         }
 #endif
-        else
+        else if(m_computeMethod != e_computeMethodMetal)
         {
             res = false;
         }
@@ -455,6 +479,12 @@ bool PCMToDSD::process(const double *in, uint8_t *out)
     }
     else
 #endif
+    if(m_computeMethod != e_computeMethodCPU)
+    {
+        // Metal is for PCMToDSDTrellis, which has no use for this.
+        return false;
+    }
+    else
     {
         X = m_buffers.at(m_filters.size() - 1).get();
         processFilterBankCPU(in, X);
@@ -603,6 +633,81 @@ bool PCMToDSD::setFilterBatchCUDA(int maxBatch)
 
 //-------------------------------------------------------------------------------------------
 #endif
+#if defined(OMEGA_MACOSX)
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSD::initFilterBankMetal(const QVector<FIRFilterType>& types)
+{
+    QVector<int> firSizes, outputSizes;
+    for(const auto& type : types)
+    {
+        const int blockSize = filterBlockSize(type);
+        firSizes.append(blockSize + 1);
+        outputSizes.append(blockSize);
+    }
+    const int batch = FIRConvAddOverlapMetal_BatchForBudget(firSizes.constData(), outputSizes.constData(), firSizes.size(),
+        c_filterBankBlocksMetal, c_filterBankMemoryMetal);
+
+    QVector<QPair<FIRFilterType, FIRConvAddOverlapMetal_Data *> > filters;
+    bool res = !types.isEmpty();
+    for(int i = 0; i < types.size() && res; i++)
+    {
+        int coeffLen;
+        double *coeff = getFIRFilterFromDB(types.at(i), coeffLen);
+
+        res = false;
+        if(coeff != NULL)
+        {
+            FIRConvAddOverlapMetal_Data *pFilter = FIRConvAddOverlapMetal_InitBatch(coeff, coeffLen, outputSizes.at(i), batch);
+            if(pFilter != NULL)
+            {
+                filters.append(qMakePair(types.at(i), pFilter));
+                res = true;
+            }
+            delete [] coeff;
+        }
+    }
+    if(res)
+    {
+        m_filtersMetal.swap(filters);
+        m_filterBatchMetal = batch;
+    }
+    // The bank there was, or as much as there is of the new one.
+    for(auto& filter : filters)
+    {
+        FIRConvAddOverlapMetal_Free(filter.second);
+    }
+    return res;
+}
+
+//-------------------------------------------------------------------------------------------
+
+void PCMToDSD::freeFilterBankMetal()
+{
+    for(auto& filter : m_filtersMetal)
+    {
+        FIRConvAddOverlapMetal_Free(filter.second);
+    }
+    m_filtersMetal.clear();
+    m_filterBatchMetal = 1;
+}
+
+//-------------------------------------------------------------------------------------------
+
+const FIRConvMetalBuffer *PCMToDSD::processFilterBankBatchMetal(const float *in, int noBlocks)
+{
+    if(in == NULL || noBlocks < 1 || noBlocks > m_filterBatchMetal || m_filtersMetal.isEmpty())
+        return NULL;
+    const FIRConvMetalBuffer *X = FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_HostToDevice(in, noBlocks, m_filtersMetal.at(0).second);
+    for(int idx = 1; idx < m_filtersMetal.size() && X != NULL; idx++)
+    {
+        X = FIRConvAddOverlapMetal_OctaveUpscale_ProcessBatch_Device(X, noBlocks, m_filtersMetal.at(idx).second);
+    }
+    return X;
+}
+
+//-------------------------------------------------------------------------------------------
+#endif
 //-------------------------------------------------------------------------------------------
 
 bool PCMToDSD::isLSB() const
@@ -619,6 +724,13 @@ int PCMToDSD::noFilters() const
     if(m_computeMethod == e_computeMethodCUDA)
     {
         num = m_filtersCUDA.size();
+    }
+    else
+#endif
+#if defined(OMEGA_MACOSX)
+    if(m_computeMethod == e_computeMethodMetal)
+    {
+        num = m_filtersMetal.size();
     }
     else
 #endif
@@ -640,6 +752,16 @@ FIRFilterType PCMToDSD::filterTypeAtIndex(int idx) const
         if(idx >= 0 && idx < m_filtersCUDA.size())
         {
             type = m_filtersCUDA.at(idx).first;
+        }
+    }
+    else
+#endif
+#if defined(OMEGA_MACOSX)
+    if(m_computeMethod == e_computeMethodMetal)
+    {
+        if(idx >= 0 && idx < m_filtersMetal.size())
+        {
+            type = m_filtersMetal.at(idx).first;
         }
     }
     else

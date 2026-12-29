@@ -162,6 +162,9 @@ ENGINE_EXPORT int sdmTrellisMetalBlockOutputSize(const SDMTrellisBlockDataMetal 
    noticeably more samples in the same time. -1 without a GPU or without channels. */
 ENGINE_EXPORT int sdmTrellisMetalQueryBlockDimensions(int noChannels, SDMTrellisMetalPaths paths);
 
+/* The memory in bytes that Metal recommends this program not to exceed on the GPU, 0 without one. */
+ENGINE_EXPORT size_t sdmTrellisMetalRecommendedMemory();
+
 /* See SDMTrellis::integratorInvariant. */
 ENGINE_EXPORT double sdmTrellisMetalIntegratorInvariant(const SDMTrellisDataMetal *pData);
 
