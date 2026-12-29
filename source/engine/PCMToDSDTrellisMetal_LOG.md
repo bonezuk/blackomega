@@ -2,9 +2,9 @@
 
 ## STATE
 
-- Running.
+- DONE.
 - Machine: MacBookPro-M1Pro.
-- Steps done: 0 to 7. Next: 8.
+- Steps done: 0 to 8. Next: none. Gate A in Debug was stopped part way by Stuart (step 8).
 - Step 0 counts: gate A 47 passed, 1 failed (below); gate B 57 + 14 + 26 passed, 16 skipped (8 lane SIMD).
 - Known failure, not a fault: PCM2DSDProcessor.runProcessorDSD64_192kHz_ContinuousParts opens
   D:\Development\Temp\dsd\chopin1.wav, which only Stuart's Windows machine has.
@@ -83,3 +83,11 @@
 - 10 minutes of stereo after the fix: DSD512 1447 to 1465 MB, 2.0 times real time; DSD1024 4075 to 4109 MB, 1.65
   times. No silent pass. 50 set-ups, 10th to 50th: DSD1024 1173 to 1191 MB; DSD64 357 to 356 MB.
 - Gates: A 84 passed, the known failure. B 98 passed, 16 skipped.
+
+## Step 8 - final checks (2026-12-29)
+
+- Release, Debug and RelWithDebInfo build, no new warnings in the changed files.
+- Gates, one process at a time: A 84 passed, the known failure. B 98 passed, 16 skipped. C 89 passed, no
+  validation message. D 84 passed, the known failure. E 13 passed.
+- Gate A in Debug NOT FINISHED: stopped at Stuart's request after 24 of 85 tests, all 24 passed. Stuart runs it
+  later, and takes care of the known failure (chopin1.wav).
