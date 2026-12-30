@@ -1,0 +1,31 @@
+#version 460
+#include "firCommon.glsl"
+// Octave upscale: the N / 2 point spectrum of each block, repeated to the bins of N points, which
+// is what zero stuffing does, times the filter's.
+// groups: ceil(Nout / 256) x noBlocks, Nout = N / 2 + 1
+layout(set = 0, binding = 0, std430) readonly buffer Half { vec2 data[]; } Xh;
+layout(set = 0, binding = 1, std430) readonly buffer Filter { vec2 data[]; } H;
+layout(set = 0, binding = 2, std430) writeonly buffer Spectrum { vec2 data[]; } X;
+
+void main()
+{
+	const int k = int(gl_GlobalInvocationID.x);
+	const int b = int(gl_WorkGroupID.y);
+	const int halfN = p.N >> 1;
+	const int quarterN = p.N >> 2;
+	if(k <= halfN)
+	{
+		const int first = b * (quarterN + 1);
+		vec2 v;
+		if(k <= quarterN)
+		{
+			v = Xh.data[first + k];
+		}
+		else
+		{
+			v = Xh.data[first + (halfN - k)];
+			v.y = -v.y;
+		}
+		X.data[(b * (halfN + 1)) + k] = firComplexMultiply(v, H.data[k]);
+	}
+}

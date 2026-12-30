@@ -1,0 +1,18 @@
+#version 460
+#include "firCommon.glsl"
+// Plain mode: the spectrum of each block times the filter's.
+// groups: ceil(Nout / 256) x noBlocks, Nout = N / 2 + 1
+layout(set = 0, binding = 0, std430) readonly buffer Filter { vec2 data[]; } H;
+layout(set = 0, binding = 1, std430) buffer Spectrum { vec2 data[]; } X;
+
+void main()
+{
+	const int k = int(gl_GlobalInvocationID.x);
+	const int b = int(gl_WorkGroupID.y);
+	const int noBins = (p.N >> 1) + 1;
+	if(k < noBins)
+	{
+		const int i = (b * noBins) + k;
+		X.data[i] = firComplexMultiply(X.data[i], H.data[k]);
+	}
+}

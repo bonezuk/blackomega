@@ -1,0 +1,31 @@
+#version 460
+#include "firCommon.glsl"
+// Adds the tail of the block before to each block. The tail of the last one goes to tailOut, for
+// the next call. Needs M - 1 <= L.
+// groups: ceil(L / 256) x (noBlocks + 1); the extra row writes the tail
+layout(set = 0, binding = 0, std430) readonly buffer Y { float data[]; } y;
+layout(set = 0, binding = 1, std430) readonly buffer TailIn { float data[]; } tailIn;
+layout(set = 0, binding = 2, std430) writeonly buffer TailOut { float data[]; } tailOut;
+layout(set = 0, binding = 3, std430) writeonly buffer Out { float data[]; } dst;
+
+void main()
+{
+	const int i = int(gl_GlobalInvocationID.x);
+	const int b = int(gl_WorkGroupID.y);
+	if(b < p.noBlocks)
+	{
+		if(i < p.L)
+		{
+			float v = y.data[(b * p.N) + i] * p.gain;
+			if(i < p.M - 1)
+			{
+				v += (b == 0) ? tailIn.data[i] : (y.data[((b - 1) * p.N) + p.L + i] * p.gain);
+			}
+			dst.data[(b * p.L) + i] = v;
+		}
+	}
+	else if(i < p.M - 1)
+	{
+		tailOut.data[i] = y.data[((p.noBlocks - 1) * p.N) + p.L + i] * p.gain;
+	}
+}

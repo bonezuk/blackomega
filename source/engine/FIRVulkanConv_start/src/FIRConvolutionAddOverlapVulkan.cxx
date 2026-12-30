@@ -1,0 +1,740 @@
+//-------------------------------------------------------------------------------------------
+// FIRConvolutionAddOverlapVulkan.cxx: FIR filtering by FFT overlap-add on the GPU, with VkFFT
+// doing the transforms and our own shaders the rest, like FIRConvolutionAddOverlapCUDA.cu does
+// with cuFFT.
+//
+// The calls return before the GPU has finished. A filter has c_noRuns command buffers, used in
+// turn, each with the number of its last submit: see OmegaVulkanCommon.h. A filter reads the
+// output of another in place. The barrier at the start of each command buffer makes it wait
+// on the GPU for all that was submitted before.
+//
+// The filter spectrum H is computed on the CPU in double, times 1 / N, and cast to float. The
+// gain (2 for the octave upscale, 1 for plain) is applied by firOverlapAdd.comp, so one filter
+// does both modes.
+//-------------------------------------------------------------------------------------------
+#if defined(OMEGA_VULKAN)
+
+#include "engine/inc/OmegaVulkanCommon.h"
+
+// The only file that includes VkFFT. volk.h, included above, has to come first.
+#define VKFFT_BACKEND 0
+#include <vkFFT.h>
+
+#include "engine/inc/FIRConvolutionAddOverlapFFTW.h"
+#include "engine/inc/FIRConvolutionAddOverlapVulkan.h"
+
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+using namespace omega::engine;
+
+//-------------------------------------------------------------------------------------------
+// Must match Params in resource/vulkan/firCommon.glsl.
+//-------------------------------------------------------------------------------------------
+
+struct FIRVulkanParams
+{
+	int L;
+	int M;
+	int N;
+	int noBlocks;
+	int inLen;
+	int padLen;
+	float gain;
+};
+
+static_assert(sizeof(FIRVulkanParams) == 28, "FIRVulkanParams must match firCommon.glsl");
+
+static const uint32_t c_firGroup = 256;	// local_size_x in firCommon.glsl
+static const int c_noRuns = 3;
+static const int c_noPlanSets = 8;
+
+//-------------------------------------------------------------------------------------------
+// The pipelines, made once and never released.
+//-------------------------------------------------------------------------------------------
+
+static OmegaVulkanPipeline g_firPack, g_firMultiply, g_firExpand, g_firOverlap;
+static bool g_isFirVulkan = false;
+static std::once_flag g_firVulkanOnce;
+
+bool FIRConvAddOverlapVulkan_IsAvailable()
+{
+	std::call_once(g_firVulkanOnce, []()
+	{
+		const uint32_t size = sizeof(FIRVulkanParams);
+		g_isFirVulkan = (omegaVulkan() != nullptr)
+			&& omegaVulkanMakePipeline("firPackInput.comp", 2, size, 0, &g_firPack)
+			&& omegaVulkanMakePipeline("firMultiply.comp", 2, size, 0, &g_firMultiply)
+			&& omegaVulkanMakePipeline("firExpandAndMultiply.comp", 3, size, 0, &g_firExpand)
+			&& omegaVulkanMakePipeline("firOverlapAdd.comp", 4, size, 0, &g_firOverlap);
+	});
+	return g_isFirVulkan;
+}
+
+//-------------------------------------------------------------------------------------------
+// One FFT: real in "real", noBatch blocks of n floats; complex in "bins", noBatch blocks of
+// n / 2 + 1. VkFFT keeps pointers into its configuration, so a plan must not move: always new.
+// Without buffers only the shaders are made, to keep them.
+//-------------------------------------------------------------------------------------------
+
+struct FIRVulkanFFT
+{
+	VkFFTApplication app;
+	uint64_t realSize, binsSize;
+	VkBuffer real, bins;
+	bool isInverse;
+	bool isMade;
+
+	FIRVulkanFFT() : app(), isInverse(false), isMade(false) {}
+	~FIRVulkanFFT()
+	{
+		if(isMade)
+		{
+			deleteVkFFT(&app);
+		}
+	}
+};
+
+static std::unique_ptr<FIRVulkanFFT> firVulkanMakeFFT(int n, int noBatch, bool isInverse, VkBuffer real, VkBuffer bins, bool isKept = true)
+{
+	OmegaVulkan *v = omegaVulkan();
+	const QByteArray key = "fft " + QByteArray::number(n) + " " + QByteArray::number(noBatch) + ((isInverse) ? " inverse" : " forward");
+	QByteArray code = (isKept) ? omegaVulkanFindShader(key) : QByteArray();
+	std::unique_ptr<FIRVulkanFFT> fft(new FIRVulkanFFT());
+	const uint64_t noBins = (static_cast<uint64_t>(n) / 2) + 1;
+
+	fft->real = real;
+	fft->bins = bins;
+	fft->realSize = static_cast<uint64_t>(n) * noBatch * sizeof(float);
+	fft->binsSize = noBins * noBatch * 2 * sizeof(float);
+	fft->isInverse = isInverse;
+
+	VkFFTConfiguration c = {};
+	c.FFTdim = 1;
+	c.size[0] = static_cast<uint64_t>(n);
+	c.numberBatches = static_cast<uint64_t>(noBatch);
+	c.performR2C = 1;
+	c.useLUT = 1;	// tables for sine and cosine: 7 dB better than the driver's functions
+	c.makeForwardPlanOnly = (isInverse) ? 0 : 1;
+	c.makeInversePlanOnly = (isInverse) ? 1 : 0;
+	c.isInputFormatted = 1;
+	c.inverseReturnToInputBuffer = 1;
+	c.inputBufferNum = 1;
+	c.inputBufferSize = &fft->realSize;
+	c.inputBufferStride[0] = static_cast<uint64_t>(n);
+	c.inputBufferStride[1] = static_cast<uint64_t>(n) * noBatch;
+	c.bufferNum = 1;
+	c.bufferSize = &fft->binsSize;
+	c.bufferStride[0] = noBins;
+	c.bufferStride[1] = noBins * noBatch;
+	if(real != VK_NULL_HANDLE)
+	{
+		c.inputBuffer = &fft->real;
+		c.buffer = &fft->bins;
+	}
+	c.physicalDevice = &v->physicalDevice;
+	c.device = &v->device;
+	c.queue = &v->queue;
+	c.commandPool = &v->fftPool;
+	c.fence = &v->fftFence;
+	c.pipelineCache = &v->pipelineCache;
+	c.isCompilerInitialized = 1;
+	if(code.isEmpty())
+	{
+		omegaVulkanInitGLSLang();
+		c.saveApplicationToString = 1;
+	}
+	else
+	{
+		c.loadApplicationFromString = 1;
+		c.loadApplicationString = code.data();
+	}
+
+	VkFFTResult res;
+	{
+		// VkFFT submits its tables to the queue and waits for them.
+		std::lock_guard<std::mutex> lock(v->queueMutex);
+		res = initializeVkFFT(&fft->app, c);
+	}
+	if(res != VKFFT_SUCCESS)
+	{
+		// VkFFT has already released what it had.
+		if(!code.isEmpty())
+		{
+			return firVulkanMakeFFT(n, noBatch, isInverse, real, bins, false);	// compile it again
+		}
+		fprintf(stderr, "FIRConvAddOverlapVulkan: FFT N=%d batch=%d failed (%s)\n", n, noBatch, getVkFFTErrorString(res));
+		return nullptr;
+	}
+	fft->isMade = true;
+	if(code.isEmpty())
+	{
+		omegaVulkanKeepShader(key, QByteArray(static_cast<const char *>(fft->app.saveApplicationString),
+			static_cast<qsizetype>(fft->app.applicationStringSize)));
+	}
+	return fft;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool omega::engine::omegaVulkanRemakeFFT(const QByteArray& key)
+{
+	const QList<QByteArray> part = key.split(' ');
+	if(part.size() != 4 || omegaVulkan() == nullptr)
+	{
+		return false;
+	}
+	const int n = part.at(1).toInt();
+	const int noBatch = part.at(2).toInt();
+	return n >= 4 && noBatch >= 1 && firVulkanMakeFFT(n, noBatch, part.at(3) == "inverse", VK_NULL_HANDLE, VK_NULL_HANDLE) != nullptr;
+}
+
+//-------------------------------------------------------------------------------------------
+// One filter
+//-------------------------------------------------------------------------------------------
+
+struct s_FIRConvVulkanBuffer
+{
+	VkBuffer output;
+	size_t noOutSamples;
+	uint64_t number;	// of the submit that makes the samples
+	FIRConvAddOverlapVulkan_Data *owner;
+};
+
+struct FIRVulkanPlanSet
+{
+	int noBatch = 0;
+	std::unique_ptr<FIRVulkanFFT> r2c, r2cHalf, c2r;
+};
+
+struct FIRVulkanFilter
+{
+	OmegaVulkanBuffer H;	// N + 2 floats
+	OmegaVulkanBuffer in;	// maxBatch * L floats, upload: host input
+	OmegaVulkanBuffer out;	// maxBatch * L floats
+	OmegaVulkanBuffer copy;	// maxBatch * L floats, readback: made by the first CopyToHost
+	OmegaVulkanBuffer tail[2];	// M - 1 floats each
+	OmegaVulkanBuffer packed;	// maxBatch * N floats: the padded input, then the inverse transforms
+	OmegaVulkanBuffer Xh;	// maxBatch * (N / 2 + 2) floats
+	OmegaVulkanBuffer X;	// maxBatch * (N + 2) floats
+	int tailIdx = 0;
+	FIRVulkanPlanSet plans[c_noPlanSets];
+	int noPlanSets = 0;
+	VkCommandPool pool = VK_NULL_HANDLE;
+	VkCommandBuffer commands[c_noRuns] = {};
+	uint64_t numbers[c_noRuns] = {};
+	int runIdx = 0;
+	uint64_t lastNumber = 0;
+	s_FIRConvVulkanBuffer handle = {};
+};
+
+//-------------------------------------------------------------------------------------------
+// The next command buffer of the filter, begun, or NULL. Waits if the GPU is still at it.
+
+static VkCommandBuffer firVulkanBegin(FIRVulkanFilter *filter)
+{
+	VkCommandBuffer commands = filter->commands[filter->runIdx];
+	if(!omegaVulkanWait(filter->numbers[filter->runIdx]))
+	{
+		return VK_NULL_HANDLE;
+	}
+	VkCommandBufferBeginInfo bi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+	bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	if(vkBeginCommandBuffer(commands, &bi) != VK_SUCCESS)
+	{
+		return VK_NULL_HANDLE;
+	}
+	omegaVulkanBarrier(commands);
+	return commands;
+}
+
+//-------------------------------------------------------------------------------------------
+
+static uint64_t firVulkanSubmit(FIRVulkanFilter *filter, VkCommandBuffer commands)
+{
+	if(vkEndCommandBuffer(commands) != VK_SUCCESS)
+	{
+		return 0;
+	}
+	const uint64_t number = omegaVulkanSubmit(commands);
+	if(number)
+	{
+		filter->numbers[filter->runIdx] = number;
+		filter->runIdx = (filter->runIdx + 1) % c_noRuns;
+		filter->lastNumber = number;
+	}
+	return number;
+}
+
+//-------------------------------------------------------------------------------------------
+// The FFTs of one batch size, made on first use. Like the cuFFT plan sets: at most 8, and when
+// full the newest is given up, after the GPU has finished with it.
+
+static FIRVulkanPlanSet *firVulkanPlanSet(FIRConvAddOverlapVulkan_Data *data, int noBatch, bool isOctave)
+{
+	FIRVulkanFilter *filter = static_cast<FIRVulkanFilter *>(data->impl);
+	FIRVulkanPlanSet *set = nullptr;
+	for(int i = 0; i < filter->noPlanSets; i++)
+	{
+		if(filter->plans[i].noBatch == noBatch)
+		{
+			set = &filter->plans[i];
+		}
+	}
+	if(set == nullptr)
+	{
+		if(filter->noPlanSets == c_noPlanSets)
+		{
+			omegaVulkanWait(filter->lastNumber);
+			filter->noPlanSets--;
+		}
+		set = &filter->plans[filter->noPlanSets];
+		*set = FIRVulkanPlanSet();
+		set->noBatch = noBatch;
+		filter->noPlanSets++;
+	}
+	if(!set->c2r)
+	{
+		set->c2r = firVulkanMakeFFT(data->N, noBatch, true, filter->packed.buffer, filter->X.buffer);
+	}
+	if(isOctave && !set->r2cHalf)
+	{
+		set->r2cHalf = firVulkanMakeFFT(data->N / 2, noBatch, false, filter->packed.buffer, filter->Xh.buffer);
+	}
+	if(!isOctave && !set->r2c)
+	{
+		set->r2c = firVulkanMakeFFT(data->N, noBatch, false, filter->packed.buffer, filter->X.buffer);
+	}
+	return (set->c2r && ((isOctave) ? set->r2cHalf : set->r2c)) ? set : nullptr;
+}
+
+//-------------------------------------------------------------------------------------------
+
+static void firVulkanKernel(VkCommandBuffer commands, const OmegaVulkanPipeline& pipeline, const std::vector<VkBuffer>& buffers,
+	const FIRVulkanParams& p, int width, int height)
+{
+	omegaVulkanBind(commands, pipeline, buffers.data(), static_cast<int>(buffers.size()), &p, sizeof(p));
+	vkCmdDispatch(commands, (static_cast<uint32_t>(width) + c_firGroup - 1) / c_firGroup, static_cast<uint32_t>(height), 1);
+	omegaVulkanBarrier(commands);
+}
+
+//-------------------------------------------------------------------------------------------
+// The batch: pack, forward transform (half length for the octave upscale), multiply by the
+// filter, inverse transform, overlap-add. Exactly one of hostIn and deviceIn is given.
+
+static const FIRConvVulkanBuffer *firVulkanRun(const float *hostIn, const FIRConvVulkanBuffer *deviceIn,
+	int noBlocks, bool isOctave, FIRConvAddOverlapVulkan_Data *data)
+{
+	if(data == NULL)
+	{
+		return NULL;
+	}
+	FIRVulkanFilter *filter = static_cast<FIRVulkanFilter *>(data->impl);
+	if((hostIn == NULL) == (deviceIn == NULL))
+	{
+		fprintf(stderr, "FIRConvAddOverlapVulkan: input must be host or device, not both or neither\n");
+		return NULL;
+	}
+	if(noBlocks < 1 || noBlocks > data->maxBatch)
+	{
+		fprintf(stderr, "FIRConvAddOverlapVulkan: noBlocks %d outside 1..%d\n", noBlocks, data->maxBatch);
+		return NULL;
+	}
+
+	FIRVulkanParams p;
+	p.L = data->L;
+	p.M = data->M;
+	p.N = data->N;
+	p.noBlocks = noBlocks;
+	p.inLen = (isOctave) ? (data->L >> 1) : data->L;
+	p.padLen = (isOctave) ? (data->N >> 1) : data->N;
+	p.gain = (isOctave) ? 2.0f : 1.0f;
+	const size_t noInSamples = static_cast<size_t>(noBlocks) * p.inLen;
+
+	if(deviceIn != NULL && (deviceIn->owner == data || deviceIn->noOutSamples < noInSamples))
+	{
+		fprintf(stderr, "FIRConvAddOverlapVulkan: the input is the filter's own output, or shorter than %d samples\n", static_cast<int>(noInSamples));
+		return NULL;
+	}
+	FIRVulkanPlanSet *plans = firVulkanPlanSet(data, noBlocks, isOctave);
+	if(plans == nullptr)
+	{
+		return NULL;
+	}
+	if(hostIn != NULL)
+	{
+		// The GPU may still be reading the input of the run before.
+		if(!omegaVulkanWait(filter->lastNumber))
+		{
+			return NULL;
+		}
+		memcpy(filter->in.host, hostIn, noInSamples * sizeof(float));
+	}
+
+	VkCommandBuffer commands = firVulkanBegin(filter);
+	if(commands == VK_NULL_HANDLE)
+	{
+		return NULL;
+	}
+	VkFFTLaunchParams launch = {};
+	launch.commandBuffer = &commands;
+
+	firVulkanKernel(commands, g_firPack, { (hostIn != NULL) ? filter->in.buffer : deviceIn->output, filter->packed.buffer }, p, p.padLen, noBlocks);
+	VkFFTResult res = VkFFTAppend((isOctave) ? &plans->r2cHalf->app : &plans->r2c->app, -1, &launch);
+	omegaVulkanBarrier(commands);
+	if(isOctave)
+	{
+		firVulkanKernel(commands, g_firExpand, { filter->Xh.buffer, filter->H.buffer, filter->X.buffer }, p, data->Nout, noBlocks);
+	}
+	else
+	{
+		firVulkanKernel(commands, g_firMultiply, { filter->H.buffer, filter->X.buffer }, p, data->Nout, noBlocks);
+	}
+	if(res == VKFFT_SUCCESS)
+	{
+		res = VkFFTAppend(&plans->c2r->app, 1, &launch);
+	}
+	omegaVulkanBarrier(commands);
+	firVulkanKernel(commands, g_firOverlap, { filter->packed.buffer, filter->tail[filter->tailIdx].buffer,
+		filter->tail[filter->tailIdx ^ 1].buffer, filter->out.buffer }, p, data->L, noBlocks + 1);
+
+	if(res != VKFFT_SUCCESS)
+	{
+		fprintf(stderr, "FIRConvAddOverlapVulkan: FFT N=%d batch=%d failed (%s)\n", data->N, noBlocks, getVkFFTErrorString(res));
+		vkEndCommandBuffer(commands);
+		return NULL;
+	}
+	const uint64_t number = firVulkanSubmit(filter, commands);
+	if(!number)
+	{
+		return NULL;
+	}
+	filter->tailIdx ^= 1;
+	filter->handle.output = filter->out.buffer;
+	filter->handle.noOutSamples = static_cast<size_t>(noBlocks) * data->L;
+	filter->handle.number = number;
+	filter->handle.owner = data;
+	return &filter->handle;
+}
+
+//-------------------------------------------------------------------------------------------
+
+void FIRConvAddOverlapVulkan_Free(FIRConvAddOverlapVulkan_Data *data)
+{
+	if(data == NULL)
+	{
+		return;
+	}
+	FIRVulkanFilter *filter = static_cast<FIRVulkanFilter *>(data->impl);
+	if(filter != NULL)
+	{
+		omegaVulkanWait(filter->lastNumber);
+		for(auto& set : filter->plans)
+		{
+			set = FIRVulkanPlanSet();
+		}
+		for(OmegaVulkanBuffer *b : { &filter->H, &filter->in, &filter->out, &filter->copy, &filter->tail[0], &filter->tail[1],
+			&filter->packed, &filter->Xh, &filter->X })
+		{
+			omegaVulkanFree(b);
+		}
+		if(filter->pool != VK_NULL_HANDLE)
+		{
+			vkDestroyCommandPool(omegaVulkan()->device, filter->pool, nullptr);
+		}
+		delete filter;
+	}
+	delete data;
+}
+
+//-------------------------------------------------------------------------------------------
+// The set-up of the GPU's side of a filter: buffers, commands, the filter's spectrum.
+
+static bool firVulkanSetUp(const double *firCoeff, FIRConvAddOverlapVulkan_Data *data)
+{
+	OmegaVulkan *v = omegaVulkan();
+	FIRVulkanFilter *filter = static_cast<FIRVulkanFilter *>(data->impl);
+	const size_t size = sizeof(float);
+	const size_t noBatch = static_cast<size_t>(data->maxBatch);
+	const size_t L = static_cast<size_t>(data->L);
+	const size_t N = static_cast<size_t>(data->N);
+	const size_t noTail = static_cast<size_t>(data->M) - 1;
+
+	std::vector<double> spectrum(N + 2);
+	if(!firFilterSpectrumFFTW(firCoeff, data->M, data->N, spectrum.data()))
+	{
+		return false;
+	}
+	OmegaVulkanBuffer upload;
+	VkCommandPoolCreateInfo ci{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+	ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+	ci.queueFamilyIndex = v->family;
+	VkCommandBufferAllocateInfo ai{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+	ai.commandBufferCount = c_noRuns;
+	ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+	bool res = omegaVulkanAllocate((N + 2) * size, e_vulkanDevice, &filter->H)
+		&& omegaVulkanAllocate(noBatch * L * size, e_vulkanUpload, &filter->in)
+		&& omegaVulkanAllocate(noBatch * L * size, e_vulkanDevice, &filter->out)
+		&& omegaVulkanAllocate(noTail * size, e_vulkanDevice, &filter->tail[0])
+		&& omegaVulkanAllocate(noTail * size, e_vulkanDevice, &filter->tail[1])
+		&& omegaVulkanAllocate(noBatch * N * size, e_vulkanDevice, &filter->packed)
+		&& omegaVulkanAllocate(noBatch * ((N / 2) + 2) * size, e_vulkanDevice, &filter->Xh)
+		&& omegaVulkanAllocate(noBatch * (N + 2) * size, e_vulkanDevice, &filter->X)
+		&& omegaVulkanAllocate((N + 2) * size, e_vulkanUpload, &upload)
+		&& vkCreateCommandPool(v->device, &ci, nullptr, &filter->pool) == VK_SUCCESS;
+	if(res)
+	{
+		ai.commandPool = filter->pool;
+		res = (vkAllocateCommandBuffers(v->device, &ai, filter->commands) == VK_SUCCESS);
+	}
+	if(res)
+	{
+		float *h = static_cast<float *>(upload.host);
+		for(size_t i = 0; i < N + 2; i++)
+		{
+			h[i] = static_cast<float>(spectrum[i] / static_cast<double>(N));
+		}
+		VkCommandBuffer commands = firVulkanBegin(filter);
+		res = (commands != VK_NULL_HANDLE);
+		if(res)
+		{
+			const VkBufferCopy copy{ 0, 0, (N + 2) * size };
+			vkCmdCopyBuffer(commands, upload.buffer, filter->H.buffer, 1, &copy);
+			vkCmdFillBuffer(commands, filter->tail[0].buffer, 0, VK_WHOLE_SIZE, 0);
+			vkCmdFillBuffer(commands, filter->tail[1].buffer, 0, VK_WHOLE_SIZE, 0);
+			const uint64_t number = firVulkanSubmit(filter, commands);
+			res = (number != 0) && omegaVulkanWait(number);
+		}
+	}
+	omegaVulkanFree(&upload);
+	return res;
+}
+
+//-------------------------------------------------------------------------------------------
+
+FIRConvAddOverlapVulkan_Data *FIRConvAddOverlapVulkan_InitBatch(const double *firCoeff, int firSize, int outputSize, int maxBatch)
+{
+	if(firCoeff == NULL || firSize < 2 || outputSize < 2 || (outputSize & 1) || maxBatch < 1 || firSize > outputSize + 1)
+	{
+		fprintf(stderr, "FIRConvAddOverlapVulkan: cannot do firSize=%d outputSize=%d maxBatch=%d\n", firSize, outputSize, maxBatch);
+		return NULL;
+	}
+	// A size of f * 2^n, with f = 1, 3, 5 or 15 and n >= 3, like the Metal version.
+	const int N = outputSize + firSize - 1;
+	int f = N;
+	while(f > 0 && !(f & 1))
+	{
+		f >>= 1;
+	}
+	if((N & 7) || (f != 1 && f != 3 && f != 5 && f != 15))
+	{
+		fprintf(stderr, "FIRConvAddOverlapVulkan: no transform of N = L + M - 1 = %d\n", N);
+		return NULL;
+	}
+	if(!FIRConvAddOverlapVulkan_IsAvailable())
+	{
+		return NULL;
+	}
+
+	FIRConvAddOverlapVulkan_Data *data = new FIRConvAddOverlapVulkan_Data();
+	data->impl = new FIRVulkanFilter();
+	data->M = firSize;
+	data->L = outputSize;
+	data->N = N;
+	data->Nout = (N / 2) + 1;
+	data->maxBatch = maxBatch;
+
+	// Make the FFTs of the octave upscale now, not on the audio path.
+	if(!firVulkanSetUp(firCoeff, data) || firVulkanPlanSet(data, maxBatch, true) == nullptr)
+	{
+		fprintf(stderr, "FIRConvAddOverlapVulkan: set-up failed N=%d batch=%d\n", N, maxBatch);
+		FIRConvAddOverlapVulkan_Free(data);
+		return NULL;
+	}
+	omegaVulkanSaveShaders();
+	return data;
+}
+
+//-------------------------------------------------------------------------------------------
+
+FIRConvAddOverlapVulkan_Data *FIRConvAddOverlapVulkan_Init(const double *firCoeff, int firSize, int outputSize)
+{
+	return FIRConvAddOverlapVulkan_InitBatch(firCoeff, firSize, outputSize, 1);
+}
+
+//-------------------------------------------------------------------------------------------
+
+int FIRConvAddOverlapVulkan_MaxBatch(const FIRConvAddOverlapVulkan_Data *data)
+{
+	return (data != NULL) ? data->maxBatch : 0;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool FIRConvAddOverlapVulkan_CopyToHost(const FIRConvVulkanBuffer *buffer, float *out, size_t noSamples)
+{
+	if(buffer == NULL || out == NULL || noSamples > buffer->noOutSamples)
+	{
+		return false;
+	}
+	FIRConvAddOverlapVulkan_Data *data = buffer->owner;
+	FIRVulkanFilter *filter = static_cast<FIRVulkanFilter *>(data->impl);
+	const size_t noBytes = noSamples * sizeof(float);
+	if(!noBytes)
+	{
+		return omegaVulkanWait(buffer->number);
+	}
+	if(filter->copy.buffer == VK_NULL_HANDLE
+		&& !omegaVulkanAllocate(static_cast<size_t>(data->maxBatch) * data->L * sizeof(float), e_vulkanReadback, &filter->copy))
+	{
+		return false;
+	}
+	VkCommandBuffer commands = firVulkanBegin(filter);
+	if(commands == VK_NULL_HANDLE)
+	{
+		return false;
+	}
+	const VkBufferCopy copy{ 0, 0, noBytes };
+	vkCmdCopyBuffer(commands, buffer->output, filter->copy.buffer, 1, &copy);
+	// The CPU sees it only after a barrier that names the CPU.
+	VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+	mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+	vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+	const uint64_t number = firVulkanSubmit(filter, commands);
+	if(!number || !omegaVulkanWait(number))
+	{
+		return false;
+	}
+	memcpy(out, filter->copy.host, noBytes);
+	return true;
+}
+
+//-------------------------------------------------------------------------------------------
+
+size_t FIRConvAddOverlapVulkan_BytesPerBlock(int firSize, int outputSize)
+{
+	// in, out and copy L each, packed and X N, Xh N / 2, and VkFFT's own buffers 1.5 N.
+	const size_t L = (outputSize > 0) ? static_cast<size_t>(outputSize) : 0;
+	const size_t N = (L > 0) ? (static_cast<size_t>(firSize) + L - 1) : 0;
+	return sizeof(float) * ((3 * L) + (4 * N));
+}
+
+//-------------------------------------------------------------------------------------------
+
+int FIRConvAddOverlapVulkan_BatchForBudget(const int *firSizes, const int *outputSizes, int noFilters, int wanted, size_t budgetBytes)
+{
+	size_t perBlock = 0;
+
+	if(wanted < 1 || firSizes == NULL || outputSizes == NULL || noFilters < 1)
+	{
+		return 1;
+	}
+	for(int i = 0; i < noFilters; i++)
+	{
+		perBlock += FIRConvAddOverlapVulkan_BytesPerBlock(firSizes[i], outputSizes[i]);
+	}
+	if(perBlock == 0)
+	{
+		return 1;
+	}
+	size_t batch = budgetBytes / perBlock;
+	if(batch < 1)
+	{
+		batch = 1;
+	}
+	if(batch >= static_cast<size_t>(wanted))
+	{
+		return wanted;
+	}
+	// The same number of runs with the blocks spread evenly over them.
+	const int runs = (wanted + static_cast<int>(batch) - 1) / static_cast<int>(batch);
+	return (wanted + runs - 1) / runs;
+}
+
+//-------------------------------------------------------------------------------------------
+// The host to host functions: a run followed by CopyToHost.
+//-------------------------------------------------------------------------------------------
+
+bool FIRConvAddOverlapVulkan_Process(const float *in, float *out, FIRConvAddOverlapVulkan_Data *data)
+{
+	if(out == NULL)
+	{
+		return false;
+	}
+	const FIRConvVulkanBuffer *buffer = firVulkanRun(in, NULL, 1, false, data);
+	if(buffer == NULL)
+	{
+		return false;
+	}
+	const bool ok = FIRConvAddOverlapVulkan_CopyToHost(buffer, out, static_cast<size_t>(data->L));
+	return ok;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool FIRConvAddOverlapVulkan_OctaveUpscale_Process(const float *in, float *out, FIRConvAddOverlapVulkan_Data *data)
+{
+	if(out == NULL)
+	{
+		return false;
+	}
+	const FIRConvVulkanBuffer *buffer = firVulkanRun(in, NULL, 1, true, data);
+	if(buffer == NULL)
+	{
+		return false;
+	}
+	const bool ok = FIRConvAddOverlapVulkan_CopyToHost(buffer, out, static_cast<size_t>(data->L));
+	return ok;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool FIRConvAddOverlapVulkan_OctaveUpscale_ProcessBatch(const float *in, float *out, int noBlocks, FIRConvAddOverlapVulkan_Data *data)
+{
+	if(out == NULL)
+	{
+		return false;
+	}
+	const FIRConvVulkanBuffer *buffer = firVulkanRun(in, NULL, noBlocks, true, data);
+	if(buffer == NULL)
+	{
+		return false;
+	}
+	const bool ok = FIRConvAddOverlapVulkan_CopyToHost(buffer, out, static_cast<size_t>(noBlocks) * data->L);
+	return ok;
+}
+
+//-------------------------------------------------------------------------------------------
+
+const FIRConvVulkanBuffer *FIRConvAddOverlapVulkan_OctaveUpscale_Process_HostToDevice(const float *in, FIRConvAddOverlapVulkan_Data *data)
+{
+	return firVulkanRun(in, NULL, 1, true, data);
+}
+
+//-------------------------------------------------------------------------------------------
+
+const FIRConvVulkanBuffer *FIRConvAddOverlapVulkan_OctaveUpscale_ProcessBatch_HostToDevice(const float *in, int noBlocks, FIRConvAddOverlapVulkan_Data *data)
+{
+	return firVulkanRun(in, NULL, noBlocks, true, data);
+}
+
+//-------------------------------------------------------------------------------------------
+
+const FIRConvVulkanBuffer *FIRConvAddOverlapVulkan_OctaveUpscale_Process_Device(const FIRConvVulkanBuffer *in, FIRConvAddOverlapVulkan_Data *data)
+{
+	return firVulkanRun(NULL, in, 1, true, data);
+}
+
+//-------------------------------------------------------------------------------------------
+
+const FIRConvVulkanBuffer *FIRConvAddOverlapVulkan_OctaveUpscale_ProcessBatch_Device(const FIRConvVulkanBuffer *in, int noBlocks, FIRConvAddOverlapVulkan_Data *data)
+{
+	return firVulkanRun(NULL, in, noBlocks, true, data);
+}
+
+//-------------------------------------------------------------------------------------------
+#endif
+//-------------------------------------------------------------------------------------------
