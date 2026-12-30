@@ -1,0 +1,111 @@
+#version 460
+#include "sdmCommon.glsl"
+// Where to go from block i to block i + 1: the position in the overlap of the two at which the
+// difference of their outputs leaves the least in the audio band. See SDMTrellisBlock::findSplice.
+//
+// One subgroup per splice, and each lane filters its own 32nd of the samples. The filter is linear,
+// so its state at the start of a piece is what the samples of the pieces before it leave behind:
+//     state[k + 1] = P * state[k] + (the state after piece k, filtered from zero)
+// with P what the filter makes of a state in the length of a piece without input. Then every lane
+// filters its piece once more, from the right state, and looks for the lowest energy.
+// groups: noSplices
+layout(local_size_x = 32) in;
+SDM_BLOCK_DATA(restrict)
+layout(set = 0, binding = 1, std430) readonly buffer Bits { uint words[]; } src;
+layout(push_constant, std430) uniform Params { int wordsPerBlock; } p;
+
+#include "sdmSplice.glsl"
+
+shared float s_power[8][8];	// [j]: P times the unit vector j
+shared float s_piece[32][8];
+
+const float c_zero[8] = float[8](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+void main()
+{
+	const int blk = int(gl_WorkGroupID.x);
+	const int lane = int(gl_SubgroupInvocationID);
+	const int startA = data.block[blk].start;
+	const int startB = data.block[blk + 1].start;
+	const int to = data.block[blk].to;
+	const int from = to - data.overlay;
+	const int start = max(from - data.preroll, max(startA, startB));
+	const int wordsA = blk * p.wordsPerBlock;
+	const int wordsB = wordsA + p.wordsPerBlock;
+	const SDMSpliceFilter f = data.spliceFilter;
+
+	const int size = (to - start + 31) / 32;
+	const int first = min(start + (lane * size), to);
+	const int last = min(first + size, to);
+
+	float z[8] = c_zero;
+	float unit[8] = c_zero;
+	unit[lane & 7] = 1.0;
+	float minEnergy = 3.4028235e38;
+	int best = (from + to) >> 1;
+	for(int pass = 0; pass < 2; pass++)
+	{
+		uint bitsA = 0u;
+		uint bitsB = 0u;
+		for(int n = first; n < last; n++)
+		{
+			const int a = n - startA;
+			const int b = n - startB;
+			if((a & 31) == 0 || n == first)
+			{
+				bitsA = src.words[wordsA + (a >> 5)] >> (a & 31);
+			}
+			if((b & 31) == 0 || n == first)
+			{
+				bitsB = src.words[wordsB + (b >> 5)] >> (b & 31);
+			}
+			if(pass == 1 && n >= from)
+			{
+				const float e = sdmSpliceEnergy(f, z);
+				if(e < minEnergy)
+				{
+					minEnergy = e;
+					best = n;
+				}
+			}
+			sdmSpliceFilterStep(f, z, 2.0 * float(int(bitsB & 1u) - int(bitsA & 1u)));
+			bitsA >>= 1;
+			bitsB >>= 1;
+		}
+		if(pass == 0)
+		{
+			// The lanes from 8 on do the same as the first 8, which takes no time.
+			for(int i = 0; i < size; i++)
+			{
+				sdmSpliceFilterStep(f, unit, 0.0);
+			}
+			if(lane < 8)
+			{
+				s_power[lane] = unit;
+			}
+			s_piece[lane] = z;
+			sdmBarrier();
+			z = c_zero;
+			for(int k = 0; k < lane; k++)
+			{
+				float next[8] = s_piece[k];
+				for(int j = 0; j < 8; j++)
+				{
+					for(int i = 0; i < 8; i++)
+					{
+						next[i] += s_power[j][i] * z[j];
+					}
+				}
+				z = next;
+			}
+		}
+	}
+	// Of positions that are as good the first one.
+	const float lowest = subgroupMin(minEnergy);
+	const uint lanes = subgroupBallot(minEnergy == lowest).x;
+	if(lane == findLSB(lanes))
+	{
+		data.block[blk].splice = best;
+		data.block[blk].minEnergy = minEnergy;
+	}
+}

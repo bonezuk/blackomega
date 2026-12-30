@@ -1,0 +1,4 @@
+#version 460
+#include "sdmCommon.glsl"
+const int NP = 16;
+#include "sdmRunCandidates.glsl"

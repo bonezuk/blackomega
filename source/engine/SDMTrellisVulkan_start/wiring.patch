@@ -1,0 +1,255 @@
+diff --git a/source/engine/inc/OmegaVulkanCommon.h b/source/engine/inc/OmegaVulkanCommon.h
+index 5b9f6775cf4bdc8b4ad1b36ca8d0b2b6761c913f..da3e9b66154dbc3b73bcfa119ee6d5e3b5f332c5 100644
+--- a/source/engine/inc/OmegaVulkanCommon.h
++++ b/source/engine/inc/OmegaVulkanCommon.h
+@@ -17,9 +17,12 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <mutex>
++#include <vector>
+ 
+ #include <QByteArray>
+ 
++#include "engine/inc/FIRConvolutionAddOverlapVulkan.h"
++
+ //-------------------------------------------------------------------------------------------
+ namespace omega
+ {
+@@ -38,6 +41,9 @@ struct OmegaVulkan
+ 	VkPhysicalDeviceMemoryProperties memory;
+ 	VkDeviceSize maxAllocation;	// of one buffer
+ 	bool canForceSubgroupSize;
++	bool hasSmallInts;	// 8 and 16 bit integers in shaders
++	bool hasTimestamps;
++	int noSubgroups;	// of 32 lanes that the GPU runs at a time, an estimate for a GPU that does not tell
+ 	VkPipelineCache pipelineCache;
+ 	// Vulkan wants one user at a time for each of these: hold queueMutex.
+ 	std::mutex queueMutex;
+@@ -77,6 +83,9 @@ struct OmegaVulkanBuffer
+ bool omegaVulkanAllocate(size_t noBytes, OmegaVulkanMemory type, OmegaVulkanBuffer *buffer);
+ void omegaVulkanFree(OmegaVulkanBuffer *buffer);
+ 
++// The memory of the GPU that this program can use without pushing others out, its own included.
++size_t omegaVulkanMemoryBudget();
++
+ //-------------------------------------------------------------------------------------------
+ 
+ struct OmegaVulkanPipeline
+@@ -88,7 +97,9 @@ struct OmegaVulkanPipeline
+ 
+ // The pipeline of the resource :/vulkan/resource/vulkan/<name>, with noBuffers storage buffers at
+ // bindings 0, 1, ... and noConstantBytes of push constants. subgroupSize 0: the driver chooses.
+-bool omegaVulkanMakePipeline(const char *name, int noBuffers, uint32_t noConstantBytes, uint32_t subgroupSize, OmegaVulkanPipeline *pipeline);
++// constants are the values of the shader's "layout(constant_id = 0, 1, ...) const int".
++bool omegaVulkanMakePipeline(const char *name, int noBuffers, uint32_t noConstantBytes, uint32_t subgroupSize, OmegaVulkanPipeline *pipeline,
++	const std::vector<int32_t>& constants = std::vector<int32_t>());
+ 
+ // Binds the pipeline, its buffers (as many as it was made with) and its constants.
+ void omegaVulkanBind(VkCommandBuffer commands, const OmegaVulkanPipeline& pipeline, const VkBuffer *buffers, int noBuffers, const void *constants, uint32_t noConstantBytes);
+@@ -109,6 +120,13 @@ bool omegaVulkanSaveShaders(bool isDriverComplete = true);	// writes what is new
+ // Makes the FFT of this key again. FIRConvolutionAddOverlapVulkan.cxx.
+ bool omegaVulkanRemakeFFT(const QByteArray& key);
+ 
++//-------------------------------------------------------------------------------------------
++
++// Copies the first noSamples samples that a FIR filter made to position offset (in samples) of "to",
++// without waiting. The filter can be run again or freed straight away. The number of the submit, 0 on
++// failure. FIRConvolutionAddOverlapVulkan.cxx.
++uint64_t omegaVulkanCopyFIROutput(const FIRConvVulkanBuffer *in, VkBuffer to, size_t offset, size_t noSamples);
++
+ //-------------------------------------------------------------------------------------------
+ } // namespace engine
+ } // namespace omega
+diff --git a/source/engine/src/FIRConvolutionAddOverlapVulkan.cxx b/source/engine/src/FIRConvolutionAddOverlapVulkan.cxx
+index f223486910a0092721b0af1377cfe1dbe2467de0..f6a898f973b8455273a9956b230744d6f0b5f903 100644
+--- a/source/engine/src/FIRConvolutionAddOverlapVulkan.cxx
++++ b/source/engine/src/FIRConvolutionAddOverlapVulkan.cxx
+@@ -416,6 +416,11 @@ static const FIRConvVulkanBuffer *firVulkanRun(const float *hostIn, const FIRCon
+ 	filter->handle.noOutSamples = static_cast<size_t>(noBlocks) * data->L;
+ 	filter->handle.number = number;
+ 	filter->handle.owner = data;
++	if(deviceIn != NULL)
++	{
++		// The filter that made the input must not be freed before this run has read it.
++		static_cast<FIRVulkanFilter *>(deviceIn->owner->impl)->lastNumber = number;
++	}
+ 	return &filter->handle;
+ }
+ 
+@@ -614,6 +619,26 @@ bool FIRConvAddOverlapVulkan_CopyToHost(const FIRConvVulkanBuffer *buffer, float
+ 
+ //-------------------------------------------------------------------------------------------
+ 
++uint64_t omega::engine::omegaVulkanCopyFIROutput(const FIRConvVulkanBuffer *in, VkBuffer to, size_t offset, size_t noSamples)
++{
++	if(in == NULL || !in->noOutSamples || !noSamples || noSamples > in->noOutSamples)
++	{
++		return 0;
++	}
++	// In a command buffer of the filter, so that freeing the filter waits for it.
++	FIRVulkanFilter *filter = static_cast<FIRVulkanFilter *>(in->owner->impl);
++	VkCommandBuffer commands = firVulkanBegin(filter);
++	if(commands == VK_NULL_HANDLE)
++	{
++		return 0;
++	}
++	const VkBufferCopy copy{ 0, offset * sizeof(float), noSamples * sizeof(float) };
++	vkCmdCopyBuffer(commands, in->output, to, 1, &copy);
++	return firVulkanSubmit(filter, commands);
++}
++
++//-------------------------------------------------------------------------------------------
++
+ size_t FIRConvAddOverlapVulkan_BytesPerBlock(int firSize, int outputSize)
+ {
+ 	// in, out and copy L each, packed and X N, Xh N / 2, and VkFFT's own buffers 1.5 N.
+diff --git a/source/engine/src/OmegaVulkanCommon.cxx b/source/engine/src/OmegaVulkanCommon.cxx
+index ca4a576771a4ae05b734fc22a14b2f6a33d67430..99bba6bb55fe87d1bd1c23d848ee03a01c762e98 100644
+--- a/source/engine/src/OmegaVulkanCommon.cxx
++++ b/source/engine/src/OmegaVulkanCommon.cxx
+@@ -7,6 +7,7 @@
+ 
+ #include "engine/inc/OmegaVulkanCommon.h"
+ 
++#include <algorithm>
+ #include <cstdio>
+ #include <cstring>
+ #include <vector>
+@@ -123,6 +124,51 @@ static const char *omegaVulkanMisses(VkPhysicalDevice device)
+ 	return nullptr;
+ }
+ 
++//-------------------------------------------------------------------------------------------
++// How many subgroups of 32 the GPU runs at a time. NVIDIA tells it, and AMD tells the number of compute
++// units, each good for about 32.
++
++static int omegaVulkanNoSubgroups(VkPhysicalDevice device)
++{
++	VkPhysicalDeviceProperties2 p{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
++	uint32_t number = 0;
++	if(omegaVulkanHasExtension(device, VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME))
++	{
++		VkPhysicalDeviceShaderSMBuiltinsPropertiesNV sm{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV };
++		p.pNext = &sm;
++		vkGetPhysicalDeviceProperties2(device, &p);
++		number = sm.shaderSMCount * sm.shaderWarpsPerSM;
++	}
++	else if(omegaVulkanHasExtension(device, VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME))
++	{
++		VkPhysicalDeviceShaderCorePropertiesAMD core{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CORE_PROPERTIES_AMD };
++		p.pNext = &core;
++		vkGetPhysicalDeviceProperties2(device, &p);
++		number = core.shaderEngineCount * core.shaderArraysPerEngineCount * core.computeUnitsPerShaderArray * 32;
++	}
++	return (number > 0) ? static_cast<int>(number) : 256;
++}
++
++//-------------------------------------------------------------------------------------------
++// What not every GPU has: hasSmallInts and hasTimestamps, and the features for vkCreateDevice.
++
++static void omegaVulkanOptional(VkPhysicalDeviceVulkan12Features *f12, VkPhysicalDeviceFeatures2 *f2)
++{
++	VkPhysicalDeviceVulkan12Features has12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
++	VkPhysicalDeviceFeatures2 has{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &has12 };
++	vkGetPhysicalDeviceFeatures2(g_vulkan.physicalDevice, &has);
++	g_vulkan.hasSmallInts = has12.shaderInt8 && has.features.shaderInt16;
++	f12->shaderInt8 = (g_vulkan.hasSmallInts) ? VK_TRUE : VK_FALSE;
++	f2->features.shaderInt16 = f12->shaderInt8;
++
++	uint32_t count = 0;
++	vkGetPhysicalDeviceQueueFamilyProperties(g_vulkan.physicalDevice, &count, nullptr);
++	std::vector<VkQueueFamilyProperties> list(count);
++	vkGetPhysicalDeviceQueueFamilyProperties(g_vulkan.physicalDevice, &count, list.data());
++	g_vulkan.hasTimestamps = list[g_vulkan.family].timestampValidBits > 0;
++	g_vulkan.noSubgroups = omegaVulkanNoSubgroups(g_vulkan.physicalDevice);
++}
++
+ //-------------------------------------------------------------------------------------------
+ 
+ static bool omegaVulkanBuild()
+@@ -225,6 +271,7 @@ static bool omegaVulkanBuild()
+ 	f12.timelineSemaphore = VK_TRUE;
+ 	VkPhysicalDeviceFeatures2 f2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12 };
+ 	f2.features.shaderInt64 = VK_TRUE;
++	omegaVulkanOptional(&f12, &f2);
+ 	VkDeviceCreateInfo di{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2 };
+ 	di.queueCreateInfoCount = 1;
+ 	di.pQueueCreateInfos = &qi;
+@@ -401,6 +448,26 @@ void omegaVulkanFree(OmegaVulkanBuffer *buffer)
+ 
+ //-------------------------------------------------------------------------------------------
+ 
++size_t omegaVulkanMemoryBudget()
++{
++	VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT };
++	VkPhysicalDeviceMemoryProperties2 p{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 };
++	const bool isKnown = omegaVulkanHasExtension(g_vulkan.physicalDevice, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
++	p.pNext = (isKnown) ? &budget : nullptr;
++	vkGetPhysicalDeviceMemoryProperties2(g_vulkan.physicalDevice, &p);
++	VkDeviceSize most = 0;
++	for(uint32_t i = 0; i < p.memoryProperties.memoryHeapCount; i++)
++	{
++		if(p.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
++		{
++			most = (std::max)(most, (isKnown) ? budget.heapBudget[i] : ((p.memoryProperties.memoryHeaps[i].size / 4) * 3));
++		}
++	}
++	return static_cast<size_t>(most);
++}
++
++//-------------------------------------------------------------------------------------------
++
+ size_t omegaVulkanMemoryUsed()
+ {
+ 	size_t used = 0;
+@@ -421,7 +488,8 @@ size_t omegaVulkanMemoryUsed()
+ // Pipelines
+ //-------------------------------------------------------------------------------------------
+ 
+-bool omegaVulkanMakePipeline(const char *name, int noBuffers, uint32_t noConstantBytes, uint32_t subgroupSize, OmegaVulkanPipeline *pipeline)
++bool omegaVulkanMakePipeline(const char *name, int noBuffers, uint32_t noConstantBytes, uint32_t subgroupSize, OmegaVulkanPipeline *pipeline,
++	const std::vector<int32_t>& constants)
+ {
+ 	const QByteArray code = omegaVulkanCompile(name);
+ 	if(code.isEmpty())
+@@ -454,6 +522,12 @@ bool omegaVulkanMakePipeline(const char *name, int noBuffers, uint32_t noConstan
+ 	mi.pCode = reinterpret_cast<const uint32_t *>(code.constData());
+ 	VkPipelineShaderStageRequiredSubgroupSizeCreateInfo ri{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO };
+ 	ri.requiredSubgroupSize = subgroupSize;
++	std::vector<VkSpecializationMapEntry> entries(constants.size());
++	for(size_t i = 0; i < constants.size(); i++)
++	{
++		entries[i] = VkSpecializationMapEntry{ static_cast<uint32_t>(i), static_cast<uint32_t>(i * sizeof(int32_t)), sizeof(int32_t) };
++	}
++	const VkSpecializationInfo special{ static_cast<uint32_t>(entries.size()), entries.data(), constants.size() * sizeof(int32_t), constants.data() };
+ 	VkShaderModule module = VK_NULL_HANDLE;
+ 	bool res = false;
+ 
+@@ -468,6 +542,7 @@ bool omegaVulkanMakePipeline(const char *name, int noBuffers, uint32_t noConstan
+ 		pi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+ 		pi.stage.module = module;
+ 		pi.stage.pName = "main";
++		pi.stage.pSpecializationInfo = (constants.empty()) ? nullptr : &special;
+ 		pi.layout = pipeline->layout;
+ 		res = (vkCreateComputePipelines(device, g_vulkan.pipelineCache, 1, &pi, nullptr, &pipeline->pipeline) == VK_SUCCESS);
+ 	}
+diff --git a/source/engine/src/OmegaVulkanShaders.cxx b/source/engine/src/OmegaVulkanShaders.cxx
+index facde02a87a734150d74f41e941a613c1f105e7b..52b8531754e1e9a259ebaf057642c43bd98afe5d 100644
+--- a/source/engine/src/OmegaVulkanShaders.cxx
++++ b/source/engine/src/OmegaVulkanShaders.cxx
+@@ -10,6 +10,7 @@
+ #include "engine/inc/FIRConvolutionAddOverlapVulkan.h"
+ #include "engine/inc/OmegaVulkanCommon.h"
+ #include "engine/inc/OmegaVulkanStore.h"
++#include "engine/inc/SDMTrellisVulkan.h"
+ #if defined(OMEGA_CUDA)
+ #include "engine/inc/OmegaCUDACommon.h"
+ #endif
+@@ -258,6 +259,7 @@ static void omegaVulkanPrepare(bool isForced)
+ 	}
+ 	// Our own shaders: made with the pipelines of each part of the engine.
+ 	FIRConvAddOverlapVulkan_IsAvailable();
++	isSDMTrellisVulkanAvailable();
+ 
+ 	const QList<QByteArray> keys = g_shaderStore->takeRemake();
+ 	for(const QByteArray& key : keys)

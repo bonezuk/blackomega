@@ -1,0 +1,188 @@
+#version 460
+#include "sdmCommon.glsl"
+// The trellis: all blocks, one segment of the steps. A workgroup is one subgroup, with one block
+// (32 paths) or two (16 paths). Two blocks that share a subgroup can end at different steps: the
+// first to end is saved and left without paths while the other goes on.
+// groups: ceil(noBlocks / (32 / NP))
+layout(local_size_x = 32) in;
+
+struct SDMSavedPath
+{
+	float states[8];
+	float cost;
+	uint path;
+	uint isUsed;
+	uint unused;
+};
+
+SDM_BLOCK_DATA(restrict)
+layout(set = 0, binding = 1, std430) readonly buffer In { float x[]; } src;
+layout(set = 0, binding = 2, std430) buffer Out { uint words[]; } dst;
+layout(set = 0, binding = 3, std430) buffer Saved { SDMSavedPath path[]; } saved;
+// Must match SDMTrellisVulkanRunParams.
+layout(push_constant, std430) uniform Params
+{
+	SDMSumParams sum;
+	SDMStepParams step_;
+	int segmentStart;	// the steps of this segment, counted from the start of each block
+	int segmentSteps;
+	int wordsPerBlock;	// the distance between the output of one block and the next
+} p;
+
+#include "sdmStep.glsl"
+#include "sdmIntegrator.glsl"
+
+// The samples that a subgroup reads at a time.
+const int c_sdmSamplesPerRead = 16;
+shared float s_samples[c_sdmSamplesPerRead];
+
+void main()
+{
+	const int perGroup = 32 / NP;
+	const uint lane = gl_SubgroupInvocationID;
+	const int sub = int(lane) / NP;
+	const int l = int(lane) & (NP - 1);
+	const int group = int(gl_WorkGroupID.x);
+	const int firstBlk = group * perGroup;
+	const int blk = firstBlk + sub;
+
+	// Where the steps of this segment end for each block of the group.
+	int ends[2] = int[2](p.segmentStart, p.segmentStart);
+	int start = 0;
+	int blockLength = 0;
+	for(int i = 0; i < perGroup; i++)
+	{
+		if(firstBlk + i < p.sum.noBlocks)
+		{
+			const int s0 = data.block[firstBlk + i].start;
+			const int n = data.block[firstBlk + i].to - s0;
+			ends[i] = clamp(n, p.segmentStart, p.segmentStart + p.segmentSteps);
+			if(i == sub)
+			{
+				start = s0;
+				blockLength = n;
+			}
+		}
+	}
+	const int end = ends[sub];
+	const int firstEnd = (perGroup == 2) ? min(ends[0], ends[1]) : ends[0];
+	const int lastEnd = (perGroup == 2) ? max(ends[0], ends[1]) : ends[0];
+	int pos = p.segmentStart;
+	if(lastEnd == pos)
+	{
+		return;
+	}
+	bool isActive = (end > pos);
+
+	float s[8] = float[8](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+	float cost = 0.0;
+	uint path = 0x55555555u;
+	bool ok = false;
+	const int store = (group * 32) + int(lane);
+	if(pos == 0)
+	{
+		for(int i = 0; i < perGroup; i++)
+		{
+			if((firstBlk + i) > 0 && (firstBlk + i) < p.sum.noBlocks)
+			{
+				const float integrator = sdmFirstIntegrator(p.sum, firstBlk + i, lane);
+				if(i == sub && l == 0)
+				{
+					s[0] = integrator;
+				}
+			}
+		}
+		if(blk == 0)
+		{
+			s = data.trellis.states[l];
+			cost = data.trellis.cost[l];
+			path = data.trellis.path[l];
+			ok = (l < data.trellis.noCandidates);
+		}
+		else
+		{
+			ok = (l == 0) && isActive;
+		}
+	}
+	else if(isActive)
+	{
+		s = saved.path[store].states;
+		cost = saved.path[store].cost;
+		path = saved.path[store].path;
+		ok = (saved.path[store].isUsed != 0u);
+	}
+
+	const int words = blk * p.wordsPerBlock;
+	uint word = 0u;
+	uint threshold = c_sdmFirstThreshold;
+	if(isActive && l == 0 && (pos & 31) != 0)
+	{
+		word = dst.words[words + (pos >> 5)] & ((1u << (pos & 31)) - 1u);
+	}
+
+	const int samplesPerRead = c_sdmSamplesPerRead / perGroup;
+
+	for(int phase = 0; phase < 2; phase++)
+	{
+		const int phaseEnd = (phase == 0) ? firstEnd : lastEnd;
+		while(pos < phaseEnd)
+		{
+			// Each of the first lanes reads one sample, for as many steps. No read crosses the end of an
+			// output word, so that the steps need not look out for it.
+			const int count = min(samplesPerRead - (pos & (samplesPerRead - 1)), phaseEnd - pos);
+			if(l < samplesPerRead)
+			{
+				s_samples[(sub * samplesPerRead) + l] = (isActive && l < count) ? (src.x[start + pos + l] * p.sum.gain) : 0.0;
+			}
+			sdmBarrier();
+			uint bits = 0u;
+			for(int k = 0; k < count; k++)
+			{
+				float d[8];
+				const vec2 c = sdmStateAndCost(s, d, cost, s_samples[(sub * samplesPerRead) + k], p.step_);
+				bits |= sdmViterbiStep(d, c, s, cost, path, ok, lane, threshold) << k;
+			}
+			word |= bits << (pos & 31);
+			pos += count;
+			if((pos & 31) == 0)
+			{
+				if(l == 0 && isActive)
+				{
+					dst.words[words + (pos >> 5) - 1] = word;
+				}
+				word = 0u;
+			}
+			sdmBarrier();
+		}
+		const uint inUse = subgroupBallot(ok).x & sdmLanes(lane);
+		if(isActive && pos == end)
+		{
+			if(l == 0 && (pos & 31) != 0)
+			{
+				dst.words[words + (pos >> 5)] = word;
+			}
+			saved.path[store].states = s;
+			saved.path[store].cost = cost;
+			saved.path[store].path = path;
+			saved.path[store].isUsed = ok ? 1u : 0u;
+			if(blk == p.sum.noBlocks - 1 && end == blockLength)
+			{
+				// The paths in use first, whatever lanes they are in, and then the others.
+				const uint below = (1u << lane) - 1u;
+				const int slot = ok ? bitCount(inUse & below) : (bitCount(inUse) + bitCount(~inUse & sdmLanes(lane) & below));
+				for(int i = 0; i < 8; i++)
+				{
+					data.lastTrellis.states[slot][i] = ok ? s[i] : 0.0;
+				}
+				data.lastTrellis.cost[slot] = ok ? cost : 0.0;
+				data.lastTrellis.path[slot] = ok ? path : 0u;
+				if(l == 0)
+				{
+					data.lastTrellis.noCandidates = bitCount(inUse);
+				}
+			}
+			isActive = false;
+			ok = false;
+		}
+	}
+}

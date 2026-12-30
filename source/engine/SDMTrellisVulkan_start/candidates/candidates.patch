@@ -1,0 +1,23 @@
+diff --git a/source/engine/src/SDMTrellisVulkan.cxx b/source/engine/src/SDMTrellisVulkan.cxx
+index 0749c5e318258acdafba44adca49564c85753cdf..1a9177e673c904d1ee73bcec7a65d15f71d59a22 100644
+--- a/source/engine/src/SDMTrellisVulkan.cxx
++++ b/source/engine/src/SDMTrellisVulkan.cxx
+@@ -83,7 +83,8 @@ static const OmegaVulkanPipeline *sdmTrellisVulkanRunPipeline(SDMTrellisVulkanPa
+ 	{
+ 		return nullptr;
+ 	}
+-	return sdmTrellisVulkanPipeline("sdmRun.comp", 4, sizeof(SDMTrellisVulkanRunParams), { static_cast<int32_t>(paths), order });
++	const char *name = (paths == e_sdmVulkanPathsLow) ? "sdmRunCandidates16.comp" : "sdmRunCandidates32.comp";
++	return sdmTrellisVulkanPipeline(name, 4, sizeof(SDMTrellisVulkanRunParams), { static_cast<int32_t>(paths), order });
+ }
+ 
+ //-------------------------------------------------------------------------------------------
+@@ -881,7 +882,7 @@ bool runSDMTrellisVulkan(SDMTrellisBlockDataVulkan *pBlock, const SDMTrellisInpu
+ 	{
+ 		maxSteps = (std::max)(maxSteps, pBlock->block[i].to - pBlock->block[i].start);
+ 	}
+-	const int blocksPerGroup = 32 / static_cast<int>(paths);
++	const int blocksPerGroup = 1;
+ 
+ 	SDMTrellisVulkanRunParams params;
+ 	params.sum = sdmTrellisVulkanSumParams(pBlock, noBlocks);

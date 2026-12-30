@@ -1,0 +1,18 @@
+#version 460
+#include "sdmCommon.glsl"
+// Unit tests: the first integrator of every block. groups: noBlocks
+layout(local_size_x = 32) in;
+SDM_BLOCK_DATA(readonly)
+layout(set = 0, binding = 1, std430) writeonly buffer Out { float integrator[]; } dst;
+layout(push_constant, std430) uniform Params { SDMSumParams sum; } p;
+
+#include "sdmIntegrator.glsl"
+
+void main()
+{
+	const float v = sdmFirstIntegrator(p.sum, int(gl_WorkGroupID.x), gl_SubgroupInvocationID);
+	if(gl_SubgroupInvocationID == 0u)
+	{
+		dst.integrator[gl_WorkGroupID.x] = v;
+	}
+}

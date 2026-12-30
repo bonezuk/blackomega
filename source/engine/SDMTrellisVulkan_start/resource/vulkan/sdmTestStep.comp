@@ -1,0 +1,142 @@
+#version 460
+#include "sdmCommon.glsl"
+// Unit tests: runs one function of the trellis step on many cases. Each workgroup runs several cases
+// one after the other on the same shared memory, as the trellis does, so that what one step leaves
+// behind can upset the next. With 16 paths a subgroup runs two different cases side by side.
+// groups: up to 16
+layout(local_size_x = 32) in;
+
+// SDMTrellisVulkanTestFunction
+layout(constant_id = 2) const int FUNCTION = 0;
+
+// Must match SDMTrellisVulkanTestCase and SDMTrellisVulkanTestResult.
+struct SDMTestCase
+{
+	int noCandidates;
+	float x;
+	uint path[32];
+	float cost[64];
+	float states[32][8];
+	uint isLive[64];
+};
+
+struct SDMTestResult
+{
+	int noCandidates;
+	uint outputBit;
+	float lowest;
+	uint path[32];
+	float cost[64];
+	float states[32][8];
+	uint value[64];
+};
+
+layout(set = 0, binding = 0, std430) readonly buffer Cases { SDMTestCase cases[]; } src;
+layout(set = 0, binding = 1, std430) writeonly buffer Results { SDMTestResult results[]; } dst;
+layout(push_constant, std430) uniform Params { SDMStepParams step_; int noCases; } p;
+
+#include "sdmStep.glsl"
+
+void main()
+{
+	const int perGroup = 32 / NP;
+	const uint lane = gl_SubgroupInvocationID;
+	const int sub = int(lane) / NP;
+	const int l = int(lane) & (NP - 1);
+	uint threshold = c_sdmFirstThreshold;
+
+	for(int first = int(gl_WorkGroupID.x) * perGroup; first < p.noCases; first += int(gl_NumWorkGroups.x) * perGroup)
+	{
+		// A missing second case runs as a case without paths.
+		const bool isCase = (first + sub) < p.noCases;
+		const int idx = isCase ? (first + sub) : first;
+		uint path = src.cases[idx].path[l];
+		bool ok = isCase && (l < src.cases[idx].noCandidates);
+		const vec2 c = vec2(src.cases[idx].cost[2 * l], src.cases[idx].cost[(2 * l) + 1]);
+		float s[8] = src.cases[idx].states[l];
+		float d[8];
+
+		if(FUNCTION == 0)
+		{
+			// Here cost[2 * i] of the case is the cost of path i.
+			const vec2 cost = sdmStateAndCost(s, d, c.x, src.cases[idx].x, p.step_);
+			if(ok)
+			{
+				dst.results[idx].states[l] = d;
+				dst.results[idx].cost[2 * l] = cost.x;
+				dst.results[idx].cost[(2 * l) + 1] = cost.y;
+				dst.results[idx].path[l] = path;
+			}
+		}
+		else if(FUNCTION == 1)
+		{
+			uint bit;
+			const float lowest = sdmLowestCost(c, path, ok, lane, bit);
+			if(isCase && l == 0)
+			{
+				dst.results[idx].lowest = lowest;
+				dst.results[idx].outputBit = bit;
+			}
+		}
+		else if(FUNCTION == 2)
+		{
+			const bvec2 dup = sdmDuplicates(c, path, ok, lane);
+			if(ok)
+			{
+				dst.results[idx].value[2 * l] = dup.x ? 1u : 0u;
+				dst.results[idx].value[(2 * l) + 1] = dup.y ? 1u : 0u;
+			}
+		}
+		else if(FUNCTION == 3)
+		{
+			// sdmSelect does not tell ranks. The rank of a candidate is the number of selections, of 1
+			// candidate, of 2, and so on, that leave it out.
+			const bvec2 live = bvec2(ok && src.cases[idx].isLive[2 * l] != 0u, ok && src.cases[idx].isLive[(2 * l) + 1] != 0u);
+			uvec2 rank = uvec2(0u);
+			for(int wanted = 1; wanted < 2 * NP; wanted++)
+			{
+				rank += ((sdmSelect(c, live, wanted, lane, threshold) >> lane) & 1u) ^ 1u;
+			}
+			if(ok)
+			{
+				dst.results[idx].value[2 * l] = live.x ? rank.x : ~0u;
+				dst.results[idx].value[(2 * l) + 1] = live.y ? rank.y : ~0u;
+			}
+		}
+		else
+		{
+			d = s;
+			float cost = 0.0;
+			const uint bit = sdmViterbiStep(d, c, s, cost, path, ok, lane, threshold);
+			const uint n = uint(bitCount(subgroupBallot(ok).x & sdmLanes(lane)));
+			// The survivors are reported in the order of the keys of their candidates, whatever lanes
+			// they are in. The path tells which candidate it was.
+			uint key = ~0u;
+			for(int i = 0; i < src.cases[idx].noCandidates; i++)
+			{
+				if(ok && (src.cases[idx].path[i] << 1) == (path & ~1u))
+				{
+					const uint j = path & 1u;
+					key = (floatBitsToUint(src.cases[idx].cost[(2 * i) + int(j)]) & ~63u) | ((j * 32u) + uint(i));
+				}
+			}
+			uint slot = 0u;
+			for(int i = 0; i < NP; i++)
+			{
+				slot += (subgroupShuffle(key, sdmBase(lane) + uint(i)) < key) ? 1u : 0u;
+			}
+			if(ok && key != ~0u)
+			{
+				dst.results[idx].states[slot] = s;
+				dst.results[idx].cost[slot] = cost;
+				dst.results[idx].path[slot] = path;
+			}
+			if(isCase && l == 0)
+			{
+				dst.results[idx].noCandidates = int(n);
+				dst.results[idx].outputBit = bit;
+			}
+		}
+		sdmBarrier();
+	}
+}

@@ -1,0 +1,77 @@
+#version 460
+#include "sdmCommon.glsl"
+// Join the blocks at the splices. One thread per 32 samples, which it writes as 4 bytes. The ends
+// of the blocks must be in ascending order.
+// groups: noWords / 256 in rows of up to 256, because a GPU may take no more than 65535 in a row
+layout(local_size_x = 256) in;
+SDM_BLOCK_DATA(readonly)
+layout(set = 0, binding = 1, std430) readonly buffer Bits { uint words[]; } src;
+layout(set = 0, binding = 2, std430) writeonly buffer Packed { uint words[]; } dst;
+layout(push_constant, std430) uniform Params { int noBlocks; int wordsPerBlock; int isLSB; int noWords; } p;
+
+// The position after the last sample that block blk supplies.
+int sdmSupplyEnd(int blk)
+{
+	return (blk < (p.noBlocks - 1)) ? data.block[blk].splice : data.block[blk].to;
+}
+
+void main()
+{
+	const int idx = int((((gl_WorkGroupID.y * gl_NumWorkGroups.x) + gl_WorkGroupID.x) * 256u) + gl_LocalInvocationID.x);
+	if(idx >= p.noWords)
+	{
+		return;
+	}
+	const int from = idx * 32;
+
+	// The first block that ends after this position.
+	int blk = 0;
+	int high = p.noBlocks;
+	while(blk < high)
+	{
+		const int middle = (blk + high) >> 1;
+		if(sdmSupplyEnd(middle) > from)
+		{
+			high = middle;
+		}
+		else
+		{
+			blk = middle + 1;
+		}
+	}
+
+	uint val = 0u;
+	int filled = 0;
+	while(filled < 32 && blk < p.noBlocks)
+	{
+		const int pos = from + filled;
+		const int count = min(32 - filled, sdmSupplyEnd(blk) - pos);
+		if(count > 0)
+		{
+			// count bits from position k of the block, which can lie in two words.
+			const int words = blk * p.wordsPerBlock;
+			const int k = pos - data.block[blk].start;
+			const int shift = k & 31;
+			uint bits = src.words[words + (k >> 5)] >> shift;
+			if(shift + count > 32)
+			{
+				bits |= src.words[words + (k >> 5) + 1] << (32 - shift);
+			}
+			if(count < 32)
+			{
+				bits &= (1u << count) - 1u;
+			}
+			val |= bits << filled;
+			filled += count;
+		}
+		blk++;
+	}
+
+	if(p.isLSB == 0)
+	{
+		// The other way round within each byte.
+		val = bitfieldReverse(val);
+		val = (val >> 24) | ((val >> 8) & 0xff00u) | ((val << 8) & 0xff0000u) | (val << 24);
+	}
+	dst.words[idx] = val;
+}

@@ -1,0 +1,63 @@
+#version 460
+#include "sdmCommon.glsl"
+// The sum of the gained input from the start of each block to the start of the next one.
+// groups: noBlocks
+layout(local_size_x = 256) in;
+SDM_BLOCK_DATA(restrict)
+layout(set = 0, binding = 1, std430) readonly buffer In { float x[]; } src;
+layout(push_constant, std430) uniform Params { SDMSumParams sum; } p;
+
+shared uint64_t s_sums[256];
+
+// x * gain in fixed point with 62 fraction bits, modulo 4. The product of two floats has at most
+// 48 significant bits, so it is exact but for what lies below 2^-62. Sums of these wrap on
+// purpose: the first integrator is only needed modulo 2.
+uint64_t sdmFixedPoint(float x, float gain)
+{
+	const uint a = floatBitsToUint(x);
+	const uint b = floatBitsToUint(gain);
+	const int expA = int((a >> 23) & 0xffu);
+	const int expB = int((b >> 23) & 0xffu);
+	if(expA == 0 || expB == 0)
+	{
+		// Zero, or too small to matter.
+		return 0ul;
+	}
+	const uint64_t mantissa = uint64_t((a & 0x7fffffu) | 0x800000u) * uint64_t((b & 0x7fffffu) | 0x800000u);
+	// value = mantissa * 2^(expA - 150) * 2^(expB - 150)
+	const int shift = expA + expB - 300 + 62;
+	uint64_t v = 0ul;
+	if(shift >= 0)
+	{
+		v = (shift < 64) ? (mantissa << shift) : 0ul;
+	}
+	else if(shift > -64)
+	{
+		v = mantissa >> (-shift);
+	}
+	return (((a ^ b) >> 31) != 0u) ? (0ul - v) : v;
+}
+
+void main()
+{
+	const int blk = int(gl_WorkGroupID.x);
+	const int thread = int(gl_LocalInvocationIndex);
+	const int from = data.block[blk].start;
+	const int to = (blk < (p.sum.noBlocks - 1)) ? data.block[blk + 1].start : from;
+
+	uint64_t sum = 0ul;
+	for(int i = from + thread; i < to; i += 256)
+	{
+		sum += sdmFixedPoint(src.x[i], p.sum.gain);
+	}
+	s_sums[thread] = sum;
+	barrier();
+	if(thread == 0)
+	{
+		for(int i = 1; i < 256; i++)
+		{
+			sum += s_sums[i];
+		}
+		data.partialSum[blk] = sum;
+	}
+}
