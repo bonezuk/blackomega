@@ -1,0 +1,40 @@
+#version 460
+#include "firCommon.glsl"
+// Octave upscale, from one complex FFT to the next. Each block of N / 2 real input samples was
+// transformed as Q = N / 4 complex ones, z[n] = x[2n] + i x[2n + 1]. With T[k] = w^k O[k], the
+// spectrum of x is E[k] + T[k] at k and E[k] - T[k] at k + Q, and those at Q - k and 2Q - k are the
+// conjugates. So one lane reads Z at k and Q - k, and makes 4 bins of the output.
+//
+// G = FFT(h even) + i FFT(h odd), N / 2 points: the inverse FFT of X G then has the even output
+// samples in its real and the odd ones in its imaginary part, which is the output as it should be.
+// G.data: N / 2 values, then w^k = exp(-i pi k / Q) for k = 0 to Q / 2.
+// groups: ceil((Q / 2 + 1) / 256) x noBlocks
+layout(set = 0, binding = 0, std430) readonly buffer Packed { vec2 data[]; } Z;
+layout(set = 0, binding = 1, std430) readonly buffer Filter { vec2 data[]; } G;
+layout(set = 0, binding = 2, std430) writeonly buffer Spectrum { vec2 data[]; } X;
+
+void main()
+{
+	const int k = int(gl_GlobalInvocationID.x);
+	const int b = int(gl_WorkGroupID.y);
+	const int Q = p.N >> 2;
+	if(k <= (Q >> 1))
+	{
+		const int first = b * Q;
+		const vec2 z0 = Z.data[first + k];
+		const vec2 z1 = Z.data[first + ((k == 0) ? 0 : (Q - k))];
+		const vec2 E = 0.5 * vec2(z0.x + z1.x, z0.y - z1.y);
+		const vec2 O = 0.5 * vec2(z0.y + z1.y, z1.x - z0.x);
+		const vec2 T = firComplexMultiply(O, G.data[(2 * Q) + k]);
+		const vec2 sum = E + T;
+		const vec2 diff = E - T;
+		const int to = b * 2 * Q;
+		X.data[to + k] = firComplexMultiply(sum, G.data[k]);
+		X.data[to + Q + k] = firComplexMultiply(diff, G.data[Q + k]);
+		if(k > 0 && k < Q - k)
+		{
+			X.data[to + Q - k] = firComplexMultiply(vec2(diff.x, -diff.y), G.data[Q - k]);
+			X.data[to + (2 * Q) - k] = firComplexMultiply(vec2(sum.x, -sum.y), G.data[(2 * Q) - k]);
+		}
+	}
+}

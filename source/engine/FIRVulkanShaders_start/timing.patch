@@ -1,0 +1,136 @@
+diff --git a/source/engine/inc/FIRConvolutionAddOverlapVulkan.h b/source/engine/inc/FIRConvolutionAddOverlapVulkan.h
+index 96262f4f34b03d99af8718541143d40e890e45eb..64dac6f4cd222fd0725b275e1c3ad57b047a2ac3 100644
+--- a/source/engine/inc/FIRConvolutionAddOverlapVulkan.h
++++ b/source/engine/inc/FIRConvolutionAddOverlapVulkan.h
+@@ -60,6 +60,10 @@ typedef struct s_FIRConvAddOverlapVulkan_Data
+ /* True if there is a GPU that can run the shaders. Takes the place of initCUDAOmega. */
+ ENGINE_EXPORT bool FIRConvAddOverlapVulkan_IsAvailable();
+ 
++/* For measuring: the GPU's time in ms for the 5 parts of the last run of this filter: pack,
++   forward FFT, multiply, inverse FFT, overlap-add. The first call only turns it on. */
++ENGINE_EXPORT bool FIRConvAddOverlapVulkan_GPUTimes(FIRConvAddOverlapVulkan_Data *data, double *ms);
++
+ ENGINE_EXPORT void FIRConvAddOverlapVulkan_Free(FIRConvAddOverlapVulkan_Data *data);
+ 
+ /* A filter for one block per call. */
+diff --git a/source/engine/src/FIRConvolutionAddOverlapVulkan.cxx b/source/engine/src/FIRConvolutionAddOverlapVulkan.cxx
+index f223486910a0092721b0af1377cfe1dbe2467de0..8cab7ac8fcd4bbf637cd81cbebc2a5a3e602004a 100644
+--- a/source/engine/src/FIRConvolutionAddOverlapVulkan.cxx
++++ b/source/engine/src/FIRConvolutionAddOverlapVulkan.cxx
+@@ -50,6 +50,7 @@ static_assert(sizeof(FIRVulkanParams) == 28, "FIRVulkanParams must match firComm
+ static const uint32_t c_firGroup = 256;	// local_size_x in firCommon.glsl
+ static const int c_noRuns = 3;
+ static const int c_noPlanSets = 8;
++static const uint32_t c_noTimes = 6;	// the start of a run, and the end of each of its 5 parts
+ 
+ //-------------------------------------------------------------------------------------------
+ // The pipelines, made once and never released.
+@@ -228,6 +229,7 @@ struct FIRVulkanFilter
+ 	int runIdx = 0;
+ 	uint64_t lastNumber = 0;
+ 	s_FIRConvVulkanBuffer handle = {};
++	VkQueryPool times = VK_NULL_HANDLE;	// c_noTimes timestamps of the last run, only for measuring
+ };
+ 
+ //-------------------------------------------------------------------------------------------
+@@ -320,6 +322,21 @@ static void firVulkanKernel(VkCommandBuffer commands, const OmegaVulkanPipeline&
+ 	omegaVulkanBarrier(commands);
+ }
+ 
++//-------------------------------------------------------------------------------------------
++// The time on the GPU, once all that was recorded before it is done.
++
++static void firVulkanTime(FIRVulkanFilter *filter, VkCommandBuffer commands, uint32_t idx)
++{
++	if(filter->times != VK_NULL_HANDLE)
++	{
++		if(!idx)
++		{
++			vkCmdResetQueryPool(commands, filter->times, 0, c_noTimes);
++		}
++		vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, filter->times, idx);
++	}
++}
++
+ //-------------------------------------------------------------------------------------------
+ // The batch: pack, forward transform (half length for the octave upscale), multiply by the
+ // filter, inverse transform, overlap-add. Exactly one of hostIn and deviceIn is given.
+@@ -381,9 +398,12 @@ static const FIRConvVulkanBuffer *firVulkanRun(const float *hostIn, const FIRCon
+ 	VkFFTLaunchParams launch = {};
+ 	launch.commandBuffer = &commands;
+ 
++	firVulkanTime(filter, commands, 0);
+ 	firVulkanKernel(commands, g_firPack, { (hostIn != NULL) ? filter->in.buffer : deviceIn->output, filter->packed.buffer }, p, p.padLen, noBlocks);
++	firVulkanTime(filter, commands, 1);
+ 	VkFFTResult res = VkFFTAppend((isOctave) ? &plans->r2cHalf->app : &plans->r2c->app, -1, &launch);
+ 	omegaVulkanBarrier(commands);
++	firVulkanTime(filter, commands, 2);
+ 	if(isOctave)
+ 	{
+ 		firVulkanKernel(commands, g_firExpand, { filter->Xh.buffer, filter->H.buffer, filter->X.buffer }, p, data->Nout, noBlocks);
+@@ -392,13 +412,16 @@ static const FIRConvVulkanBuffer *firVulkanRun(const float *hostIn, const FIRCon
+ 	{
+ 		firVulkanKernel(commands, g_firMultiply, { filter->H.buffer, filter->X.buffer }, p, data->Nout, noBlocks);
+ 	}
++	firVulkanTime(filter, commands, 3);
+ 	if(res == VKFFT_SUCCESS)
+ 	{
+ 		res = VkFFTAppend(&plans->c2r->app, 1, &launch);
+ 	}
+ 	omegaVulkanBarrier(commands);
++	firVulkanTime(filter, commands, 4);
+ 	firVulkanKernel(commands, g_firOverlap, { filter->packed.buffer, filter->tail[filter->tailIdx].buffer,
+ 		filter->tail[filter->tailIdx ^ 1].buffer, filter->out.buffer }, p, data->L, noBlocks + 1);
++	firVulkanTime(filter, commands, 5);
+ 
+ 	if(res != VKFFT_SUCCESS)
+ 	{
+@@ -421,6 +444,37 @@ static const FIRConvVulkanBuffer *firVulkanRun(const float *hostIn, const FIRCon
+ 
+ //-------------------------------------------------------------------------------------------
+ 
++bool FIRConvAddOverlapVulkan_GPUTimes(FIRConvAddOverlapVulkan_Data *data, double *ms)
++{
++	OmegaVulkan *v = omegaVulkan();
++	FIRVulkanFilter *filter = (data != NULL) ? static_cast<FIRVulkanFilter *>(data->impl) : NULL;
++	if(filter == NULL)
++	{
++		return false;
++	}
++	if(filter->times == VK_NULL_HANDLE)
++	{
++		VkQueryPoolCreateInfo qi{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
++		qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
++		qi.queryCount = c_noTimes;
++		vkCreateQueryPool(v->device, &qi, nullptr, &filter->times);
++		return false;
++	}
++	uint64_t t[c_noTimes] = {};
++	if(!omegaVulkanWait(filter->lastNumber) || vkGetQueryPoolResults(v->device, filter->times, 0, c_noTimes, sizeof(t), t,
++		sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
++	{
++		return false;
++	}
++	for(uint32_t i = 0; i + 1 < c_noTimes; i++)
++	{
++		ms[i] = static_cast<double>(t[i + 1] - t[i]) * v->properties.limits.timestampPeriod * 1.0e-6;
++	}
++	return true;
++}
++
++//-------------------------------------------------------------------------------------------
++
+ void FIRConvAddOverlapVulkan_Free(FIRConvAddOverlapVulkan_Data *data)
+ {
+ 	if(data == NULL)
+@@ -444,6 +498,10 @@ void FIRConvAddOverlapVulkan_Free(FIRConvAddOverlapVulkan_Data *data)
+ 		{
+ 			vkDestroyCommandPool(omegaVulkan()->device, filter->pool, nullptr);
+ 		}
++		if(filter->times != VK_NULL_HANDLE)
++		{
++			vkDestroyQueryPool(omegaVulkan()->device, filter->times, nullptr);
++		}
+ 		delete filter;
+ 	}
+ 	delete data;
