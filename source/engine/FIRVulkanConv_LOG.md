@@ -2,11 +2,11 @@
 
 ## STATE
 
-- Step 5 done (speed measured, no candidate kept), 2026-12-31. Next: step 6, final checks and the report.
+- DONE. Step 6 done (final checks and report), 2026-12-31; the task is finished, all six steps committed.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341 (installed before step 0).
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the CUDA task.
-- Gate counts: A 22/22, C 22/22 with the layer and no SYNC-HAZARD or VUID messages, rerun after the step 5 restore; B 66/66 at step 4, the engine code is unchanged in step 5.
-- Best speed so far: Vulkan 10 stages batch 2 = 5.229 ms/block and 6 stages batch 8 = 0.317 ms/block, 2.2x and 2.4x the CUDA times (11.470 / 0.751). No step 5 candidate was kept, so this is the step 5b baseline.
+- Gate counts: Release A 22/22, B 66/66, C 22/22 with the layer and no SYNC-HAZARD or VUID messages; everything also built in Debug, gate A 22/22 there; the engine builds with OMEGA_USE_VULKAN=OFF too.
+- Best speed: Vulkan 10 stages batch 2 = 5.229 ms/block and 6 stages batch 8 = 0.317 ms/block, 2.2x and 2.4x the CUDA times (11.470 / 0.751). No step 5 candidate was kept, so this is the step 5b baseline.
 - Not run: MSVC, AMD, Intel.
 
 ## Entries
@@ -64,3 +64,11 @@
   5. my idea from the measurements: the barrier after the overlap kernel is the last command of the command buffer, nothing in the buffer reads out after it, and the chained stages read out across command buffers on the one shared queue, so it is redundant. Removed it behind a sync flag on firVulkanKernel (false only for overlap): gate C 22/22 with zero SYNC-HAZARD, proving it was dead weight. Timed twice, 10b2 5.500 / 5.237 and 6b8 0.322 / 0.317 - neither run 2 % faster, neutral within the 2-5 % run-to-run noise. Restored.
 - 5d: CUDA block and includes taken out again (git restore of the test); gates A 22/22 and C 22/22 with no hazard. The best speed stands at the 5b baseline; the trellis of the next task is the larger part.
 - Learned: on this driver the compute-only queue family is slower than the graphics+compute one for these small submits, and a trailing barrier in a command buffer is safe to remove but bought no time here.
+
+### Step 6 - final checks and the report (2026-12-31)
+
+- 1: cleanup checked - the Vulkan sources carry no temporary output or markers (only stderr error handling), no unused function, FIRVulkanConv_start/ has been gone since step 1.
+- 2: build/vkfir/off configured with the Release options plus -DOMEGA_USE_VULKAN=OFF; target engine built there, 2524/2524: OMEGA_VULKAN is not defined, the Vulkan bodies compile to nothing and libengine.so keeps only the three stubs the player calls. The full Release was rebuilt afterwards (144 targets, Omega and OmegaUnitTests fresh, 17 Vulkan symbols back in libengine.so).
+- 3: gates on that Release build: A 22/22, B 66/66, C 22/22 with the layer and zero SYNC-HAZARD or VUID messages.
+- 4: everything built in Debug (3142 targets, TIGER_DEBUG_BUILD=TRUE confirmed in the cache); gate A 22/22 there.
+- Learned: the off-build writes its libraries into the same Build/Omega/Release, so the normal Release must be rebuilt after it; the #if defined(OMEGA_VULKAN) guards plus the three stubs are what let the player link without Vulkan.
