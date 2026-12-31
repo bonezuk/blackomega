@@ -2,11 +2,11 @@
 
 ## STATE
 
-- Step 6 in progress: iteration 1 (the search constants, spec idea 1) measured and reverted, no improvement, 1 iteration in a row without improvement, 2026-12-31. Next: iteration 2, a structural idea from the spec list, the search itself is not a lever on this GPU.
+- Step 6 in progress: iteration 2 (double-buffered sample prefetch in sdmRun, spec idea 3) measured and reverted, no improvement, 2 iterations in a row without improvement, 2026-12-31. Next: iteration 3, the last one before step 7 — sample-load latency is not a lever (barrier-locked or already hidden), the next idea must cut work inside the step.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the two FIR tasks.
 - Gate counts: B 22/22 at step 0 and step 2; A1 40/40 and A2 21/21 and D 20 of 20 at step 2; C 43/43 clean at step 3, proven on by the barrier removal.
-- L: 1.02 (step 5's self-comparison, the two deciding lines deviated at most 0.0026). Best version: A, the start design, in build/vksdm/best; version B (the CUDA trellis shape) measured 2 to 4 times slower and undone. Iterations in a row without improvement: 1.
+- L: 1.02 (step 5's self-comparison, the two deciding lines deviated at most 0.0026). Best version: A, the start design, in build/vksdm/best; version B (the CUDA trellis shape) measured 2 to 4 times slower and undone. Iterations in a row without improvement: 2.
 - Not run: MSVC, AMD, Intel.
 
 ## Iterations
@@ -14,6 +14,7 @@
 | n | idea | ratio 16 paths | ratio 32 paths | result | commit |
 |---|------|----------------|----------------|--------|--------|
 | 1 | the search constants: a temporary counter, then tuned TRIES and steps | 0.9820, 0.9812 | 0.9775, 0.9758 | no improvement | "SDM trellis Vulkan iteration 1: search constants, no improvement" |
+| 2 | double-buffered sample prefetch in sdmRun, one barrier per batch | 0.9929, 0.9923 | 0.9872, 0.9872 | no improvement | "SDM trellis Vulkan iteration 2: sample prefetch, no improvement" |
 
 ## Entries
 
@@ -73,3 +74,10 @@
 - The counter: NP16 (TRIES 3) 5.15 tries/step, 35.6 % converge within the fixed tries, max 23; NP32 (TRIES 2) 4.84, 25.7 %, max 31. Screening by the averages: TRIES 2/1 gives 4.66/4.52; SEARCH_STEP doubled 4.745/4.739 and halved 5.10/5.23 with a tail to 60 tries, both worse; TRIES 1/1 gives 4.43/4.52, the best. TRIES 0 is invalid: missing starts at 0, no loop runs, runLowestAndHighestOrder fails.
 - The counter, its buffers and the five-buffer layouts were removed before the timing, so B carries no measurement cost; the tuned constants (1/1) stayed. Gate A1 40/40. compare.sh run 1, the deciding lines: paths=16 blocks=1024 at 0.9820 and paths=32 blocks=512 at 0.9775, both 0 of 7 wins; every line 0.9707 to 0.9826 except one 1.0024. Run 2: 0.9812 and 0.9758, again 0 of 7. No improvement: git diff over resource, src and inc into build/vksdm/v1.diff, git restore, rebuilt, git status --short prints nothing.
 - Learned: the try count is not a cost metric. A fixed-loop try carries no subgroupAny, a while-loop try one extra vote each, so the votes per step stay near 12.4 against 12.3 whatever the constants do; moving work from fixed to secant tries only adds the sdmNext arithmetic, and the run is a uniform 2 % slower. Version A already specializes NP as a specialization constant at full speed, so the mechanism is not the cost either. The search is not a tunable lever on this GPU; the next iterations must target the structure — the votes, the shuffles, the order of the work — not the constants.
+
+### Step 6, iteration 2 - the sample prefetch (2026-12-31)
+
+- Idea, spec idea 3: "load the next sample early", with fewer barriers. The run loop loaded a batch of samples, barriered, ran the steps, barriered; the global-load latency sat exposed at the first barrier, and the deciding lines run with only about 512 warps, where the spec says one step's time matters. s_samples became two buffers; each batch issues the next batch's load into the other buffer before the steps run, so the load finishes inside the batch's compute; the barrier moved before the prefetch issue, so it never waits for the prefetch, and the batch's second barrier disappeared. Each phase's first batch loads directly; the barrier order was checked batch by batch for the read-write hazards.
+- Gates: A1 40/40. The change is in sdmRun.comp's loop, which A1 does not cover, so A2 ran too: 21/21, the CPU comparisons unchanged. A single speed_Trellis run before the protocol showed the deciding lines at about 1.00 (1226.1 and 640.9 against A's medians 1231 and 642); the 190.5 on paths=16 blocks=128 was a short-run artifact, the protocol put it at 0.9986.
+- compare.sh run 1, deciding lines: paths=16 blocks=1024 at 0.9929, 1 of 7 wins; paths=32 blocks=512 at 0.9872, 0 of 7. Run 2: 0.9923 and 0.9872, 0 and 0 of 7. Every line 0.9872 to 0.9995. No improvement: git diff into build/vksdm/v2.diff, git restore, rebuilt, git status --short prints nothing.
+- Learned: the sample-load latency is not a lever. Either the controlBarrier waits for the in-flight load that feeds the shared store — then the stall only moves from the batch barrier to the first barrier inside the steps — or the latency was already hidden by the other warps; both readings fit the flat result, and the extra branch, index and buffer flip cost the uniform 1 %. Software pipelining through shared memory plus controlBarrier cannot hide a load here. The next idea must cut work inside the step itself — instructions, votes or barriers the steps execute — not memory traffic around them.
