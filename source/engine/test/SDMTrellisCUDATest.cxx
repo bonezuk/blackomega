@@ -2025,8 +2025,10 @@ void sdmTrellisCUDATestRunBlockTrellis(const int c_dsdRate, int algoType)
 
     // The GPU kernel takes its output from bit 31 of the path, a decision latency of 32. The CPU
     // trellis must run with the same latency for the two to be making the same decisions.
+    // 32 threads of its own: the jobs come from the GPU block layout (22 blocks at every rate) and
+    // must fit the tester's workers on any machine, not only on ones with 23 or more CPU threads.
     SDMTrellisCUDATesterRunBlockTrellis tester;
-    ASSERT_TRUE(tester.init(c_dsdRate, 9, 32));
+    ASSERT_TRUE(tester.init(c_dsdRate, 9, 32, 32));
     tester.setMaxNoOfPaths(c_maxPaths);
     SDMTrellisStates<float> *statesA = tester.currentState();
 
