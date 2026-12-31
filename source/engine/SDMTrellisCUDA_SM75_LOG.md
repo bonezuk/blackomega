@@ -4,12 +4,12 @@
 
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (sm_75), driver 620.85.02, nvcc 12.4.131, CUDA build OMEGA_USE_CUDA=ON, arch list holds 75.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists; the spec commit ef25efb is in this branch's history, aae5216 is an ancestor). Tree was clean at start.
-- Steps done: 0 (baseline), 1 (sm_75 functions in), 2 (tests in; the stop was lifted by the user's direction: harness fixed in a6154c0, gates adjusted for the 8 GB card, A 53/53, B 37/37 + 4 alone, all pass), 3 (benchmark: version 1 measured, harness validated), 4 iteration 2 (half a row per lane: improved, 1.0710/1.0711, wins 7/7 both), 4 iteration 3 (s[3] from cState instead of shuffle: no improvement, 0.9744/0.9774). Next: step 4, iteration 4.
+- Steps done: 0 (baseline), 1 (sm_75 functions in), 2 (tests in; the stop was lifted by the user's direction: harness fixed in a6154c0, gates adjusted for the 8 GB card, A 53/53, B 37/37 + 4 alone, all pass), 3 (benchmark: version 1 measured, harness validated), 4 iteration 2 (half a row per lane: improved, 1.0710/1.0711, wins 7/7 both), 4 iteration 3 (s[3] from cState instead of shuffle: no improvement, 0.9744/0.9774), 4 iteration 4 (idea 1: nStateA via shuffle of d.x instead of dMatrix read-back, sm_75 _32Lane: no improvement, 1.0193/1.0017; 32 lanes real +1.4 % but below the 1.02 bar). Next: step 4, iteration 5.
 - Gate baseline from here on: adjusted gate A 'SDMTrellisCUDATest.*:-*ComputeSpeed*:*runBlockTrellisDSD512*:*runBlockTrellisDSD1024*' (53 tests) and adjusted gate B 'OmegaCUDACommonTest.*:FIRConvolutionAddOverlapCUDA.*:PCMToDSD.*CUDA*:PCMToDSDTrellis.*CUDA*:-*profile*:*speed_*:*sineResidual*DSD1024*:*runCodecOnTrellis_DSD512*' (37 tests) plus the four sineResidual DSD1024 tests each alone. All must pass.
 - Baseline gate A: with the official filter, 30 OK, 3 FAILED, then segfault in runBlockTrellisDSD64_32Lane (run stops). Diagnostic minus ComputeSpeed and runBlockTrellis: 40 tests, 35 pass, 4 fail (calculateStateAndCostUsingTensorCoreFP32_32Lane/_64Lane, compareProcessRun, findSplice).
 - Baseline gate B: 42 tests, 17 pass, 25 fail: runCodecOnTrellis DSD64/128/256/512, all 20 sineResidual (the four DSD1024 ones fail in initInterleaved, memory-related, watch in step 2), failure_CUDA. No SKIPPED.
 - sm_86 machine code before: build/sm75/sm86_before.txt, 45 Function lines.
-- Best version: 2 (tree at the iteration 2 commit), Low 368.9M and High 167.4M DSD/sec (DSD256 V2, 32/64 lanes). Iterations run: 3, in a row without improvement: 1.
+- Best version: 2 (tree at the iteration 2 commit), Low 368.9M and High 167.4M DSD/sec (DSD256 V2, 32/64 lanes). Iterations run: 4, in a row without improvement: 2.
 - Not run: sm_80 and up, MSVC.
 
 ## Iterations
@@ -19,8 +19,18 @@
 | 1 | version 1: scalar state and cost, one row per lane (6 loads, 4 stores, 5 shuffles) | 1.0014 (self-check) | 1.0008 (self-check) | baseline, harness validated | CUDA sm_75 step 3: speed of version 1 |
 | 2 | half a row per lane: scalar FMA from the nonzero filterG terms, one float4 load and store per lane, one shuffle (the spec's given code) | 1.0710 (wins 7/7) | 1.0711 (wins 7/7) | improved | CUDA sm_75 iteration 2: half a row per lane, improved |
 | 3 | idea 3: odd lane reads s[3] from cState[idxA[0]-1] instead of __shfl_xor_sync (#else CalcStateWarp) | 0.9744 (wins 0/7) | 0.9774 (wins 0/7) | no improvement | CUDA sm_75 iteration 3: s[3] from cState instead of shuffle, no improvement |
+| 4 | idea 1: sm_75 _32Lane, nStateA via __shfl_xor_sync of d.x instead of dMatrix read-back (CalcStateWarp inlined) | 1.0193 (wins 7/7) | 1.0017 (wins 4/7) | no improvement (below the 1.02 bar) | CUDA sm_75 iteration 4: nStateA via shuffle instead of dMatrix read-back, no improvement |
 
 ## Entries
+
+### Iteration 4 - idea 1: nStateA via shuffle instead of the dMatrix read-back (2026-12-31)
+
+- Idea (spec idea 1): the sm_75 version of kSDMTrellisCalcStateAndCostFP32_32Lane (the existing one moved verbatim to the end of the #if part): kSDMTrellisCalcStateWarp inlined so d.x is in reach, the upper lane gets D[row][0] by __shfl_xor_sync(0xffffffff, d.x, 1) instead of the dMatrix[row<<3] read-back; the store to dMatrix stays. Reason: iteration 3's lesson (+1 shared load per lane cost 2.5 %, taking a shuffle away cost nothing); idea 1 is exactly its inverse (-1 LDS, +1 SHFL). Turing facts looked up in the NVIDIA docs (Turing Tuning Guide; SHFL 16/cycle/SM footnote), not memory.
+- First gate A run failed 2 tests (calculateStateAndCostUsingTensorCoreFP32_32Lane, stateAndCostRandom_32Lane): the inlined version missed the "+ xSample" the original CalcStateWarp returns. One fix, then 53/53 pass.
+- Pre-timing checks: TIGER_DEBUG_BUILD=OFF, FLAGS -O3, no -O0, no -DOMEGA_DEBUG, nvidia-smi 0 %.
+- compare.sh: 32 lanes A=368730021.98 B=373934977.71 ratio=1.0193 wins=7/7; 64 lanes A=166882122.01 B=167270348.96 ratio=1.0017 wins=4/7.
+- Judgement: 32 lanes is a real +1.4 % (7/7) but 1.0193 < 1.02, so not an improvement; the 64-lane path does not call _32Lane at all, so 1.0017 wins 4/7 is pure noise and confirms the ±0.2 % floor. Neither clause of the step-4 judgement applies: no improvement, diff saved to build/sm75/v4.diff, source restored.
+- Learned: the dMatrix read-back is not the step's bottleneck either - the k-loop's remaining 13 LDS + 10 STS and the sort's dependency chain dominate. A real gain must now clearly beat the 2 % bar; the remaining spec ideas are idea 2 (cost straight from the states, payload-slot capacity question) and whatever else :537-550 lists.
 
 ### Iteration 3 - s[3] from cState instead of the shuffle (2026-12-31)
 
