@@ -2,10 +2,10 @@
 
 ## STATE
 
-- Step 1 done (files in place, wiring applied, qrc and CMakeLists wired, Release build clean, gate B 22/22), 2026-12-31. Two commits: ab62934 the renames and this log, 5f63184 the wiring — the wiring edits were made after the renames were staged and only git add of the log ran before the first commit; AGENTS.md forbids amend, so the wiring went in as its own commit. Next: step 2 — run gate A1 and fix what fails, then A2.
+- Step 2 done (gates A1 40/40, A2 21/21, B 22/22, D 20 of 20; the whole trellis is right on the RTX 2080 SUPER), 2026-12-31. Next: step 3 — gate C with the validation layer, then prove the check is on by removing a barrier.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the two FIR tasks.
-- Gate counts: B 22/22 at step 0. A1 (40), A2 (21), C and D come with step 2.
+- Gate counts: B 22/22 at step 0 and step 2; A1 40/40 and A2 21/21 and D 20 of 20 at step 2. C comes with step 3.
 - L: not yet, it comes with step 5. Best version: none yet, version A of step 5 starts it. Iterations in a row without improvement: 0.
 - Not run: MSVC, AMD, Intel.
 
@@ -31,3 +31,12 @@
 - engine.qrc: the 11 sdm files added under /vulkan; source/test/CMakeLists.txt: SDMTrellisVulkanTest.cxx added to the Vulkan tests.
 - Configure (new .cxx), Release build: exit 0, no new warnings — only the 24 pre-existing nvlink librt/libpthread/libdl ones.
 - Gate B 22/22 (OmegaVulkan* and FIRConvolutionAddOverlapVulkan, no speed).
+
+### Step 2 - right results on the GPU (2026-12-31)
+
+- A1 40/40 on the first run; A2 21/21; B 22/22; D 20 of 20, every run "PASSED ] 16 tests". Nothing had to be fixed.
+- The "CPU vs Vulkan" lines, runBlockTrellis: DSD64 16 paths first difference at bit 41, at most -101.1 dB in the audio band; 32 paths -101.5. DSD128 16 paths bit 77, -146.4; 32 paths bit 63, -145.7. DSD256 -166.0 / -165.9; DSD512 -168.9 / -169.1; DSD1024 -170.9 / -170.0. The Mac's are at most -101 dB (DSD64) and -146 dB (DSD128): this machine matches. The bits differ from some point on because the CPU computes the filter in a different order, as the spec says.
+- Unstable at level 1.1: 16 paths CPU 18 of 173, Vulkan 79 of 692; 32 paths CPU 12 of 173, Vulkan 50 of 692. The Mac's: 24 of 173 and 79 of 692 (16 paths), 9 of 173 and 34 of 692 (32). The Vulkan 16-path figure is the same as the Mac's; the CPU figures differ because the modulator goes unstable on the CPU too and the two machines round differently.
+- 20kHz band error: Vulkan -107.5 dB, CPU -107.4 (16 paths); -107.3 / -107.6 (32). Whole pipeline: DSD64 -86.0 / -85.8, DSD256 -110.9 / -113.8.
+- Stopped runs: after 20 ms ended 33 ms later, after 150 ms 29 ms later, after 400 ms 27 ms later — the Mac's worst is within 53 ms. A stoppable run takes 503 ms, a non-stoppable 502 ms.
+- Memory during the trellis tests: early 155.53 MB, during 172.90 MB, late 155.53 MB — the whole-run tests stay well inside the 8 GB card, unlike the CUDA task's DSD512 and DSD1024 runBlockTrellis.
