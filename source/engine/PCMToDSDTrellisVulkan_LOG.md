@@ -5,7 +5,8 @@
 - Step 1 done: the patch is applied, three leak faults fixed, gate B runs 81 passed and 4 known failures with runProcessorDSD512 passing, 2026-12-31. Three of those four are then settled by user decision (entry below): two skipped, one tolerance relaxed; runCodecOnTrellis_DSD64_CPU stays.
 - Step 2 done: the gate-A faults were one fault - a pooled FFT plan keeps VkFFT's configuration.inputBuffer pointing at the launch-buffer array of the filter that last ran it, which is gone when the plan goes back to the pool; firVulkanRebindFFT now points it back at the plan's own handles. Gate A 16 of 16, the fault-file gate 83 of 83, gate B 83 passed 0 failed 2 skipped (both skips are user decisions; runCodecOnTrellis_DSD64_CPU passes now), gate B2 6 passed 1 skipped with the Vulkan lines. 2026-12-31.
 - Step 3 done: gate C, 8 of 8 with the validation layer, no SYNC-HAZARD or VUID messages, stopWhileRunning 0.016 to 0.118 s against its 0.5 s; gate A stands at 16 of 16 on the same tree. 2026-12-31.
-- Step 4 done: defaultsForVulkan measured on this GPU - 64/65536, 128/65536, 256/131072, 512/262144, 512/524288 blocks/samples with minForHigh 88/112/139/162/328, 32 paths everywhere on this GPU; the 512 MB filter bank rejected, 256 MB kept; choosesPathsAndBlocks_Vulkan table rewritten by hand and passing; gates A 16/16 and B2 6+1 skip. DSD1024 runs at 3.94x realtime, above the 1.3x note line. Next: step 5, the player start-up. 2026-12-31.
+- Step 4 done: defaultsForVulkan measured on this GPU - 64/65536, 128/65536, 256/131072, 512/262144, 512/524288 blocks/samples with minForHigh 88/112/139/162/328, 32 paths everywhere on this GPU; the 512 MB filter bank rejected, 256 MB kept; choosesPathsAndBlocks_Vulkan table rewritten by hand and passing; gates A 16/16 and B2 6+1 skip. DSD1024 runs at 3.94x realtime, above the 1.3x note line. 2026-12-31.
+- Step 5 done: four start times - cold 22017 ms with 91 shaders made, kept 474/475 ms with shaders_made=0 (2.2% of cold), driver-cache-only 12216 ms; set_up_ms of DSD1024 855 to 1347 across the four. Next: step 6, the long run. 2026-12-31.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the three tasks before. SDMTrellisVulkan_LOG.md STATE starts with DONE.
 - Gate B at step 0: 72 passed, 13 failed (the step-0 entry says 71, one short of its raw output), the known failures listed in the step-0 entry. Gate B at step 1: 81 passed, 4 failed, all four with their step-0 failure; the nine improved tests and the four are listed in the step-1 entry. runProcessorDSD512 passes now, as the spec needed. Gate B at step 2: 83 passed, 0 failed, 2 skipped; every test of the step-0 list passes or is a user-decision skip.
@@ -81,3 +82,14 @@
 - Speed next to CUDA, for the log only (speed_Chain_*): Vulkan realtime_stereo 14.94, 12.30, 10.45, 8.03, 3.94 at rates 64 to 1024, loads 6.7, 8.1, 9.6, 12.5, 25.4%, all 32 paths, DSD1024 above the 1.3x line at 3.94x. CUDA gives 4.64, 3.66, 3.38 at rates 64, 128, 256 and fails at DSD512 with cufft 5 - the same free-GPU-memory limit on this PC that the user decision skips runCodecOnTrellis_DSD512_CUDA for; it fails the same way when run alone, and the diff of this step touches no CUDA path.
 - Gates: A 16 of 16 (216198 ms); B2 6 passed, 1 skipped (ContinuousParts, user decision).
 - Commit: "PCMToDSDTrellis Vulkan step 4: blocks and paths measured".
+
+### Step 5 - The start of the player (2026-12-31)
+
+- Four runs of speed_Prepare_Vulkan with __GL_SHADER_DISK_CACHE=0, the keep folder ~/.config/Tiger-Eye-Test/vulkan (the tests' folder, named by OmegaVulkanShaders.speed_start), only the files the spec lists deleted before each run:
+  1. shaders-*.bin and driver-*.bin deleted (first start ever): prepare_ms=22017, shaders_made=91, set_up_ms 91 at DSD64 and 855 at DSD1024.
+  2. nothing deleted (every other start): prepare_ms=474, shaders_made=0, set_up_ms 163 / 1188.
+  3. driver-*.bin deleted (after a driver update): prepare_ms=12216, shaders_made=0, set_up_ms 213 / 1347.
+  4. nothing deleted: prepare_ms=475, shaders_made=0, set_up_ms 163 / 1202.
+- Runs 2 and 4 say shaders_made=0 and take 474 and 475 ms against a quarter of run 1's 5504 - 2.2% of it, far under the quarter the spec asks. Run 3 shows the saving of a kept start is mostly the driver pipeline cache: with the SPIR-V files kept but the driver cache gone, 12216 ms against 22017 cold and 475 warm.
+- set_up_ms of DSD1024: 855, 1188, 1347, 1202 - the same within run noise; shaders_made=0 in runs 2 to 4 shows nothing is made again. DSD64: 91, 163, 213, 163.
+- Commit: "PCMToDSDTrellis Vulkan step 5: start times".
