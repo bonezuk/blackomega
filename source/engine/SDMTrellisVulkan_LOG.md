@@ -2,10 +2,10 @@
 
 ## STATE
 
-- Step 2 done (gates A1 40/40, A2 21/21, B 22/22, D 20 of 20; the whole trellis is right on the RTX 2080 SUPER), 2026-12-31. Next: step 3 — gate C with the validation layer, then prove the check is on by removing a barrier.
+- Step 3 done (gate C 43/43 with the validation layer and nothing for SYNC-HAZARD or VUID; the check proven on by taking out the toDevice barrier: 221 SYNC-HAZARD-READ-AFTER-WRITE and 85 WRITE-AFTER-WRITE, tests failing; restored, rebuilt, clean again), 2026-12-31. Next: step 4 — the kept shaders, speed_start with the driver shader cache off, three runs.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the two FIR tasks.
-- Gate counts: B 22/22 at step 0 and step 2; A1 40/40 and A2 21/21 and D 20 of 20 at step 2. C comes with step 3.
+- Gate counts: B 22/22 at step 0 and step 2; A1 40/40 and A2 21/21 and D 20 of 20 at step 2; C 43/43 clean at step 3, proven on by the barrier removal.
 - L: not yet, it comes with step 5. Best version: none yet, version A of step 5 starts it. Iterations in a row without improvement: 0.
 - Not run: MSVC, AMD, Intel.
 
@@ -40,3 +40,9 @@
 - 20kHz band error: Vulkan -107.5 dB, CPU -107.4 (16 paths); -107.3 / -107.6 (32). Whole pipeline: DSD64 -86.0 / -85.8, DSD256 -110.9 / -113.8.
 - Stopped runs: after 20 ms ended 33 ms later, after 150 ms 29 ms later, after 400 ms 27 ms later — the Mac's worst is within 53 ms. A stoppable run takes 503 ms, a non-stoppable 502 ms.
 - Memory during the trellis tests: early 155.53 MB, during 172.90 MB, late 155.53 MB — the whole-run tests stay well inside the 8 GB card, unlike the CUDA task's DSD512 and DSD1024 runBlockTrellis.
+
+### Step 3 - the validation layer (2026-12-31)
+
+- build/vksdm/set/vk_layer_settings.txt as the spec gives it. Gate C on the step-2 build: 43 tests passed (the A1 filter minus the exclusions plus the findSplice tests), and nothing for SYNC-HAZARD or VUID — no message to fix, so nothing to commit before the proof.
+- The proof: the omegaVulkanBarrier(commands) at the end of SDMVulkanBlockData::toDevice commented out, rebuilt, gate C again: 221 SYNC-HAZARD-READ-AFTER-WRITE and 85 SYNC-HAZARD-WRITE-AFTER-WRITE, and five tests failing with it (calcFirstIntegratorDSD128, packBytesLSB, packBytesMSB, packByBlock, inputFromFreedFilter among them) — the race is real, not only reported. Far more than the Mac's 8: this driver's syncval sees more of the same hazard.
+- git restore of the file, rebuilt, gate C again: 43/43, nothing printed. The settings file is read.
