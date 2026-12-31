@@ -2,17 +2,18 @@
 
 ## STATE
 
-- Step 5 done (version A measured and copied to build/vksdm/best, L = 1.02, the CUDA figure logged, version B the CUDA design measured and undone: 0.48 and 0.30 on the two deciding lines, 2 to 4 times slower, the start folder removed), 2026-12-31. Next: step 6 — the iterations, ideas from the profile of version A and from what the CUDA task learned.
+- Step 6 in progress: iteration 1 (the search constants, spec idea 1) measured and reverted, no improvement, 1 iteration in a row without improvement, 2026-12-31. Next: iteration 2, a structural idea from the spec list, the search itself is not a lever on this GPU.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the two FIR tasks.
 - Gate counts: B 22/22 at step 0 and step 2; A1 40/40 and A2 21/21 and D 20 of 20 at step 2; C 43/43 clean at step 3, proven on by the barrier removal.
-- L: 1.02 (step 5's self-comparison, the two deciding lines deviated at most 0.0026). Best version: A, the start design, in build/vksdm/best; version B (the CUDA trellis shape) measured 2 to 4 times slower and undone. Iterations in a row without improvement: 0.
+- L: 1.02 (step 5's self-comparison, the two deciding lines deviated at most 0.0026). Best version: A, the start design, in build/vksdm/best; version B (the CUDA trellis shape) measured 2 to 4 times slower and undone. Iterations in a row without improvement: 1.
 - Not run: MSVC, AMD, Intel.
 
 ## Iterations
 
 | n | idea | ratio 16 paths | ratio 32 paths | result | commit |
 |---|------|----------------|----------------|--------|--------|
+| 1 | the search constants: a temporary counter, then tuned TRIES and steps | 0.9820, 0.9812 | 0.9775, 0.9758 | no improvement | "SDM trellis Vulkan iteration 1: search constants, no improvement" |
 
 ## Entries
 
@@ -65,3 +66,10 @@
 - compare.sh, A = version A, B = version B: 16 paths 1.1979 (128 blocks) but 0.8070 (512), 0.4812 (1024), 0.4566 (3072); 32 paths 0.5493, 0.2960, 0.3110, 0.2586. The deciding lines are 0.4812 and 0.2960, two to three times under L, and the noise of this harness is under 1 %: a second run cannot reach L, so it was not run. Undone as the spec says: git restore of SDMTrellisVulkan.cxx and engine.qrc, the three shader files removed, rebuilt, gate A1 40/40.
 - This machine is harsher than the Mac on version B: 2 to 4 times slower here, where the Mac saw 1.6 to 2.2 (16 paths) and 3 to 5 (32). Shared memory and shuffles cost differently on NVIDIA; the warp-per-candidate shape of version A wins here.
 - git rm -r source/engine/SDMTrellisVulkan_start; build/vksdm has its own compare.sh.
+
+### Step 6, iteration 1 - the search constants (2026-12-31)
+
+- Idea, spec idea 1: count the tries a step takes with a temporary counter (lane 0 of each subgroup, a device buffer zeroed per run, the histogram printed at the end), then tune the search constants per NP. The constants became specialization constants 6 to 9 (TRIES, FIRST_STEP, SEARCH_STEP, FIRST_THRESHOLD) with the engine table as the single source, the run and test pipelines both overriding them.
+- The counter: NP16 (TRIES 3) 5.15 tries/step, 35.6 % converge within the fixed tries, max 23; NP32 (TRIES 2) 4.84, 25.7 %, max 31. Screening by the averages: TRIES 2/1 gives 4.66/4.52; SEARCH_STEP doubled 4.745/4.739 and halved 5.10/5.23 with a tail to 60 tries, both worse; TRIES 1/1 gives 4.43/4.52, the best. TRIES 0 is invalid: missing starts at 0, no loop runs, runLowestAndHighestOrder fails.
+- The counter, its buffers and the five-buffer layouts were removed before the timing, so B carries no measurement cost; the tuned constants (1/1) stayed. Gate A1 40/40. compare.sh run 1, the deciding lines: paths=16 blocks=1024 at 0.9820 and paths=32 blocks=512 at 0.9775, both 0 of 7 wins; every line 0.9707 to 0.9826 except one 1.0024. Run 2: 0.9812 and 0.9758, again 0 of 7. No improvement: git diff over resource, src and inc into build/vksdm/v1.diff, git restore, rebuilt, git status --short prints nothing.
+- Learned: the try count is not a cost metric. A fixed-loop try carries no subgroupAny, a while-loop try one extra vote each, so the votes per step stay near 12.4 against 12.3 whatever the constants do; moving work from fixed to secant tries only adds the sdmNext arithmetic, and the run is a uniform 2 % slower. Version A already specializes NP as a specialization constant at full speed, so the mechanism is not the cost either. The search is not a tunable lever on this GPU; the next iterations must target the structure — the votes, the shuffles, the order of the work — not the constants.
