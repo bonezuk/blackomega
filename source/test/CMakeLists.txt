@@ -250,6 +250,7 @@ endif (OMEGA_USE_CUDA)
 if (OMEGA_USE_VULKAN)
 	target_sources(OmegaUnitTests PRIVATE
 		../engine/test/FIRConvolutionAddOverlapVulkanTest.cxx
+		../engine/test/FIRVulkanShaderSpeedTest.cxx
 		../engine/test/OmegaVulkanTest.cxx
 	)
 endif (OMEGA_USE_VULKAN)

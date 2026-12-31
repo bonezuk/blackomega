@@ -60,6 +60,10 @@ typedef struct s_FIRConvAddOverlapVulkan_Data
 /* True if there is a GPU that can run the shaders. Takes the place of initCUDAOmega. */
 ENGINE_EXPORT bool FIRConvAddOverlapVulkan_IsAvailable();
 
+/* For measuring: the GPU's time in ms for the 5 parts of the last run of this filter: pack,
+   forward FFT, multiply, inverse FFT, overlap-add. The first call only turns it on. */
+ENGINE_EXPORT bool FIRConvAddOverlapVulkan_GPUTimes(FIRConvAddOverlapVulkan_Data *data, double *ms);
+
 ENGINE_EXPORT void FIRConvAddOverlapVulkan_Free(FIRConvAddOverlapVulkan_Data *data);
 
 /* A filter for one block per call. */

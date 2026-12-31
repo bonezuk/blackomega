@@ -53,6 +53,7 @@ static_assert(sizeof(FIRVulkanParams) == 28, "FIRVulkanParams must match firComm
 static const uint32_t c_firGroup = 256;	// local_size_x in firCommon.glsl
 static const int c_noRuns = 3;
 static const int c_noPlanSets = 8;
+static const uint32_t c_noTimes = 6;	// the start of a run, and the end of each of its 5 parts
 
 //-------------------------------------------------------------------------------------------
 // The pipelines, made once and never released.
@@ -339,6 +340,7 @@ struct FIRVulkanFilter
 	int runIdx = 0;
 	uint64_t lastNumber = 0;
 	s_FIRConvVulkanBuffer handle = {};
+	VkQueryPool times = VK_NULL_HANDLE;	// c_noTimes timestamps of the last run, only for measuring
 };
 
 //-------------------------------------------------------------------------------------------
@@ -432,6 +434,21 @@ static void firVulkanKernel(VkCommandBuffer commands, const OmegaVulkanPipeline&
 }
 
 //-------------------------------------------------------------------------------------------
+// The time on the GPU, once all that was recorded before it is done.
+
+static void firVulkanTime(FIRVulkanFilter *filter, VkCommandBuffer commands, uint32_t idx)
+{
+	if(filter->times != VK_NULL_HANDLE)
+	{
+		if(!idx)
+		{
+			vkCmdResetQueryPool(commands, filter->times, 0, c_noTimes);
+		}
+		vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, filter->times, idx);
+	}
+}
+
+//-------------------------------------------------------------------------------------------
 // The batch: pack, forward transform (half length for the octave upscale), multiply by the
 // filter, inverse transform, overlap-add. Exactly one of hostIn and deviceIn is given.
 
@@ -492,9 +509,12 @@ static const FIRConvVulkanBuffer *firVulkanRun(const float *hostIn, const FIRCon
 	VkFFTLaunchParams launch = {};
 	launch.commandBuffer = &commands;
 
+	firVulkanTime(filter, commands, 0);
 	firVulkanKernel(commands, g_firPack, { (hostIn != NULL) ? filter->in.buffer : deviceIn->output, filter->packed.buffer }, p, p.padLen, noBlocks);
+	firVulkanTime(filter, commands, 1);
 	VkFFTResult res = VkFFTAppend((isOctave) ? &plans->r2cHalf->app : &plans->r2c->app, -1, &launch);
 	omegaVulkanBarrier(commands);
+	firVulkanTime(filter, commands, 2);
 	if(isOctave)
 	{
 		firVulkanKernel(commands, g_firExpand, { filter->Xh.buffer, filter->H.buffer, filter->X.buffer }, p, data->Nout, noBlocks);
@@ -503,13 +523,16 @@ static const FIRConvVulkanBuffer *firVulkanRun(const float *hostIn, const FIRCon
 	{
 		firVulkanKernel(commands, g_firMultiply, { filter->H.buffer, filter->X.buffer }, p, data->Nout, noBlocks);
 	}
+	firVulkanTime(filter, commands, 3);
 	if(res == VKFFT_SUCCESS)
 	{
 		res = VkFFTAppend(&plans->c2r->app, 1, &launch);
 	}
 	omegaVulkanBarrier(commands);
+	firVulkanTime(filter, commands, 4);
 	firVulkanKernel(commands, g_firOverlap, { filter->packed.buffer, filter->tail[filter->tailIdx].buffer,
 		filter->tail[filter->tailIdx ^ 1].buffer, filter->out.buffer }, p, data->L, noBlocks + 1);
+	firVulkanTime(filter, commands, 5);
 
 	if(res != VKFFT_SUCCESS)
 	{
@@ -528,6 +551,37 @@ static const FIRConvVulkanBuffer *firVulkanRun(const float *hostIn, const FIRCon
 	filter->handle.number = number;
 	filter->handle.owner = data;
 	return &filter->handle;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool FIRConvAddOverlapVulkan_GPUTimes(FIRConvAddOverlapVulkan_Data *data, double *ms)
+{
+	OmegaVulkan *v = omegaVulkan();
+	FIRVulkanFilter *filter = (data != NULL) ? static_cast<FIRVulkanFilter *>(data->impl) : NULL;
+	if(filter == NULL)
+	{
+		return false;
+	}
+	if(filter->times == VK_NULL_HANDLE)
+	{
+		VkQueryPoolCreateInfo qi{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+		qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+		qi.queryCount = c_noTimes;
+		vkCreateQueryPool(v->device, &qi, nullptr, &filter->times);
+		return false;
+	}
+	uint64_t t[c_noTimes] = {};
+	if(!omegaVulkanWait(filter->lastNumber) || vkGetQueryPoolResults(v->device, filter->times, 0, c_noTimes, sizeof(t), t,
+		sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
+	{
+		return false;
+	}
+	for(uint32_t i = 0; i + 1 < c_noTimes; i++)
+	{
+		ms[i] = static_cast<double>(t[i + 1] - t[i]) * v->properties.limits.timestampPeriod * 1.0e-6;
+	}
+	return true;
 }
 
 //-------------------------------------------------------------------------------------------
@@ -557,6 +611,10 @@ void FIRConvAddOverlapVulkan_Free(FIRConvAddOverlapVulkan_Data *data)
 		if(filter->pool != VK_NULL_HANDLE)
 		{
 			vkDestroyCommandPool(omegaVulkan()->device, filter->pool, nullptr);
+		}
+		if(filter->times != VK_NULL_HANDLE)
+		{
+			vkDestroyQueryPool(omegaVulkan()->device, filter->times, nullptr);
 		}
 		delete filter;
 	}
