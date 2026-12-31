@@ -2,11 +2,11 @@
 
 ## STATE
 
-- Iteration 2 done (barriers after VkFFTAppend, no improvement), 2026-12-31. Next: step 2 continues, iteration 3: pick the idea with the largest expected gain from the ideas list (spec lines 162 to 190).
+- Iteration 3 done (the split inverse, chosen by N, improved), 2026-12-31. Next: step 2 continues, iteration 4: pick the idea with the largest expected gain from the ideas list (spec lines 162 to 190).
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the FIRVulkanConv task.
-- Gate counts: A 22/22 and D 20 of 20 after iteration 1; C 22/22 with the validation layer, nothing printed for SYNC-HAZARD or VUID; B not run in this task yet, it comes with step 3.
-- Best version: iteration 1, the complex transforms, copied to build/vkshader/best. Its two "all" times (the two compare.sh runs): 0.0562 and 0.0564 ms at 6 stages batch 8, 1.1374 and 1.1378 ms at 10 stages batch 2. Iterations in a row without improvement: 1.
+- Gate counts: A 22/22 and D 20 of 20 after iteration 3; C 22/22 with the validation layer, nothing printed for SYNC-HAZARD or VUID; B not run in this task yet, it comes with step 4.
+- Best version: iteration 3, the split inverse chosen by N, copied to build/vkshader/best. Its two "all" times (the two compare.sh runs): 0.0564 and 0.0564 ms at 6 stages batch 8, 1.0477 and 1.0483 ms at 10 stages batch 2. Iterations in a row without improvement: 0.
 - Not run: MSVC, AMD, Intel.
 
 ## Iterations
@@ -15,6 +15,7 @@
 |---|------|------------------|-------------------|--------|--------|
 | 1 | complex transforms: N/4-point complex forward with zero padding, firOctaveMultiply, N/2-point in-place inverse | 1.308, 1.309 | 1.338, 1.338 | improved | "FIR Vulkan shaders iteration 1: complex transforms, improved" |
 | 2 | the barrier after each VkFFTAppend removed, VkFFT ends with one of its own | 1.000, 1.000 | 1.000, 1.000 | no improvement | "FIR Vulkan shaders iteration 2: barriers after VkFFTAppend, no improvement" |
+| 3 | the complex inverse split by N: one Q-point plan run twice over the A and B halves from N = 524288 up, the N/2-point in-place plan below | 0.9965, 0.9965 | 1.0853, 1.0850 | improved | "FIR Vulkan shaders iteration 3: the inverse split by N, improved" |
 
 ## Entries
 
@@ -50,3 +51,13 @@
 - Removed both, gates A 22/22 and D 20 of 20 passed. compare.sh twice: all ratios 1.0000 and 1.0000 (6st b8) and 1.0004 and 1.0004 (10st b2), wins 3 to 7 of 9. No improvement: the barrier after an append costs nothing, because VkFFT's own last barrier has already drained the pipeline.
 - Diff kept as build/vkshader/v2.diff, the cxx restored, git status clean but the log.
 - Learned: a barrier that only repeats what the previous library already did is free to remove but also free to keep; it is not a source of time here. The times are in the dispatches, not in the ordering.
+
+### Iteration 3 - the split inverse, chosen by N (2026-12-31)
+
+- Idea from the spec's list, with the choice by data->N of line 122: the N/2-point inverse of the complex path becomes two Q-point inverse plans over the A and B halves of the product, A[k] = V[k] + V[k + Q] and B[k] = (V[k] - V[k + Q]) exp(i pi k / Q), read at the offsets 0 and Q complex points of each block's region (specifyOffsetsAtLaunch, one plan, two appends).
+- Run everywhere at first: gates A 22/22 and D 20 of 20 after one fix, but compare.sh gave all ratios 0.9706 and 0.9723 at 6 stages batch 8, below the 0.995 floor, and 1.0711 and 1.0716 at 10 stages: the extra dispatch loses about 3 % at the small sizes and wins about 7 % at the large ones. The per-stage times show 87 % of the inverse time sits at N >= 524288, so the split was kept only there: c_firSplitInverseN = 524288 in the cxx, the same number in the shader, the plan pool key took the split flag, omegaVulkanRemakeFFT accepts the 6-part key, firOctaveMultiply.comp writes A/B above it and the natural order below, firOverlapAddComplex.comp reads the split layout, and the overlap shader is chosen with the plans.
+- Fix 1 of 1, in the everywhere version: the mirror bin B at Q - k used -conj(w^k) instead of -w^k = exp(i pi (Q - k) / Q); gate A went 15 of 22 to 22 of 22.
+- The GLSL cache is keyed by the shader text and the full-path plan keys and configuration did not change, so the number needed no further raise: c_vulkanShaderVersion was already raised to 3 earlier in this iteration, for the split plans' key and configuration.
+- Gates: optimised-build check passed, A 22/22, D 20 of 20. compare.sh twice against build/vkshader/best: all ratios 0.9965 and 0.9965 (6st b8, wins 0 of 9) and 1.0853 and 1.0850 (10st b2, 9 of 9 each); ours 0.9877 and 0.9981. An improvement by the rule: one ratio at least 1.01 with 8 of 9 wins, the other not below 0.995.
+- Gate C: 22/22, no line with SYNC-HAZARD or VUID. The build copied to build/vkshader/best, ldd shows its own libengine.so there. Nothing became unused: both inverse paths and both overlap shaders are used, so nothing was deleted.
+- Learned: the split inverse is worth its extra dispatch only where the transform is large; at the small sizes the uniform branch in the multiply shader costs about 0.3 % (6st b8 all 0.9965, above the floor but the one number to watch).

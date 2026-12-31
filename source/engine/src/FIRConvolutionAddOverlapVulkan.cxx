@@ -56,12 +56,17 @@ static const uint32_t c_firGroup = 256;	// local_size_x in firCommon.glsl
 static const int c_noRuns = 3;
 static const int c_noPlanSets = 8;
 static const uint32_t c_noTimes = 6;	// the start of a run, and the end of each of its 5 parts
+// The inverse of the complex octave path is run as one Q-point plan twice (the A and B halves of
+// the product, see firOctaveMultiply.comp) from N = c_firSplitInverseN up, and as one N / 2 point
+// in-place plan below it. The two appends of the split cost a dispatch more, which only the large
+// transforms win back. The shader branches on the same number; keep the two in step.
+static const int c_firSplitInverseN = 524288;
 
 //-------------------------------------------------------------------------------------------
 // The pipelines, made once and never released.
 //-------------------------------------------------------------------------------------------
 
-static OmegaVulkanPipeline g_firPack, g_firMultiply, g_firExpand, g_firOctave, g_firOverlap;
+static OmegaVulkanPipeline g_firPack, g_firMultiply, g_firExpand, g_firOctave, g_firOverlap, g_firOverlapComplex;
 static bool g_isFirVulkan = false;
 static std::once_flag g_firVulkanOnce;
 
@@ -75,7 +80,8 @@ bool FIRConvAddOverlapVulkan_IsAvailable()
 			&& omegaVulkanMakePipeline("firMultiply.comp", 2, size, 0, &g_firMultiply)
 			&& omegaVulkanMakePipeline("firExpandAndMultiply.comp", 3, size, 0, &g_firExpand)
 			&& omegaVulkanMakePipeline("firOctaveMultiply.comp", 3, size, 0, &g_firOctave)
-			&& omegaVulkanMakePipeline("firOverlapAdd.comp", 4, size, 0, &g_firOverlap);
+			&& omegaVulkanMakePipeline("firOverlapAdd.comp", 4, size, 0, &g_firOverlap)
+			&& omegaVulkanMakePipeline("firOverlapAddComplex.comp", 4, size, 0, &g_firOverlapComplex);
 	});
 	return g_isFirVulkan;
 }
@@ -83,7 +89,9 @@ bool FIRConvAddOverlapVulkan_IsAvailable()
 //-------------------------------------------------------------------------------------------
 // One FFT. noIn = 0: real in "real", noBatch blocks of n floats; complex in "bins", noBatch blocks
 // of n / 2 + 1. noIn > 0: complex, n points. Forward reads blocks of noIn values from "real" and
-// takes the rest as zeros; inverse works in place in "bins". VkFFT keeps pointers into its configuration, so a plan must not move: always new.
+// takes the rest as zeros; inverse works in place in "bins". split: the inverse is one n-point
+// plan run twice over each block's 2n-point region, the halves at offset 0 and n points into it.
+// VkFFT keeps pointers into its configuration, so a plan must not move: always new.
 // Without buffers only the shaders are made, to keep them.
 //-------------------------------------------------------------------------------------------
 
@@ -94,9 +102,10 @@ struct FIRVulkanFFT
 	VkBuffer real, bins;
 	bool isInverse;
 	bool isMade;
-	int cacheN = 0;		// the key this plan is pooled under: n, noBatch, isInverse, noIn
+	int cacheN = 0;		// the key this plan is pooled under: n, noBatch, isInverse, noIn, split
 	int cacheNoBatch = 0;
 	int cacheNoIn = 0;
+	bool cacheSplit = false;
 
 	FIRVulkanFFT() : app(), isInverse(false), isMade(false) {}
 	~FIRVulkanFFT()
@@ -108,10 +117,10 @@ struct FIRVulkanFFT
 	}
 };
 
-static std::unique_ptr<FIRVulkanFFT> firVulkanMakeFFT(int n, int noBatch, bool isInverse, VkBuffer real, VkBuffer bins, int noIn = 0, bool isKept = true)
+static std::unique_ptr<FIRVulkanFFT> firVulkanMakeFFT(int n, int noBatch, bool isInverse, VkBuffer real, VkBuffer bins, int noIn = 0, bool isKept = true, bool split = false)
 {
 	OmegaVulkan *v = omegaVulkan();
-	const QByteArray key = "fft " + QByteArray::number(n) + " " + QByteArray::number(noBatch) + ((isInverse) ? " inverse " : " forward ") + QByteArray::number(noIn);
+	const QByteArray key = "fft " + QByteArray::number(n) + " " + QByteArray::number(noBatch) + ((isInverse) ? " inverse " : " forward ") + QByteArray::number(noIn) + ((split) ? " split" : QByteArray());
 	QByteArray code = (isKept) ? omegaVulkanFindShader(key) : QByteArray();
 	std::unique_ptr<FIRVulkanFFT> fft(new FIRVulkanFFT());
 	const uint64_t noBins = (static_cast<uint64_t>(n) / 2) + 1;
@@ -124,6 +133,7 @@ static std::unique_ptr<FIRVulkanFFT> firVulkanMakeFFT(int n, int noBatch, bool i
 	fft->cacheN = n;
 	fft->cacheNoBatch = noBatch;
 	fft->cacheNoIn = noIn;
+	fft->cacheSplit = split;
 
 	VkFFTConfiguration c = {};
 	c.FFTdim = 1;
@@ -162,6 +172,17 @@ static std::unique_ptr<FIRVulkanFFT> firVulkanMakeFFT(int n, int noBatch, bool i
 			c.fft_zeropad_right[0] = static_cast<uint64_t>(n);
 		}
 	}
+	if(split)
+	{
+		// Split inverse, run twice over each block's 2n complex points: firOctaveMultiply.comp
+		// writes the A and B halves of the product there, and the two appends read them at the
+		// offsets 0 and n complex points. VkFFT reads the offset from the launch parameters at
+		// every append and pushes it into the kernels, so nothing is compiled per offset.
+		fft->binsSize = 2 * static_cast<uint64_t>(n) * noBatch * 2 * sizeof(float);
+		c.bufferStride[0] = 2 * static_cast<uint64_t>(n);
+		c.bufferStride[1] = 2 * static_cast<uint64_t>(n) * noBatch;
+		c.specifyOffsetsAtLaunch = 1;
+	}
 	if(real != VK_NULL_HANDLE)
 	{
 		c.inputBuffer = &fft->real;
@@ -196,7 +217,7 @@ static std::unique_ptr<FIRVulkanFFT> firVulkanMakeFFT(int n, int noBatch, bool i
 		// VkFFT has already released what it had.
 		if(!code.isEmpty())
 		{
-			return firVulkanMakeFFT(n, noBatch, isInverse, real, bins, noIn, false);	// compile it again
+			return firVulkanMakeFFT(n, noBatch, isInverse, real, bins, noIn, false, split);	// compile it again
 		}
 		fprintf(stderr, "FIRConvAddOverlapVulkan: FFT N=%d batch=%d failed (%s)\n", n, noBatch, getVkFFTErrorString(res));
 		return nullptr;
@@ -226,7 +247,7 @@ static std::mutex g_fftPoolMutex;
 // destroyed after the Vulkan loader has been torn down, and letting a plan go then would call into
 // it. What is left is few and the process is going away, so the system takes it back. Plans given
 // up while running, when the pool is full, are destroyed as usual, while the device is alive.
-using FIRVulkanFFTPool = std::map<std::tuple<int, int, bool, int>, std::vector<std::unique_ptr<FIRVulkanFFT>>>;
+using FIRVulkanFFTPool = std::map<std::tuple<int, int, bool, int, bool>, std::vector<std::unique_ptr<FIRVulkanFFT>>>;
 static FIRVulkanFFTPool &g_fftPool = *new FIRVulkanFFTPool();
 static const size_t c_fftPoolPerKey = 4;
 
@@ -284,11 +305,11 @@ static void firVulkanRebindFFT(FIRVulkanFFT *fft, VkBuffer real, VkBuffer bins)
 	}
 }
 
-static std::unique_ptr<FIRVulkanFFT> firVulkanTakeFFT(int n, int noBatch, bool isInverse, VkBuffer real, VkBuffer bins, int noIn = 0)
+static std::unique_ptr<FIRVulkanFFT> firVulkanTakeFFT(int n, int noBatch, bool isInverse, VkBuffer real, VkBuffer bins, int noIn = 0, bool split = false)
 {
 	{
 		std::lock_guard<std::mutex> lock(g_fftPoolMutex);
-		std::vector<std::unique_ptr<FIRVulkanFFT>> &pool = g_fftPool[std::make_tuple(n, noBatch, isInverse, noIn)];
+		std::vector<std::unique_ptr<FIRVulkanFFT>> &pool = g_fftPool[std::make_tuple(n, noBatch, isInverse, noIn, split)];
 		if(!pool.empty())
 		{
 			std::unique_ptr<FIRVulkanFFT> fft = std::move(pool.back());
@@ -297,7 +318,7 @@ static std::unique_ptr<FIRVulkanFFT> firVulkanTakeFFT(int n, int noBatch, bool i
 			return fft;
 		}
 	}
-	return firVulkanMakeFFT(n, noBatch, isInverse, real, bins, noIn);
+	return firVulkanMakeFFT(n, noBatch, isInverse, real, bins, noIn, true, split);
 }
 
 static void firVulkanGiveFFT(std::unique_ptr<FIRVulkanFFT> fft)
@@ -307,7 +328,7 @@ static void firVulkanGiveFFT(std::unique_ptr<FIRVulkanFFT> fft)
 		return;	// nothing to keep, the unique_ptr destroys it
 	}
 	std::lock_guard<std::mutex> lock(g_fftPoolMutex);
-	std::vector<std::unique_ptr<FIRVulkanFFT>> &pool = g_fftPool[std::make_tuple(fft->cacheN, fft->cacheNoBatch, fft->isInverse, fft->cacheNoIn)];
+	std::vector<std::unique_ptr<FIRVulkanFFT>> &pool = g_fftPool[std::make_tuple(fft->cacheN, fft->cacheNoBatch, fft->isInverse, fft->cacheNoIn, fft->cacheSplit)];
 	if(pool.size() < c_fftPoolPerKey)
 	{
 		pool.push_back(std::move(fft));
@@ -319,13 +340,14 @@ static void firVulkanGiveFFT(std::unique_ptr<FIRVulkanFFT> fft)
 bool omega::engine::omegaVulkanRemakeFFT(const QByteArray& key)
 {
 	const QList<QByteArray> part = key.split(' ');
-	if(part.size() != 5 || omegaVulkan() == nullptr)
+	if((part.size() != 5 && part.size() != 6) || omegaVulkan() == nullptr)
 	{
 		return false;
 	}
 	const int n = part.at(1).toInt();
 	const int noBatch = part.at(2).toInt();
-	return n >= 4 && noBatch >= 1 && firVulkanMakeFFT(n, noBatch, part.at(3) == "inverse", VK_NULL_HANDLE, VK_NULL_HANDLE, part.at(4).toInt()) != nullptr;
+	const bool split = (part.size() == 6) && (part.at(5) == "split");
+	return n >= 4 && noBatch >= 1 && firVulkanMakeFFT(n, noBatch, part.at(3) == "inverse", VK_NULL_HANDLE, VK_NULL_HANDLE, part.at(4).toInt(), true, split) != nullptr;
 }
 
 //-------------------------------------------------------------------------------------------
@@ -345,6 +367,7 @@ struct FIRVulkanPlanSet
 	int noBatch = 0;
 	std::unique_ptr<FIRVulkanFFT> r2c, r2cHalf, c2r;	// real
 	std::unique_ptr<FIRVulkanFFT> forward, inverse;	// complex
+	bool inverseSplit = false;	// the complex inverse is the Q-point plan run twice, see c_firSplitInverseN
 	VkBuffer source = VK_NULL_HANDLE;	// that forward reads
 	VkBuffer sources[2] = {};
 	int sourceIdx = 0;
@@ -456,7 +479,19 @@ static FIRVulkanPlanSet *firVulkanPlanSet(FIRConvAddOverlapVulkan_Data *data, in
 		}
 		if(!set->inverse)
 		{
-			set->inverse = firVulkanTakeFFT(data->N / 2, noBatch, true, filter->X.buffer, filter->X.buffer, data->N / 2);
+			if(data->N >= c_firSplitInverseN)
+			{
+				// One Q-point plan, run twice over each block's N / 2 points: the A and B halves
+				// that firOctaveMultiply.comp writes, see its comment.
+				set->inverse = firVulkanTakeFFT(data->N / 4, noBatch, true, filter->X.buffer, filter->X.buffer, data->N / 2, true);
+				set->inverseSplit = true;
+			}
+			else
+			{
+				// One N / 2 point in-place plan over the product in the natural order, run once.
+				set->inverse = firVulkanTakeFFT(data->N / 2, noBatch, true, filter->X.buffer, filter->X.buffer, data->N / 2);
+				set->inverseSplit = false;
+			}
 		}
 		return (set->forward && set->inverse) ? set : nullptr;
 	}
@@ -502,8 +537,10 @@ static void firVulkanTime(FIRVulkanFilter *filter, VkCommandBuffer commands, uin
 
 //-------------------------------------------------------------------------------------------
 // The batch: pack, forward transform, multiply by the filter, inverse transform, overlap-add. The
-// octave upscale with N = 2^n uses complex transforms of N / 4 and N / 2 points, see
-// firOctaveMultiply.comp, and needs no packing: VkFFT reads the input and adds the zeros. Exactly one of hostIn and deviceIn is given.
+// octave upscale with N = 2^n uses complex transforms of N / 4 points, forward once, and needs no
+// packing: VkFFT reads the input and adds the zeros. Its inverse is one N / 2 point in-place plan
+// below N = c_firSplitInverseN and one Q-point plan run twice over the split product above it, see
+// firOctaveMultiply.comp. Exactly one of hostIn and deviceIn is given.
 
 static const FIRConvVulkanBuffer *firVulkanRun(const float *hostIn, const FIRConvVulkanBuffer *deviceIn,
 	int noBlocks, bool isOctave, FIRConvAddOverlapVulkan_Data *data)
@@ -600,11 +637,27 @@ static const FIRConvVulkanBuffer *firVulkanRun(const float *hostIn, const FIRCon
 	firVulkanTime(filter, commands, 3);
 	if(res == VKFFT_SUCCESS)
 	{
-		res = VkFFTAppend((isComplex) ? &plans->inverse->app : &plans->c2r->app, 1, &launch);
+		if(isComplex)
+		{
+			res = VkFFTAppend(&plans->inverse->app, 1, &launch);
+			if(res == VKFFT_SUCCESS && plans->inverseSplit)
+			{
+				// Split inverse: the same plan twice, the A halves at offset 0 and the B halves one
+				// Q complex point into each block's region.
+				launch.bufferOffset = static_cast<uint32_t>(data->N) * 2;
+				res = VkFFTAppend(&plans->inverse->app, 1, &launch);
+				launch.bufferOffset = 0;
+			}
+		}
+		else
+		{
+			res = VkFFTAppend(&plans->c2r->app, 1, &launch);
+		}
 	}
 	omegaVulkanBarrier(commands);
 	firVulkanTime(filter, commands, 4);
-	firVulkanKernel(commands, g_firOverlap, { y, filter->tail[filter->tailIdx].buffer,
+	const OmegaVulkanPipeline& overlap = (isComplex && plans->inverseSplit) ? g_firOverlapComplex : g_firOverlap;
+	firVulkanKernel(commands, overlap, { y, filter->tail[filter->tailIdx].buffer,
 		filter->tail[filter->tailIdx ^ 1].buffer, filter->out.buffer }, p, data->L, noBlocks + 1);
 	firVulkanTime(filter, commands, 5);
 

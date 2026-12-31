@@ -3,11 +3,20 @@
 // Octave upscale, from one complex FFT to the next. Each block of N / 2 real input samples was
 // transformed as Q = N / 4 complex ones, z[n] = x[2n] + i x[2n + 1]. With T[k] = w^k O[k], the
 // spectrum of x is E[k] + T[k] at k and E[k] - T[k] at k + Q, and those at Q - k and 2Q - k are the
-// conjugates. So one lane reads Z at k and Q - k, and makes 4 bins of the output.
+// conjugates. So one lane reads Z at k and Q - k, and makes the bins k, Q - k, Q + k and 2Q - k of
+// the product V with G.
 //
-// G = FFT(h even) + i FFT(h odd), N / 2 points: the inverse FFT of X G then has the even output
-// samples in its real and the odd ones in its imaginary part, which is the output as it should be.
-// G.data: N / 2 values, then w^k = exp(-i pi k / Q) for k = 0 to Q / 2.
+// G = FFT(h even) + i FFT(h odd), N / 2 points. The inverse of the product is run in one of two
+// ways, chosen by N so that neither the small nor the large transforms pay for the other:
+//   N <  524288: one N / 2 point in-place plan over V in the natural order this shader writes.
+//   N >= 524288: one Q-point plan twice, A[k] = V[k] + V[k + Q] (the even output samples) in the
+//     first half of the block's region and B[k] = (V[k] - V[k + Q]) exp(i pi k / Q) (the odd ones)
+//     in the second; the plan reads them at the offsets 0 and Q complex points. The two appends
+//     cost a dispatch more, which only pays off once the transform is large.
+// The threshold must match c_firSplitInverseN in FIRConvolutionAddOverlapVulkan.cxx.
+//
+// G.data: N / 2 values, then w^k = exp(-i pi k / Q) for k = 0 to Q / 2. exp(i pi k / Q) is its
+// conjugate; for k > Q / 2 it is minus the conjugate of the stored value of Q - k.
 // groups: ceil((Q / 2 + 1) / 256) x noBlocks
 layout(set = 0, binding = 0, std430) readonly buffer Packed { vec2 data[]; } Z;
 layout(set = 0, binding = 1, std430) readonly buffer Filter { vec2 data[]; } G;
@@ -25,16 +34,38 @@ void main()
 		const vec2 z1 = Z.data[first + ((k == 0) ? 0 : (Q - k))];
 		const vec2 E = 0.5 * vec2(z0.x + z1.x, z0.y - z1.y);
 		const vec2 O = 0.5 * vec2(z0.y + z1.y, z1.x - z0.x);
-		const vec2 T = firComplexMultiply(O, G.data[(2 * Q) + k]);
+		const vec2 w = G.data[(2 * Q) + k];
+		const vec2 T = firComplexMultiply(O, w);
 		const vec2 sum = E + T;
 		const vec2 diff = E - T;
+		const vec2 vk = firComplexMultiply(sum, G.data[k]);
+		const vec2 vqk = firComplexMultiply(diff, G.data[Q + k]);
 		const int to = b * 2 * Q;
-		X.data[to + k] = firComplexMultiply(sum, G.data[k]);
-		X.data[to + Q + k] = firComplexMultiply(diff, G.data[Q + k]);
-		if(k > 0 && k < Q - k)
+		if(p.N >= 524288)
 		{
-			X.data[to + Q - k] = firComplexMultiply(vec2(diff.x, -diff.y), G.data[Q - k]);
-			X.data[to + (2 * Q) - k] = firComplexMultiply(vec2(sum.x, -sum.y), G.data[(2 * Q) - k]);
+			// Split: A in the first half, B in the second, for the two appends of the Q-point plan.
+			X.data[to + k] = vk + vqk;
+			X.data[to + Q + k] = firComplexMultiply(vk - vqk, vec2(w.x, -w.y));
+			if(k > 0 && k < Q - k)
+			{
+				// The mirror bins Q - k and 2Q - k are the conjugates of diff and sum, and their
+				// twiddle is minus the conjugate of w.
+				const vec2 vmqk = firComplexMultiply(vec2(diff.x, -diff.y), G.data[Q - k]);
+				const vec2 v2mqk = firComplexMultiply(vec2(sum.x, -sum.y), G.data[(2 * Q) - k]);
+				X.data[to + (Q - k)] = vmqk + v2mqk;
+				X.data[to + Q + (Q - k)] = firComplexMultiply(vmqk - v2mqk, vec2(-w.x, -w.y));
+			}
+		}
+		else
+		{
+			// Natural order, for the one N / 2 point in-place plan.
+			X.data[to + k] = vk;
+			X.data[to + Q + k] = vqk;
+			if(k > 0 && k < Q - k)
+			{
+				X.data[to + (Q - k)] = firComplexMultiply(vec2(diff.x, -diff.y), G.data[Q - k]);
+				X.data[to + (2 * Q) - k] = firComplexMultiply(vec2(sum.x, -sum.y), G.data[(2 * Q) - k]);
+			}
 		}
 	}
 }
