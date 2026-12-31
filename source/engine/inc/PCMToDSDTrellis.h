@@ -11,6 +11,9 @@
 #if defined(OMEGA_MACOSX)
 #include "engine/inc/SDMTrellisMetal.h"
 #endif
+#if defined(OMEGA_VULKAN)
+#include "engine/inc/SDMTrellisVulkan.h"
+#endif
 
 //-------------------------------------------------------------------------------------------
 namespace omega
@@ -37,7 +40,7 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         PCMToDSDTrellis(PCMToDSD::ComputeMethod computeMethod);
         virtual ~PCMToDSDTrellis();
 
-        // As that of PCMToDSD, and Metal as well.
+        // As that of PCMToDSD, and Metal and Vulkan as well.
         static bool isComputeMethodAvailable(ComputeMethod method);
         ComputeMethod computeMethod() const;
 
@@ -87,6 +90,16 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         SDMTrellisDataMetal m_startTrellisMetal;
         // The input of one filter bank batch.
         std::vector<float> m_inStageMetal;
+#endif
+#if defined(OMEGA_VULKAN)
+        // The upscaled samples of a pass, the trellis and its output, all in GPU memory.
+        SDMTrellisInputVulkan *m_sSArrayVulkan;
+        SDMTrellisBlockDataVulkan *m_sdmTrellisVulkan;
+        SDMTrellisBlockOutputVulkan *m_sdmTOutputVulkan;
+        // The state before the first pass.
+        SDMTrellisDataVulkan m_startTrellisVulkan;
+        // The input of one filter bank batch.
+        std::vector<float> m_inStageVulkan;
 #endif
         double *m_sSArrayHost;
         SDMTrellisBlockSIMD m_sdmTrellisBlock;
@@ -139,6 +152,16 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         virtual bool findSplicesMetal(int noBlocks);
         virtual bool packMetal(int noBytes, const std::vector<uint8_t *>& outputs);
 #endif
+#if defined(OMEGA_VULKAN)
+        virtual bool initSDMVulkan();
+        virtual void freeSDMVulkan();
+        virtual bool processSDMTrellisVulkan(std::vector<uint8_t *>& oPtrVector, int& noInputs, const char *&stage);
+        // The stages of a pass. Each waits for the GPU and returns false if it failed.
+        virtual bool upscaleVulkan(const std::vector<double *>& inputs);
+        virtual bool runTrellisVulkan(int noBlocks);
+        virtual bool findSplicesVulkan(int noBlocks);
+        virtual bool packVulkan(int noBytes, const std::vector<uint8_t *>& outputs);
+#endif
         virtual void sdmTrellisMain();
 #if defined(OMEGA_WIN32)
         static DWORD WINAPI sdmTrellisThread(LPVOID arg);
@@ -153,6 +176,13 @@ class ENGINE_EXPORT PCMToDSDTrellis : public PCMToDSD
         // sdmTrellisMetalQueryBlockDimensions(noChannels, e_sdmMetalPathsHigh) gives, and memory
         // is sdmTrellisMetalRecommendedMemory(). is32Lane is true for 16 paths.
         static void defaultsForMetal(int dsdTimes, int noChannels, int blocksHigh, size_t memory, int& noBlocks,
+            int& outSamplesPerBlock, bool& is32Lane);
+#endif
+#if defined(OMEGA_VULKAN)
+        // The blocks of a pass and the number of paths with Vulkan. blocksHigh is what
+        // sdmTrellisVulkanQueryBlockDimensions(noChannels, e_sdmVulkanPathsHigh) gives, and memory
+        // is sdmTrellisVulkanRecommendedMemory(). is32Lane is true for 16 paths.
+        static void defaultsForVulkan(int dsdTimes, int noChannels, int blocksHigh, size_t memory, int& noBlocks,
             int& outSamplesPerBlock, bool& is32Lane);
 #endif
         virtual int requiredMultipler() const;

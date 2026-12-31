@@ -758,72 +758,78 @@ static void testProcessorStream(int frequency, int dsdTimes, double seconds)
 		}
 	}
 
-	engine::PCMToDSDProcessor processor;
-	ASSERT_TRUE(processor.init(engine::e_SampleDSD8MSB, frequency, dsdTimes, c_noChannels));
-	const double frameRate = static_cast<double>(processor.outputFrequency()) / 64.0;
 	std::vector<uint8_t> streams[2];
-	engine::RData outputData(c_itemSize, c_noChannels, c_noChannels);
-	int64_t noFrames = 0, lastPartFrames = 0;
-	double maxTimeError = 0.0, lastPartError = 0.0;
-	int pos = 0;
-	while(true)
+	// The processor's scope ends before the direct trellises below: its destructor
+	// frees the converters, and this 8 GB card cannot hold the processor's two
+	// DSD512 CUDA converters plus one.
 	{
-		while(!processor.isFinalised() && processor.available() < c_itemSize)
+		engine::PCMToDSDProcessor processor;
+		ASSERT_TRUE(processor.init(engine::e_SampleDSD8MSB, frequency, dsdTimes, c_noChannels));
+		const double frameRate = static_cast<double>(processor.outputFrequency()) / 64.0;
+		engine::RData outputData(c_itemSize, c_noChannels, c_noChannels);
+		int64_t noFrames = 0, lastPartFrames = 0;
+		double maxTimeError = 0.0, lastPartError = 0.0;
+		int pos = 0;
+		while(true)
 		{
-			if(pos < noSamples)
+			while(!processor.isFinalised() && processor.available() < c_itemSize)
 			{
-				const int n = (std::min)(c_itemSize, noSamples - pos);
-				engine::RData inputData(c_itemSize, c_noChannels, c_noChannels);
-				inputData.start() = static_cast<double>(pos) / frequency;
-				engine::RData::Part& part = inputData.nextPart();
-				memcpy(inputData.partData(0), &x[static_cast<size_t>(pos) * c_noChannels], static_cast<size_t>(n) * c_noChannels * sizeof(sample_t));
-				part.length() = n;
-				part.start() = static_cast<double>(pos) / frequency;
-				pos += n;
-				part.end() = static_cast<double>(pos) / frequency;
-				part.done() = true;
-				inputData.end() = static_cast<double>(pos) / frequency;
-				processor.push(inputData);
-			}
-			else
-			{
-				processor.finalise();
-			}
-		}
-		if(processor.available() <= 0)
-		{
-			break;
-		}
-		outputData.reset();
-		processor.pull(outputData);
-		ASSERT_GT(outputData.noParts(), 0);
-		for(int idx = 0; idx < outputData.noParts(); idx++)
-		{
-			const engine::RData::Part& p = outputData.partConst(idx);
-			// As in the test above, the time of the last part is left out: from 96 kHz up the
-			// processor adds a part of padding after the end.
-			maxTimeError = (std::max)(maxTimeError, lastPartError);
-			lastPartError = fabs(static_cast<double>(p.startConst()) - (static_cast<double>(noFrames) / frameRate));
-			lastPartFrames = p.lengthConst();
-			const uint8_t *b = reinterpret_cast<const uint8_t *>(outputData.partDataConst(idx));
-			for(int i = 0; i < p.lengthConst(); i++)
-			{
-				for(int ch = 0; ch < c_noChannels; ch++)
+				if(pos < noSamples)
 				{
-					const uint8_t *f = &b[((static_cast<size_t>(i) * c_noChannels) + ch) * sizeof(sample_t)];
-					streams[ch].insert(streams[ch].end(), f, f + sizeof(sample_t));
+					const int n = (std::min)(c_itemSize, noSamples - pos);
+					engine::RData inputData(c_itemSize, c_noChannels, c_noChannels);
+					inputData.start() = static_cast<double>(pos) / frequency;
+					engine::RData::Part& part = inputData.nextPart();
+					memcpy(inputData.partData(0), &x[static_cast<size_t>(pos) * c_noChannels], static_cast<size_t>(n) * c_noChannels * sizeof(sample_t));
+					part.length() = n;
+					part.start() = static_cast<double>(pos) / frequency;
+					pos += n;
+					part.end() = static_cast<double>(pos) / frequency;
+					part.done() = true;
+					inputData.end() = static_cast<double>(pos) / frequency;
+					processor.push(inputData);
+				}
+				else
+				{
+					processor.finalise();
 				}
 			}
-			noFrames += p.lengthConst();
+			if(processor.available() <= 0)
+			{
+				break;
+			}
+			outputData.reset();
+			processor.pull(outputData);
+			ASSERT_GT(outputData.noParts(), 0);
+			for(int idx = 0; idx < outputData.noParts(); idx++)
+			{
+				const engine::RData::Part& p = outputData.partConst(idx);
+				// As in the test above, the time of the last part is left out: from 96 kHz up the
+				// processor adds a part of padding after the end.
+				maxTimeError = (std::max)(maxTimeError, lastPartError);
+				lastPartError = fabs(static_cast<double>(p.startConst()) - (static_cast<double>(noFrames) / frameRate));
+				lastPartFrames = p.lengthConst();
+				const uint8_t *b = reinterpret_cast<const uint8_t *>(outputData.partDataConst(idx));
+				for(int i = 0; i < p.lengthConst(); i++)
+				{
+					for(int ch = 0; ch < c_noChannels; ch++)
+					{
+						const uint8_t *f = &b[((static_cast<size_t>(i) * c_noChannels) + ch) * sizeof(sample_t)];
+						streams[ch].insert(streams[ch].end(), f, f + sizeof(sample_t));
+					}
+				}
+				noFrames += p.lengthConst();
+			}
 		}
+		printf("processor %d Hz to DSD%d: %.2f s out for %.2f s in, times within %.3g s\n", frequency, dsdTimes,
+			static_cast<double>(noFrames) / frameRate, seconds, maxTimeError);
+		const int64_t expectedFrames = static_cast<int64_t>(floor((seconds * frameRate) + 0.5));
+		EXPECT_GE(noFrames, expectedFrames);
+		EXPECT_LE(noFrames - expectedFrames, lastPartFrames);
+		EXPECT_LE(noFrames - expectedFrames, c_itemSize);
+		EXPECT_LT(maxTimeError, 0.5 / frameRate);
+
 	}
-	printf("processor %d Hz to DSD%d: %.2f s out for %.2f s in, times within %.3g s\n", frequency, dsdTimes,
-		static_cast<double>(noFrames) / frameRate, seconds, maxTimeError);
-	const int64_t expectedFrames = static_cast<int64_t>(floor((seconds * frameRate) + 0.5));
-	EXPECT_GE(noFrames, expectedFrames);
-	EXPECT_LE(noFrames - expectedFrames, lastPartFrames);
-	EXPECT_LE(noFrames - expectedFrames, c_itemSize);
-	EXPECT_LT(maxTimeError, 0.5 / frameRate);
 
 	for(int ch = 0; ch < c_noChannels; ch++)
 	{
@@ -854,7 +860,8 @@ static void testProcessorStream(int frequency, int dsdTimes, double seconds)
 
 TEST(PCM2DSDProcessor, runProcessorDSD512)
 {
-	testProcessorStream(44100, 512, 6.5);
+	// Two full passes of 5.9 s, which CUDA and Vulkan have here.
+	testProcessorStream(44100, 512, 12.5);
 }
 
 TEST(PCM2DSDProcessor, runProcessorDSD64_192kHz)

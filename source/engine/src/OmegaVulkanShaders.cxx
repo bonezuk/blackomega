@@ -10,6 +10,7 @@
 #include "engine/inc/FIRConvolutionAddOverlapVulkan.h"
 #include "engine/inc/OmegaVulkanCommon.h"
 #include "engine/inc/OmegaVulkanStore.h"
+#include "engine/inc/PCMToDSD.h"
 #include "engine/inc/SDMTrellisVulkan.h"
 #if defined(OMEGA_CUDA)
 #include "engine/inc/OmegaCUDACommon.h"
@@ -28,6 +29,7 @@
 #include <cstdio>
 #include <memory>
 #include <thread>
+#include <vector>
 
 //-------------------------------------------------------------------------------------------
 namespace omega
@@ -41,6 +43,7 @@ static const char c_vulkanShaderVersion[] = "BlackOmega Vulkan shaders 3, VkFFT 
 
 static OmegaVulkan *g_shaderVulkan = nullptr;
 static std::unique_ptr<OmegaVulkanStore> g_shaderStore;
+static std::atomic<int> g_noShadersMade(0);
 
 //-------------------------------------------------------------------------------------------
 // What the SPIR-V depends on: us, VkFFT and the limits that VkFFT reads.
@@ -101,6 +104,7 @@ QByteArray omegaVulkanFindShader(const QByteArray& key)
 void omegaVulkanKeepShader(const QByteArray& key, const QByteArray& code)
 {
 	g_shaderStore->keep(key, code);
+	g_noShadersMade++;
 }
 
 //-------------------------------------------------------------------------------------------
@@ -251,6 +255,43 @@ static bool omegaVulkanIsBetterAvailable()
 
 //-------------------------------------------------------------------------------------------
 
+// The FFTs of the filter banks that the player uses, so that the first track does not wait for
+// them. Making each filter once does it. The list is kept with the shaders: once is enough.
+
+static void omegaVulkanPrepareFilterBanks()
+{
+	const QVector<QPair<int, int> > shapes = PCMToDSD::filterShapesVulkan();
+	QByteArray list;
+	for(const auto& shape : shapes)
+	{
+		list += QByteArray::number(shape.first) + "x" + QByteArray::number(shape.second) + " ";
+	}
+	const QByteArray key("banks");
+	if(omegaVulkanFindShader(key) == list)
+	{
+		return;
+	}
+	for(const auto& shape : shapes)
+	{
+		if(g_isPrepareStopped)
+		{
+			return;
+		}
+		// The coefficients do not matter.
+		std::vector<double> coeff(static_cast<size_t>(shape.first) + 1, 0.0);
+		coeff[0] = 1.0;
+		FIRConvAddOverlapVulkan_Data *filter = FIRConvAddOverlapVulkan_InitBatch(coeff.data(), shape.first + 1, shape.first, shape.second);
+		if(filter == nullptr)
+		{
+			return;
+		}
+		FIRConvAddOverlapVulkan_Free(filter);
+	}
+	omegaVulkanKeepShader(key, list);
+}
+
+//-------------------------------------------------------------------------------------------
+
 static void omegaVulkanPrepare(bool isForced)
 {
 	if((!isForced && omegaVulkanIsBetterAvailable()) || omegaVulkan() == nullptr)
@@ -273,6 +314,7 @@ static void omegaVulkanPrepare(bool isForced)
 			omegaVulkanRemakeFFT(key);
 		}
 	}
+	omegaVulkanPrepareFilterBanks();
 	// Stopped halfway: without the driver's file the rest is made at the next start.
 	omegaVulkanSaveShaders(!g_isPrepareStopped);
 }
@@ -302,6 +344,21 @@ void omegaVulkanFinishShaders()
 }
 
 //-------------------------------------------------------------------------------------------
+
+int testOmegaVulkanPrepareAll()
+{
+	omegaVulkanPrepare(true);
+	return g_noShadersMade;
+}
+
+//-------------------------------------------------------------------------------------------
+
+int testOmegaVulkanShadersMade()
+{
+	return g_noShadersMade;
+}
+
+//-------------------------------------------------------------------------------------------
 } // namespace engine
 } // namespace omega
 //-------------------------------------------------------------------------------------------
@@ -315,6 +372,8 @@ namespace engine
 void omegaVulkanPrepareShaders(bool) {}
 void omegaVulkanFinishShaders() {}
 size_t omegaVulkanMemoryUsed() { return 0; }
+int testOmegaVulkanPrepareAll() { return 0; }
+int testOmegaVulkanShadersMade() { return 0; }
 }
 }
 

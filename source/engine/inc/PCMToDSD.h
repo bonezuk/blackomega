@@ -26,6 +26,9 @@
 #if defined(OMEGA_MACOSX)
 #include "engine/inc/FIRConvolutionAddOverlapMetal.h"
 #endif
+#if defined(OMEGA_VULKAN)
+#include "engine/inc/FIRConvolutionAddOverlapVulkan.h"
+#endif
 
 //-------------------------------------------------------------------------------------------
 namespace omega
@@ -42,7 +45,9 @@ class ENGINE_EXPORT PCMToDSD
             e_computeMethodCPU = 0,
             e_computeMethodCUDA = 1,
             // Apple GPUs. PCMToDSDTrellis only: see its isComputeMethodAvailable.
-            e_computeMethodMetal = 2
+            e_computeMethodMetal = 2,
+            // Other GPUs. PCMToDSDTrellis only, as Metal.
+            e_computeMethodVulkan = 3
         } ComputeMethod;
 
     public:
@@ -52,6 +57,11 @@ class ENGINE_EXPORT PCMToDSD
 
         static bool isComputeMethodAvailable(ComputeMethod method);
         static int baseFrequency(int freq);
+#if defined(OMEGA_VULKAN)
+        // The block size and the batch of every filter in the banks of the usual input frequencies
+        // and DSD rates, each pair once. For omegaVulkanPrepareShaders.
+        static QVector<QPair<int, int> > filterShapesVulkan();
+#endif
 
         virtual bool init(int inputFrequency, int dsdTimes, bool isLSB);
 
@@ -122,6 +132,11 @@ class ENGINE_EXPORT PCMToDSD
         // Most input blocks the Metal filter bank takes in one call.
         int m_filterBatchMetal;
 #endif
+#if defined(OMEGA_VULKAN)
+        QVector<QPair<FIRFilterType, FIRConvAddOverlapVulkan_Data *> > m_filtersVulkan;
+        // Most input blocks the Vulkan filter bank takes in one call.
+        int m_filterBatchVulkan;
+#endif
 
         int m_available;
         // Number of channels in multiplexed input passed to push
@@ -161,6 +176,8 @@ class ENGINE_EXPORT PCMToDSD
         virtual int noSteps(int freq, int N) const;
         virtual FIRFilterType filterForFrequency(int freq) const;
         virtual int filterIndexOfType(FIRFilterType type) const;
+        // The filters from inputFrequency to dsdTimes, in order. None if there is no such conversion.
+        virtual QVector<FIRFilterType> filterTypesOfBank(int inputFrequency, int dsdTimes) const;
 
         virtual int noFilters() const;
         virtual FIRFilterType filterTypeAtIndex(int idx) const;
@@ -196,6 +213,18 @@ class ENGINE_EXPORT PCMToDSD
         // m_filterBatchMetal of them. Does not wait for the GPU. The output belongs to the
         // last filter. NULL on failure.
         virtual const FIRConvMetalBuffer *processFilterBankBatchMetal(const float *in, int noBlocks);
+#endif
+#if defined(OMEGA_VULKAN)
+        // The input blocks that the bank of these filters takes in one call.
+        virtual int filterBatchForBudgetVulkan(const QVector<FIRFilterType>& types) const;
+        // Makes the Vulkan filter bank, in place of the one there is, if any. That one stays if
+        // it fails.
+        virtual bool initFilterBankVulkan(const QVector<FIRFilterType>& types);
+        virtual void freeFilterBankVulkan();
+        // The bank over noBlocks consecutive input blocks in host memory, at most
+        // m_filterBatchVulkan of them. Does not wait for the GPU. The output belongs to the
+        // last filter. NULL on failure.
+        virtual const FIRConvVulkanBuffer *processFilterBankBatchVulkan(const float *in, int noBlocks);
 #endif
 
         virtual bool startThreads();

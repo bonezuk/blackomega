@@ -32,6 +32,12 @@ constexpr size_t c_filterBankMemoryMetal = static_cast<size_t>(256) << 20;
 // The input blocks to spread evenly over the batches.
 constexpr int c_filterBankBlocksMetal = 32;
 #endif
+#if defined(OMEGA_VULKAN)
+// The memory for the Vulkan filter bank of one channel.
+constexpr size_t c_filterBankMemoryVulkan = static_cast<size_t>(256) << 20;
+// The input blocks to spread evenly over the batches.
+constexpr int c_filterBankBlocksVulkan = 32;
+#endif
 
 const DSDFilterInfo c_filterDescriptions[12] = {
     { e_lpHalf_DSD0_5, 1024, 0 }, // 0
@@ -65,6 +71,10 @@ PCMToDSD::PCMToDSD(): m_computeMethod(e_computeMethodCPU),
 #if defined(OMEGA_MACOSX)
     m_filtersMetal(),
     m_filterBatchMetal(1),
+#endif
+#if defined(OMEGA_VULKAN)
+    m_filtersVulkan(),
+    m_filterBatchVulkan(1),
 #endif
     m_available(0),
     m_noChannels(1),
@@ -113,6 +123,10 @@ PCMToDSD::PCMToDSD(ComputeMethod computeMethod) : m_computeMethod(computeMethod)
 #if defined(OMEGA_MACOSX)
     m_filtersMetal(),
     m_filterBatchMetal(1),
+#endif
+#if defined(OMEGA_VULKAN)
+    m_filtersVulkan(),
+    m_filterBatchVulkan(1),
 #endif
 	m_available(0),
 	m_noChannels(1),
@@ -264,6 +278,27 @@ void PCMToDSD::done()
 #if defined(OMEGA_MACOSX)
     freeFilterBankMetal();
 #endif
+#if defined(OMEGA_VULKAN)
+    freeFilterBankVulkan();
+#endif
+}
+
+//-------------------------------------------------------------------------------------------
+
+QVector<FIRFilterType> PCMToDSD::filterTypesOfBank(int inputFrequency, int dsdTimes) const
+{
+    QVector<FIRFilterType> filters;
+    const FIRFilterType startType = filterForFrequency(inputFrequency);
+    int idx = filterIndexOfType(startType);
+    if(idx >= 0 && c_filterDescriptions[idx].times < dsdTimes)
+    {
+        filters.append(startType);
+        for(idx++; idx < 12 && c_filterDescriptions[idx].times <= dsdTimes; idx++)
+        {
+            filters.append(c_filterDescriptions[idx].type);
+        }
+    }
+    return filters;
 }
 
 //-------------------------------------------------------------------------------------------
@@ -277,26 +312,22 @@ bool PCMToDSD::init(int inputFrequency, int dsdTimes, bool isLSB)
 		return false;
 
     int idx;
-    FIRFilterType startType = filterForFrequency(inputFrequency);
-    idx = filterIndexOfType(startType);
-    if(idx < 0)
+    QVector<FIRFilterType> filters = filterTypesOfBank(inputFrequency, dsdTimes);
+    if(filters.isEmpty())
         return false;
-    if(c_filterDescriptions[idx].times >= dsdTimes)
-        return false;
-    
-    QVector<FIRFilterType> filters;
-    filters.append(startType);
-    idx++;
-    while(idx < 12 && c_filterDescriptions[idx].times <= dsdTimes)
-    {
-        filters.append(c_filterDescriptions[idx].type);
-        idx++;
-    }
 
 #if defined(OMEGA_MACOSX)
     if(m_computeMethod == e_computeMethodMetal)
     {
         res = initFilterBankMetal(filters);
+        filters.clear();
+    }
+    else
+#endif
+#if defined(OMEGA_VULKAN)
+    if(m_computeMethod == e_computeMethodVulkan)
+    {
+        res = initFilterBankVulkan(filters);
         filters.clear();
     }
     else
@@ -360,7 +391,7 @@ bool PCMToDSD::init(int inputFrequency, int dsdTimes, bool isLSB)
             m_fbOutput = pBuffer;
         }
 #endif
-        else if(m_computeMethod != e_computeMethodMetal)
+        else if(m_computeMethod != e_computeMethodMetal && m_computeMethod != e_computeMethodVulkan)
         {
             res = false;
         }
@@ -481,7 +512,7 @@ bool PCMToDSD::process(const double *in, uint8_t *out)
 #endif
     if(m_computeMethod != e_computeMethodCPU)
     {
-        // Metal is for PCMToDSDTrellis, which has no use for this.
+        // Metal and Vulkan are for PCMToDSDTrellis, which has no use for this.
         return false;
     }
     else
@@ -686,6 +717,25 @@ bool PCMToDSD::restartFilterBank(const std::vector<const double *>& recent)
         return true;
     }
 #endif
+#if defined(OMEGA_VULKAN)
+    if(m_computeMethod == e_computeMethodVulkan)
+    {
+        QVector<FIRFilterType> types;
+        for(int idx = 0; idx < m_filtersVulkan.size(); idx++)
+        {
+            types.append(m_filtersVulkan.at(idx).first);
+        }
+        if(!initFilterBankVulkan(types))
+            return false;
+        for(const double *in : recent)
+        {
+            const std::vector<float> x(in, in + noInputSamples());
+            if(processFilterBankBatchVulkan(x.data(), 1) == NULL)
+                return false;
+        }
+        return true;
+    }
+#endif
 #if defined(OMEGA_CUDA)
     if(m_computeMethod == e_computeMethodCUDA)
     {
@@ -801,6 +851,122 @@ const FIRConvMetalBuffer *PCMToDSD::processFilterBankBatchMetal(const float *in,
 
 //-------------------------------------------------------------------------------------------
 #endif
+#if defined(OMEGA_VULKAN)
+//-------------------------------------------------------------------------------------------
+
+int PCMToDSD::filterBatchForBudgetVulkan(const QVector<FIRFilterType>& types) const
+{
+    QVector<int> firSizes, outputSizes;
+    for(const auto& type : types)
+    {
+        const int blockSize = filterBlockSize(type);
+        firSizes.append(blockSize + 1);
+        outputSizes.append(blockSize);
+    }
+    int batch = FIRConvAddOverlapVulkan_BatchForBudget(firSizes.constData(), outputSizes.constData(), firSizes.size(),
+        c_filterBankBlocksVulkan, c_filterBankMemoryVulkan);
+    // A power of 2, as the input blocks of a pass are: a smaller batch at the end of each pass would
+    // need FFTs of its own.
+    while(batch & (batch - 1))
+    {
+        batch &= batch - 1;
+    }
+    return batch;
+}
+
+//-------------------------------------------------------------------------------------------
+
+QVector<QPair<int, int> > PCMToDSD::filterShapesVulkan()
+{
+    const PCMToDSD bank(e_computeMethodCPU);
+    QVector<QPair<int, int> > shapes;
+
+    // Those of 48 kHz and its multiples are the same.
+    for(int dsdTimes : { 64, 128, 256, 512, 1024 })
+    {
+        for(int inputFrequency : { 44100, 88200, 176400, 352800 })
+        {
+            const QVector<FIRFilterType> types = bank.filterTypesOfBank(inputFrequency, dsdTimes);
+            const int batch = bank.filterBatchForBudgetVulkan(types);
+            for(const auto& type : types)
+            {
+                const QPair<int, int> shape(bank.filterBlockSize(type), batch);
+                if(!shapes.contains(shape))
+                {
+                    shapes.append(shape);
+                }
+            }
+        }
+    }
+    return shapes;
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSD::initFilterBankVulkan(const QVector<FIRFilterType>& types)
+{
+    const int batch = filterBatchForBudgetVulkan(types);
+
+    QVector<QPair<FIRFilterType, FIRConvAddOverlapVulkan_Data *> > filters;
+    bool res = !types.isEmpty();
+    for(int i = 0; i < types.size() && res; i++)
+    {
+        int coeffLen;
+        double *coeff = getFIRFilterFromDB(types.at(i), coeffLen);
+
+        res = false;
+        if(coeff != NULL)
+        {
+            FIRConvAddOverlapVulkan_Data *pFilter = FIRConvAddOverlapVulkan_InitBatch(coeff, coeffLen, filterBlockSize(types.at(i)), batch);
+            if(pFilter != NULL)
+            {
+                filters.append(qMakePair(types.at(i), pFilter));
+                res = true;
+            }
+            delete [] coeff;
+        }
+    }
+    if(res)
+    {
+        m_filtersVulkan.swap(filters);
+        m_filterBatchVulkan = batch;
+    }
+    // The bank there was, or as much as there is of the new one.
+    for(auto& filter : filters)
+    {
+        FIRConvAddOverlapVulkan_Free(filter.second);
+    }
+    return res;
+}
+
+//-------------------------------------------------------------------------------------------
+
+void PCMToDSD::freeFilterBankVulkan()
+{
+    for(auto& filter : m_filtersVulkan)
+    {
+        FIRConvAddOverlapVulkan_Free(filter.second);
+    }
+    m_filtersVulkan.clear();
+    m_filterBatchVulkan = 1;
+}
+
+//-------------------------------------------------------------------------------------------
+
+const FIRConvVulkanBuffer *PCMToDSD::processFilterBankBatchVulkan(const float *in, int noBlocks)
+{
+    if(in == NULL || noBlocks < 1 || noBlocks > m_filterBatchVulkan || m_filtersVulkan.isEmpty())
+        return NULL;
+    const FIRConvVulkanBuffer *X = FIRConvAddOverlapVulkan_OctaveUpscale_ProcessBatch_HostToDevice(in, noBlocks, m_filtersVulkan.at(0).second);
+    for(int idx = 1; idx < m_filtersVulkan.size() && X != NULL; idx++)
+    {
+        X = FIRConvAddOverlapVulkan_OctaveUpscale_ProcessBatch_Device(X, noBlocks, m_filtersVulkan.at(idx).second);
+    }
+    return X;
+}
+
+//-------------------------------------------------------------------------------------------
+#endif
 //-------------------------------------------------------------------------------------------
 
 bool PCMToDSD::isLSB() const
@@ -824,6 +990,13 @@ int PCMToDSD::noFilters() const
     if(m_computeMethod == e_computeMethodMetal)
     {
         num = m_filtersMetal.size();
+    }
+    else
+#endif
+#if defined(OMEGA_VULKAN)
+    if(m_computeMethod == e_computeMethodVulkan)
+    {
+        num = m_filtersVulkan.size();
     }
     else
 #endif
@@ -855,6 +1028,16 @@ FIRFilterType PCMToDSD::filterTypeAtIndex(int idx) const
         if(idx >= 0 && idx < m_filtersMetal.size())
         {
             type = m_filtersMetal.at(idx).first;
+        }
+    }
+    else
+#endif
+#if defined(OMEGA_VULKAN)
+    if(m_computeMethod == e_computeMethodVulkan)
+    {
+        if(idx >= 0 && idx < m_filtersVulkan.size())
+        {
+            type = m_filtersVulkan.at(idx).first;
         }
     }
     else

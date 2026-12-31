@@ -30,6 +30,13 @@ PCMToDSDTrellis::PCMToDSDTrellis() : PCMToDSD(),
     m_startTrellisMetal(),
     m_inStageMetal(),
 #endif
+#if defined(OMEGA_VULKAN)
+    m_sSArrayVulkan(nullptr),
+    m_sdmTrellisVulkan(nullptr),
+    m_sdmTOutputVulkan(nullptr),
+    m_startTrellisVulkan(),
+    m_inStageVulkan(),
+#endif
     m_sSArrayHost(nullptr),
     m_sdmTrellisBlock(),
     m_outputCPU(nullptr),
@@ -38,9 +45,12 @@ PCMToDSDTrellis::PCMToDSDTrellis() : PCMToDSD(),
     m_noRecentInputs(0)
 {
     // The base class takes CUDA or the CPU.
-    if(m_computeMethod == e_computeMethodCPU && isComputeMethodAvailable(e_computeMethodMetal))
+    for(ComputeMethod method : { e_computeMethodMetal, e_computeMethodVulkan })
     {
-        m_computeMethod = e_computeMethodMetal;
+        if(m_computeMethod == e_computeMethodCPU && isComputeMethodAvailable(method))
+        {
+            m_computeMethod = method;
+        }
     }
 }
 
@@ -67,6 +77,13 @@ PCMToDSDTrellis::PCMToDSDTrellis(PCMToDSD::ComputeMethod computeMethod) : PCMToD
     m_startTrellisMetal(),
     m_inStageMetal(),
 #endif
+#if defined(OMEGA_VULKAN)
+    m_sSArrayVulkan(nullptr),
+    m_sdmTrellisVulkan(nullptr),
+    m_sdmTOutputVulkan(nullptr),
+    m_startTrellisVulkan(),
+    m_inStageVulkan(),
+#endif
     m_sSArrayHost(nullptr),
     m_sdmTrellisBlock(),
     m_outputCPU(nullptr),
@@ -74,8 +91,8 @@ PCMToDSDTrellis::PCMToDSDTrellis(PCMToDSD::ComputeMethod computeMethod) : PCMToD
     m_recentInputs(),
     m_noRecentInputs(0)
 {
-    // The base class does not know Metal and has chosen the CPU.
-    if(computeMethod == e_computeMethodMetal && isComputeMethodAvailable(computeMethod))
+    // The base class does not know Metal and Vulkan and has chosen the CPU.
+    if((computeMethod == e_computeMethodMetal || computeMethod == e_computeMethodVulkan) && isComputeMethodAvailable(computeMethod))
     {
         m_computeMethod = computeMethod;
     }
@@ -96,6 +113,14 @@ bool PCMToDSDTrellis::isComputeMethodAvailable(ComputeMethod method)
     {
 #if defined(OMEGA_MACOSX)
         return isSDMTrellisMetalAvailable() && FIRConvAddOverlapMetal_IsAvailable();
+#else
+        return false;
+#endif
+    }
+    if(method == e_computeMethodVulkan)
+    {
+#if defined(OMEGA_VULKAN)
+        return isSDMTrellisVulkanAvailable() && FIRConvAddOverlapVulkan_IsAvailable();
 #else
         return false;
 #endif
@@ -133,6 +158,12 @@ int PCMToDSDTrellis::blocksPerInput() const
 #if defined(OMEGA_CUDA)
 //-------------------------------------------------------------------------------------------
 
+// Defined in SDMTrellisCUDA.cu but not declared in its header. The output allocator of
+// initSDMCUDA needs its exact value for the memory guard below.
+int sdmTrellisCUDABlockOuputSize(SDMTrellisBlockDataCUDA *pBTrellis);
+
+//-------------------------------------------------------------------------------------------
+
 bool PCMToDSDTrellis::initSDMCUDA()
 {
     SDMTrellisBlockDataCUDA trellisCPU;
@@ -157,12 +188,29 @@ bool PCMToDSDTrellis::initSDMCUDA()
         if(res)
         {
             res = false;
-            m_sdmTOutputGPU = allocateSDMTrellisCUDABlockOuput(&trellisCPU, true);
-            if(m_sdmTOutputGPU != nullptr)
+            // allocateSDMTrellisCUDABlockOuput asks the device for c_SDMTrellisMaxNoBlocks
+            // buffers of sdmTrellisCUDABlockOuputSize bytes each. When one cudaMalloc fails
+            // it stops and returns NULL without freeing the buffers it already got: the host
+            // struct holding their pointers is never copied to the device, so the free path
+            // cannot see them and they leak (a fault in SDMTrellisCUDA.cu, which is not a
+            // file of this task). Check that the whole amount fits first, so the call is made
+            // only when it cannot fail part way: a failing init then leaves nothing behind.
+            size_t freeBytes = 0, totalBytes = 0;
+            cudaMemGetInfo(&freeBytes, &totalBytes);
+            const int outSize = sdmTrellisCUDABlockOuputSize(&trellisCPU);
+            const size_t outBytes = (outSize > 0)
+                ? sizeof(SDMTrellisBlockOutputCUDA)
+                    + static_cast<size_t>(c_SDMTrellisMaxNoBlocks) * static_cast<size_t>(outSize)
+                : 0;
+            if(outBytes <= freeBytes)
             {
-                if(cudaMalloc(&m_outputGPU, (m_noBlocks * m_outSamplesPerBlock) / 8) == cudaSuccess)
+                m_sdmTOutputGPU = allocateSDMTrellisCUDABlockOuput(&trellisCPU, true);
+                if(m_sdmTOutputGPU != nullptr)
                 {
-                    res = true;
+                    if(cudaMalloc(&m_outputGPU, (m_noBlocks * m_outSamplesPerBlock) / 8) == cudaSuccess)
+                    {
+                        res = true;
+                    }
                 }
             }
         }
@@ -605,6 +653,159 @@ bool PCMToDSDTrellis::processSDMTrellisMetal(std::vector<uint8_t *>& oPtrVector,
 
 //-------------------------------------------------------------------------------------------
 #endif
+#if defined(OMEGA_VULKAN)
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::initSDMVulkan()
+{
+    bool res = false;
+
+    freeSDMVulkan();
+
+    m_sdmTrellisVulkan = allocateSDMTrellisVulkanBlockData();
+    if(m_sdmTrellisVulkan != nullptr && initSDMTrellisBlockVulkan(m_dsdTimes, m_order, false, m_sdmTrellisVulkan, baseFrequency(m_inputFrequency)))
+    {
+        const int noOutSamples = m_noBlocks * m_outSamplesPerBlock;
+        m_sdmTrellisVulkan->prefBlockSamples = m_outSamplesPerBlock;
+        m_startTrellisVulkan = m_sdmTrellisVulkan->trellis;
+        if(sdmTrellisVulkanCalcBlockSize(m_sdmTrellisVulkan, noOutSamples) == m_noBlocks)
+        {
+            m_sSArrayVulkan = allocateSDMTrellisVulkanInput(noOutSamples);
+            m_sdmTOutputVulkan = allocateSDMTrellisVulkanBlockOutput(m_sdmTrellisVulkan);
+            m_inStageVulkan.resize(static_cast<size_t>(m_filterBatchVulkan) * m_inputQueue->arraySize());
+            res = (m_sSArrayVulkan != nullptr && m_sdmTOutputVulkan != nullptr);
+        }
+    }
+    return res;
+}
+
+//-------------------------------------------------------------------------------------------
+
+void PCMToDSDTrellis::freeSDMVulkan()
+{
+    freeSDMTrellisVulkanInput(m_sSArrayVulkan);
+    m_sSArrayVulkan = nullptr;
+    freeSDMTrellisVulkanBlockOutput(m_sdmTOutputVulkan);
+    m_sdmTOutputVulkan = nullptr;
+    freeSDMTrellisVulkanBlockData(m_sdmTrellisVulkan);
+    m_sdmTrellisVulkan = nullptr;
+    m_inStageVulkan.clear();
+}
+
+//-------------------------------------------------------------------------------------------
+// The input blocks through the filter bank, in batches, into the input of the trellis.
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::upscaleVulkan(const std::vector<double *>& inputs)
+{
+    const size_t inSize = m_inputQueue->arraySize();
+    const size_t outSize = static_cast<size_t>(m_outSamplesPerBlock) * blocksPerInput();
+    const int noInputs = static_cast<int>(inputs.size());
+
+    // The GPU runs what it is given in order, so only the end of the last batch is waited for.
+    for(int idx = 0; idx < noInputs; idx += m_filterBatchVulkan)
+    {
+        if(!m_isRunning)
+        {
+            sdmTrellisVulkanWaitForInput(m_sSArrayVulkan);
+            return false;
+        }
+        const int count = (std::min)(m_filterBatchVulkan, noInputs - idx);
+        for(int i = 0; i < count; i++)
+        {
+            const double *in = inputs[idx + i];
+            float *stage = &m_inStageVulkan[i * inSize];
+            for(size_t n = 0; n < inSize; n++)
+            {
+                stage[n] = static_cast<float>(in[n]);
+            }
+        }
+        const FIRConvVulkanBuffer *X = processFilterBankBatchVulkan(m_inStageVulkan.data(), count);
+        if(X == nullptr || !sdmTrellisVulkanCopyFIRToInput(m_sSArrayVulkan, X, idx * outSize, count * outSize))
+        {
+            sdmTrellisVulkanWaitForInput(m_sSArrayVulkan);
+            return false;
+        }
+    }
+    return sdmTrellisVulkanWaitForInput(m_sSArrayVulkan);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::runTrellisVulkan(int noBlocks)
+{
+    return runSDMTrellisVulkan(m_sdmTrellisVulkan, m_sSArrayVulkan, m_sdmTOutputVulkan, noBlocks,
+        m_is32Lane ? e_sdmVulkanPathsLow : e_sdmVulkanPathsHigh, &m_isRunning);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::findSplicesVulkan(int noBlocks)
+{
+    return sdmTrellisVulkanFindSplices(m_sdmTrellisVulkan, m_sdmTOutputVulkan, noBlocks);
+}
+
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::packVulkan(int noBytes, const std::vector<uint8_t *>& outputs)
+{
+    return sdmTrellisVulkanPackByBlock(m_sdmTrellisVulkan, m_sdmTOutputVulkan, noBytes, isLSB(), outputs, m_outputQueue->arraySize(), nullptr);
+}
+
+//-------------------------------------------------------------------------------------------
+// A pass, as on CUDA: input blocks -> filter bank -> trellis -> splices -> packed output blocks.
+// Once m_isRunning is false it ends early, which is no failure.
+//-------------------------------------------------------------------------------------------
+
+bool PCMToDSDTrellis::processSDMTrellisVulkan(std::vector<uint8_t *>& oPtrVector, int& noInputs, const char *&stage)
+{
+    const int bpi = blocksPerInput();
+    std::vector<double *> inputs;
+    int nBlocks = 0;
+
+    while(m_inputQueue->lengthOfQueue() > 0 && nBlocks < m_noBlocks)
+    {
+        inputs.push_back(pullInput());
+        nBlocks += bpi;
+    }
+    noInputs = static_cast<int>(inputs.size());
+
+    stage = "the filter bank";
+    const bool res = upscaleVulkan(inputs);
+    for(size_t idx = 0; idx < inputs.size(); idx++)
+    {
+        m_inputQueue->free(inputs[idx]);
+    }
+    if(!res || !m_isRunning)
+        return false;
+
+    stage = "making room for the output";
+    const int outNoSamples = nBlocks * m_outSamplesPerBlock;
+    nBlocks = sdmTrellisVulkanCalcBlockSize(m_sdmTrellisVulkan, outNoSamples);
+    if(nBlocks < 0 || !reallocIfRequiredSDMTrellisVulkanBlockOutput(m_sdmTrellisVulkan, m_sdmTOutputVulkan))
+        return false;
+
+    // A run that failed leaves its input and the state of the trellis as they were.
+    stage = "the trellis";
+    if(!runTrellisVulkan(nBlocks) && (!m_isRunning || !runTrellisVulkan(nBlocks)))
+        return false;
+    if(!m_isRunning)
+        return false;
+
+    stage = "the splice search";
+    if(!findSplicesVulkan(nBlocks) || !m_isRunning)
+        return false;
+
+    stage = "packing";
+    for(int idx = 0; idx < noInputs; idx++)
+    {
+        oPtrVector.push_back(m_outputQueue->get());
+    }
+    return packVulkan(outNoSamples / 8, oPtrVector);
+}
+
+//-------------------------------------------------------------------------------------------
+#endif
 //-------------------------------------------------------------------------------------------
 
 void PCMToDSDTrellis::silentPass(std::vector<uint8_t *>& oPtrVector, int noInputs)
@@ -643,6 +844,13 @@ bool PCMToDSDTrellis::restartStages()
     if(m_computeMethod == e_computeMethodMetal)
     {
         m_sdmTrellisMetal->trellis = m_startTrellisMetal;
+    }
+    else
+#endif
+#if defined(OMEGA_VULKAN)
+    if(m_computeMethod == e_computeMethodVulkan)
+    {
+        m_sdmTrellisVulkan->trellis = m_startTrellisVulkan;
     }
     else
 #endif
@@ -714,6 +922,13 @@ void PCMToDSDTrellis::sdmTrellisMain()
             }
             else
 #endif
+#if defined(OMEGA_VULKAN)
+            if(m_computeMethod == e_computeMethodVulkan)
+            {
+                res = processSDMTrellisVulkan(oPtrVector, noInputs, stage);
+            }
+            else
+#endif
             {
                 res = processSDMTrellisCPU(oPtrVector, noInputs, stage);
             }
@@ -734,6 +949,10 @@ void PCMToDSDTrellis::sdmTrellisMain()
             else if(m_computeMethod == e_computeMethodMetal)
             {
                 method = "Metal";
+            }
+            else if(m_computeMethod == e_computeMethodVulkan)
+            {
+                method = "Vulkan";
             }
             if(!res)
             {
@@ -812,6 +1031,18 @@ void PCMToDSDTrellis::setDefaultForTrellis(int noChannels)
         max32 = sdmTrellisMetalQueryBlockDimensions(noChannels, e_sdmMetalPathsHigh);
         defaultsForMetal(m_dsdTimes, noChannels, max32, sdmTrellisMetalRecommendedMemory(), m_noBlocks, m_outSamplesPerBlock, m_is32Lane);
         fprintf(stdout, "Trellis: Metal rate=%d order=%d outSamplesPerBlock=%d noBlocks=%d paths=%d max32=%d\n", m_dsdTimes, m_order,
+            m_outSamplesPerBlock, m_noBlocks, m_is32Lane ? 16 : 32, max32);
+        return;
+    }
+#endif
+#if defined(OMEGA_VULKAN)
+    if(m_computeMethod == e_computeMethodVulkan)
+    {
+        max32 = sdmTrellisVulkanQueryBlockDimensions(noChannels, e_sdmVulkanPathsHigh);
+        // Asked once: it changes with what other programs use, and all channels must have the same number of blocks.
+        static const size_t memory = sdmTrellisVulkanRecommendedMemory();
+        defaultsForVulkan(m_dsdTimes, noChannels, max32, memory, m_noBlocks, m_outSamplesPerBlock, m_is32Lane);
+        fprintf(stdout, "Trellis: Vulkan rate=%d order=%d outSamplesPerBlock=%d noBlocks=%d paths=%d max32=%d\n", m_dsdTimes, m_order,
             m_outSamplesPerBlock, m_noBlocks, m_is32Lane ? 16 : 32, max32);
         return;
     }
@@ -919,6 +1150,61 @@ void PCMToDSDTrellis::defaultsForMetal(int dsdTimes, int noChannels, int blocksH
 
 //-------------------------------------------------------------------------------------------
 #endif
+#if defined(OMEGA_VULKAN)
+//-------------------------------------------------------------------------------------------
+// The numbers of blocks are multiples of blocksPerInput(), which is at most 8.
+//-------------------------------------------------------------------------------------------
+
+void PCMToDSDTrellis::defaultsForVulkan(int dsdTimes, int noChannels, int blocksHigh, size_t memory, int& noBlocks,
+    int& outSamplesPerBlock, bool& is32Lane)
+{
+    // blocksHigh must be this large for 32 paths, so that converting all channels takes at most
+    // 60% of the time of the GPU. 0: always 16 paths. Not measured yet.
+    int minForHigh;
+
+    switch(dsdTimes)
+    {
+        case 128:
+            noBlocks = 64;
+            outSamplesPerBlock = c_defaultOutSamplesPerBlock;
+            minForHigh = 256;
+            break;
+        case 256:
+            noBlocks = 128;
+            outSamplesPerBlock = 2 * c_defaultOutSamplesPerBlock;
+            minForHigh = 512;
+            break;
+        case 512:
+            noBlocks = 512;
+            outSamplesPerBlock = 2 * c_defaultOutSamplesPerBlock;
+            minForHigh = 1024;
+            break;
+        case 1024:
+            noBlocks = 1024;
+            outSamplesPerBlock = 2 * c_defaultOutSamplesPerBlock;
+            minForHigh = 0;
+            break;
+        case 64:
+        default:
+            noBlocks = 32;
+            outSamplesPerBlock = c_defaultOutSamplesPerBlock;
+            minForHigh = 128;
+            break;
+    }
+    is32Lane = (minForHigh == 0 || blocksHigh < minForHigh);
+
+    // The upscaled input of all channels gets at most half of the memory. The filter banks and the
+    // desktop need some as well.
+    const size_t c_minBlocks = 64;
+    const size_t perBlock = static_cast<size_t>(outSamplesPerBlock) * sizeof(float) * static_cast<size_t>((std::max)(noChannels, 1));
+    while(static_cast<size_t>(noBlocks) > c_minBlocks && (static_cast<size_t>(noBlocks) * perBlock) > (memory / 2))
+    {
+        noBlocks >>= 1;
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+#endif
 //-------------------------------------------------------------------------------------------
 
 bool PCMToDSDTrellis::initInterleaved(int inputFrequency, int dsdTimes, CodecDataType dataType, int channelIndex, int noChannels)
@@ -943,10 +1229,27 @@ bool PCMToDSDTrellis::initInterleaved(int inputFrequency, int dsdTimes, CodecDat
         }
     }
 #endif
+#if defined(OMEGA_VULKAN)
+    if(m_computeMethod == e_computeMethodVulkan)
+    {
+        if(res)
+        {
+            setDefaultForTrellis(noChannels);
+            res = initSDMVulkan();
+        }
+        if(!res)
+        {
+            fprintf(stderr, "PCMToDSDTrellis: Vulkan could not be set up for %d Hz to DSD%d, using the CPU\n", inputFrequency, dsdTimes);
+            PCMToDSDTrellis::done();
+            m_computeMethod = e_computeMethodCPU;
+            res = PCMToDSD::initInterleavedBase(inputFrequency, dsdTimes, dataType, channelIndex, noChannels);
+        }
+    }
+#endif
     if(!res)
         return false;
 
-    if(m_computeMethod != e_computeMethodMetal)
+    if(m_computeMethod != e_computeMethodMetal && m_computeMethod != e_computeMethodVulkan)
     {
         setDefaultForTrellis(noChannels);
     }
@@ -1009,6 +1312,9 @@ void PCMToDSDTrellis::done()
 #if defined(OMEGA_MACOSX)
     freeSDMMetal();
 #endif
+#if defined(OMEGA_VULKAN)
+    freeSDMVulkan();
+#endif
     freeSDMCPU();
 }
 
@@ -1066,7 +1372,7 @@ int PCMToDSDTrellis::reservedOutputBytes() const
 
 int PCMToDSDTrellis::requiredMultipler() const
 {
-    if(m_dsdTimes < 512 || m_computeMethod == e_computeMethodMetal)
+    if(m_dsdTimes < 512 || m_computeMethod == e_computeMethodMetal || m_computeMethod == e_computeMethodVulkan)
     {
         return 2;
     }
