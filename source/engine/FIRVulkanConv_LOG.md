@@ -2,10 +2,10 @@
 
 ## STATE
 
-- Step 3 done (the validation layer), 2026-12-31. Next: step 4, the kept shaders and the start of the player.
+- Step 4 done (shaders prepared at the start of the player), 2026-12-31. Next: step 5, speed.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341 (installed before step 0).
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the CUDA task.
-- Gate counts: B 66/66, A 22/22, C 22/22 with the layer and no SYNC-HAZARD or VUID messages. The barrier-out proof gave 1182 SYNC-HAZARD-READ-AFTER-WRITE, so the check is on.
+- Gate counts: B 66/66, A 22/22, C 22/22 with the layer and no SYNC-HAZARD or VUID messages; all three rerun after the step 4 change.
 - Best speed so far: none, step 5 has not run.
 - Not run: MSVC, AMD, Intel.
 
@@ -45,3 +45,10 @@
 - Gate C, part 2, prove the check is on: took out the omegaVulkanBarrier(commands) at the end of firVulkanKernel and no other, built, ran gate C: 1182 SYNC-HAZARD-READ-AFTER-WRITE, every one "vkCmdDispatch(): READ_AFTER_WRITE ... reads VkBuffer ... previously written by another vkCmdDispatch" - exactly the missing barrier. The tests FAILED here rather than passing as on the Mac (1345 messages there): on this driver the race really corrupts the output, which is stronger proof. git restore + build, then gate C again: 22/22, no messages.
 - Learned: the first gate C run died with "Unknown C++ exception ... environments or event listeners" - that is the missing LD_LIBRARY_PATH (plugins dlopen()ed by bare name), not the layer; always run with it.
 - No code changed in this step, so the commit is the log only.
+
+### Step 4 - the kept shaders and the start of the player (2026-12-31)
+
+- 4a: source/player/src/Main.cxx - #include "engine/inc/OmegaVulkanShaders.h" after Codec.h; omega::engine::omegaVulkanPrepareShaders() right after WhiteCodecInitialize::start(); omega::engine::omegaVulkanFinishShaders() right before WhiteCodecInitialize::end(). Both no-op without Vulkan; the prepare thread does nothing where CUDA is, as here.
+- 4b: optimised-build check passed first (TIGER_DEBUG_BUILD=OFF, FLAGS -O3 -O2 no -O0, no -DOMEGA_DEBUG). OmegaVulkanShaders.speed_start with __GL_SHADER_DISK_CACHE=0, four runs, folder /home/bonez/.config/Tiger-Eye-Test/vulkan (the tests' folder, named by the first line): 1 nothing kept: device 439 ms, filters 4188 ms; 2 everything kept: 309 / 969; 3 no driver cache: 336 / 3331; 4 everything kept: 309 / 960. Runs 2 and 4 are 23 % of run 1, under the half the spec asks. Run 3 shows the saving here is mostly the driver pipeline cache (driver-*.bin): the SPIR-V files alone still leave the driver compiling, 3331 ms against 4188.
+- 4c: the whole player builds (target Omega, links clean); not started, this machine has CUDA so the prepare call does nothing there. Gates rerun: A 22/22, B 66/66, C 22/22 with no SYNC-HAZARD or VUID message.
+- Learned: speed_start's folder belongs to the tests (applicationDataDirectory of Tiger-Eye-Test), not the player; deleting only driver-*.bin mimics a driver update and costs the most of the three kept states.

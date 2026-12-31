@@ -1,6 +1,7 @@
 ﻿#include "network/inc/Resource.h"
 #include "player/inc/Player.h"
 #include "engine/inc/Codec.h"
+#include "engine/inc/OmegaVulkanShaders.h"
 #include "engine/blackomega/inc/MPCodec.h"
 #include "engine/silveromega/inc/SilverCodec.h"
 #include "engine/whiteomega/inc/WhiteCodec.h"
@@ -251,6 +252,7 @@ int main(int argc,char **argv)
 		omega::engine::blackomega::MPCodecInitialize::start();
 		omega::engine::silveromega::SilverCodecInitialize::start();
 		omega::engine::whiteomega::WhiteCodecInitialize::start();
+		omega::engine::omegaVulkanPrepareShaders();
 
 #if defined(OMEGA_DEBUG)
 		QString trackDBFilename = userApplicationDataDirectory() + "track_debug.db";
@@ -309,6 +311,7 @@ int main(int argc,char **argv)
 		}
 		delete trackDB;
 
+		omega::engine::omegaVulkanFinishShaders();
 		omega::engine::whiteomega::WhiteCodecInitialize::end();
 		omega::engine::silveromega::SilverCodecInitialize::end();
 		omega::engine::blackomega::MPCodecInitialize::end();
