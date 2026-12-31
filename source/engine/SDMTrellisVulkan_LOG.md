@@ -2,7 +2,7 @@
 
 ## STATE
 
-- Step 0 done (the start checked: branch, clean tree, FIRVulkanShaders DONE, the start folder complete, the Release build up to date, gate B 22/22), 2026-12-31. Next: step 1 — git mv the files in place, apply wiring.patch, add the qrc entries and the CMakeLists line, configure, build, gate B.
+- Step 1 done (files in place, wiring applied, qrc and CMakeLists wired, Release build clean, gate B 22/22), 2026-12-31. Next: step 2 — run gate A1 and fix what fails, then A2.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the two FIR tasks.
 - Gate counts: B 22/22 at step 0. A1 (40), A2 (21), C and D come with step 2.
@@ -23,3 +23,11 @@
 - The CUDA task's memory facts for this 8 GB card: DSD512 and DSD1024 runBlockTrellis cannot run here (4.5 and 9 GiB nominal); this task's gate A2 compares whole runs against the CPU and must watch its memory the same way.
 - From FIRVulkanShaders: the FIR chain is bandwidth-bound at about 90 % of peak, the speed noise is 2 to 5 % per run and only compare.sh medians of pairs decide, and the first run after new shaders or plans is inflated by the cold cache (compare.sh warms up twice, so its medians are warm).
 - Learned: the start is whole and the two predecessor tasks left their machine facts in their logs; the trellis task starts with a clean tree, a warm build and known gates.
+
+### Step 1 - files in place and build (2026-12-31)
+
+- git mv of the 15 files (inc, src, test, resource/vulkan) into place; the start folder keeps candidates/ and wiring.patch.
+- wiring.patch: its OmegaVulkanCommon.h and FIRConvolutionAddOverlapVulkan.cxx hunks no longer applied (the FIR file moved in the FIRVulkanShaders iterations, the header gained the OMEGA_VULKAN_HIDDEN block), so those two were applied by hand at the same places; the OmegaVulkanCommon.cxx and OmegaVulkanShaders.cxx hunks applied clean with git apply. The FIR corrections are in: omegaVulkanCopyFIROutput, and the free-wait correction (a filter whose output another filter still reads is no longer freed too early: firVulkanRun now stamps deviceIn's lastNumber).
+- engine.qrc: the 11 sdm files added under /vulkan; source/test/CMakeLists.txt: SDMTrellisVulkanTest.cxx added to the Vulkan tests.
+- Configure (new .cxx), Release build: exit 0, no new warnings — only the 24 pre-existing nvlink librt/libpthread/libdl ones.
+- Gate B 22/22 (OmegaVulkan* and FIRConvolutionAddOverlapVulkan, no speed).
