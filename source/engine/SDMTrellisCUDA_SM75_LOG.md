@@ -2,14 +2,15 @@
 
 ## STATE
 
+- DONE: steps 0 to 5 finished on linux-i7-2600K, 2026-12-31. Best version 2, committed at the step 5 commit.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (sm_75), driver 620.85.02, nvcc 12.4.131, CUDA build OMEGA_USE_CUDA=ON, arch list holds 75.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists; the spec commit ef25efb is in this branch's history, aae5216 is an ancestor). Tree was clean at start.
-- Steps done: 0 (baseline), 1 (sm_75 functions in), 2 (tests in; the stop was lifted by the user's direction: harness fixed in a6154c0, gates adjusted for the 8 GB card, A 53/53, B 37/37 + 4 alone, all pass), 3 (benchmark: version 1 measured, harness validated), 4 iteration 2 (half a row per lane: improved, 1.0710/1.0711, wins 7/7 both), 4 iteration 3 (s[3] from cState instead of shuffle: no improvement, 0.9744/0.9774), 4 iteration 4 (idea 1: nStateA via shuffle of d.x instead of dMatrix read-back, sm_75 _32Lane: no improvement, 1.0193/1.0017; 32 lanes real +1.4 % but below the 1.02 bar), 4 iteration 5 (idea 2: cost straight from the old states, #else CalcStateWarp: no improvement, 0.9989/1.0000). Three iterations in a row without improvement: iteration stop rule met. Next: step 5.
+- Steps done: 0 (baseline), 1 (sm_75 functions in), 2 (tests in; the stop was lifted by the user's direction: harness fixed in a6154c0, gates adjusted for the 8 GB card, A 53/53, B 37/37 + 4 alone, all pass), 3 (benchmark: version 1 measured, harness validated), 4 iteration 2 (half a row per lane: improved, 1.0710/1.0711, wins 7/7 both), 4 iteration 3 (s[3] from cState instead of shuffle: no improvement, 0.9744/0.9774), 4 iteration 4 (idea 1: nStateA via shuffle of d.x instead of dMatrix read-back, sm_75 _32Lane: no improvement, 1.0193/1.0017; 32 lanes real +1.4 % but below the 1.02 bar), 4 iteration 5 (idea 2: cost straight from the old states, #else CalcStateWarp: no improvement, 0.9989/1.0000). Three iterations in a row without improvement: iteration stop rule met. 5 (final checks: clean-up a no-op, Release gates A 53/53 and B 37/37 + 4 alone pass, sm_86 SASS byte-identical to sm86_before.txt, speed within 0.98 to 1.02 of the best (0.9996/0.9992), reference speed figures logged twice, everything builds in Debug with gate A 53/53 there). Task finished on this machine.
 - Gate baseline from here on: adjusted gate A 'SDMTrellisCUDATest.*:-*ComputeSpeed*:*runBlockTrellisDSD512*:*runBlockTrellisDSD1024*' (53 tests) and adjusted gate B 'OmegaCUDACommonTest.*:FIRConvolutionAddOverlapCUDA.*:PCMToDSD.*CUDA*:PCMToDSDTrellis.*CUDA*:-*profile*:*speed_*:*sineResidual*DSD1024*:*runCodecOnTrellis_DSD512*' (37 tests) plus the four sineResidual DSD1024 tests each alone. All must pass.
 - Baseline gate A: with the official filter, 30 OK, 3 FAILED, then segfault in runBlockTrellisDSD64_32Lane (run stops). Diagnostic minus ComputeSpeed and runBlockTrellis: 40 tests, 35 pass, 4 fail (calculateStateAndCostUsingTensorCoreFP32_32Lane/_64Lane, compareProcessRun, findSplice).
 - Baseline gate B: 42 tests, 17 pass, 25 fail: runCodecOnTrellis DSD64/128/256/512, all 20 sineResidual (the four DSD1024 ones fail in initInterleaved, memory-related, watch in step 2), failure_CUDA. No SKIPPED.
 - sm_86 machine code before: build/sm75/sm86_before.txt, 45 Function lines.
-- Best version: 2 (tree at the iteration 2 commit), Low 368.9M and High 167.4M DSD/sec (DSD256 V2, 32/64 lanes). Iterations run: 5, in a row without improvement: 3 (iterations 3, 4, 5) - the stop rule is met, step 4 is finished.
+- Best version: 2 (tree at the iteration 2 commit), Low 368.9M and High 167.4M DSD/sec (DSD256 V2, 32/64 lanes). Iterations run: 5, in a row without improvement: 3 (iterations 3, 4, 5) - the stop rule is met, step 4 is finished. Step 5 speed check of the final tree against the best build: 0.9996 (32 lanes) and 0.9992 (64 lanes), within 0.98 to 1.02; the reference figures of step 5 rule 4 are in the step 5 entry below.
 - Not run: sm_80 and up, MSVC.
 
 ## Iterations
@@ -23,6 +24,37 @@
 | 5 | idea 2: cost straight from the old states, v = x*(1+a[0]) + sum s[k]*w[k] with w = filterG*a precomputed at set-up (#else CalcStateWarp only) | 0.9989 (wins 2/7) | 1.0000 (wins 3/7) | no improvement | CUDA sm_75 iteration 5: cost from the states, no improvement |
 
 ## Entries
+
+### Step 5 - final checks and the speed (2026-12-31)
+
+- Clean-up (rule 1): a no-op, verified item by item, so the commit carries the log only. Only the best version (iteration 2) is in the file: iterations 3 to 5 were git-restored, and the step 1 sm_75 copy of kSDMTrellisMatrixCalcFP32_16x8x8 was already removed by iteration 2's replacement. Every function of the #else part has a caller: kSDMTrellisLoadBFragments, kSDMTrellisMMALayout_16x8x8 and kSDMTrellisCalcStateWarp from the shared set-up and step functions, the two test kernels from testSDMTrellisCalcStateAndCostCUDAFP32 (SDMTrellisCUDA.cu:3022 and :3026). No empty stubs, no version numbers in names this task introduced; the pre-existing V2/V3 names are used by callers and tests, so nothing was renamed. Comments checked against the code: the payload contract block matches initSDMTrellisFilterG_CUDA, LoadBFragments, MMALayout and FilterAColumn0; the sm_75 CalcStateWarp comment ("the same as the tensor core version") matches what the sm_80+ version does; the 64-lane comment matches NoSync_64Lane.
+- Release build: exit 0, no new warnings. Gate A: 53/53, worst differences 1.759e-06 (32 lanes) and 1.976e-06 (64 lanes), identical to iteration 2. Gate B: 37/37, then the four sineResidual DSD1024 tests each alone: all four pass. The full runBlockTrellis lines (build/sm75/gateA_step5.log): worst 20kHz band difference -100.6 dB (DSD64), lowest SNR 94.8 dB; every block parts from bit-identical on the rounding trajectories, as the test comment says.
+- sm_86 comparison (rule 2): cuobjdump -sass on Build/Omega/Release/libengine.so, the sm_86 elf section (33130 lines, 45 Function lines) against build/sm75/sm86_before.txt: cmp prints no difference, byte-identical. Saved as build/sm75/sm86_after_step5.txt. Note for the record: the baseline is the linked library's section (it holds the FIR and FFT kernels too), so the comparison must be against libengine.so; the SDMTrellisCUDA.cu.o alone has a different function set (58 Functions) and is not the baseline's source.
+- Speed after the clean-up (rule 3): pre-timing checks pass (TIGER_DEBUG_BUILD=OFF, engine FLAGS -O3, no -O0, no -DOMEGA_DEBUG, nvidia-smi 0 % load, 259 MiB used). compare.sh, A = build/sm75/best (version 2), B = the final Release build (identical source): 32 lanes A=365915288.99 B=366581558.63 ratio=0.9996 wins=3/7; 64 lanes A=166193323.43 B=166275678.89 ratio=0.9992 wins=3/7. Both within 0.98 to 1.02: the clean-up changed nothing, as it should.
+- Reference figures (rule 4), what the Vulkan version will be compared with: two separate full runs of virbertiComputeSpeed*_V2_* (11 tests each, 11/11 pass, no throttle events; raw output build/sm75/speed_step5_run1.txt and _run2.txt). The better figure of each test:
+
+  | Rate | Lanes | Blocks | DSD samples per second |
+  |------|-------|--------|------------------------|
+  | DSD64 | 64 | 768 | 215138482.58 |
+  | DSD128 | 64 | 768 | 197689112.34 |
+  | DSD256 | 64 | 768 | 170154320.49 |
+  | DSD512 | 64 | 768 | 133558837.73 |
+  | DSD1024 | 64 | 768 | 92879955.71 |
+  | DSD64 | 32 | 768 | 453234110.78 |
+  | DSD128 | 32 | 768 | 421185338.93 |
+  | DSD256 | 32 | 768 | 363799407.30 |
+  | DSD512 | 32 | 768 | 283798409.92 |
+  | DSD1024 | 32 | 768 | 198742933.86 |
+  | DSD64 scaling | 32 | 96 | 88425242.45 |
+  | DSD64 scaling | 32 | 192 | 174520277.39 |
+  | DSD64 scaling | 32 | 384 | 317549829.66 |
+  | DSD64 scaling | 32 | 576 | 411879279.85 |
+  | DSD64 scaling | 32 | 768 | 454667100.29 |
+  | DSD64 scaling | 32 | 960 | 303935072.45 |
+
+  Run 1 gave the better figure everywhere except the 960-block point. Timer note: TimeStamp::now() (source/common/src/TimeStamp.cxx:319) is QDateTime-based and keeps milliseconds only, so every figure is quantised to whole milliseconds (about 0.05 to 0.1 % at these run lengths). The 192-block scaling point measured exactly 1.442 s in both runs, hence the identical figure; a pre-existing harness property, not a change of this task. The 960-block point is slower than 768: block-count quantisation over the 48 SMs, pre-existing behaviour.
+- Debug build (rule 5): everything built (preset linux-debug), exit 0, nothing broke. Gate A in Debug: 53/53, same worst differences.
+- Commit: "CUDA sm_75 step 5: final checks and speed on the RTX 2080 Super" - the log only, no source change (the clean-up was a no-op). With this the task is finished on this machine; per the spec's "Not tested here", sm_80 and up and MSVC are not run (Stuart runs the gates on an sm_80+ GPU).
 
 ### Iteration 5 - idea 2: cost straight from the old states (2026-12-31)
 
