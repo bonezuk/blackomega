@@ -252,6 +252,7 @@ if (OMEGA_USE_VULKAN)
 		../engine/test/FIRConvolutionAddOverlapVulkanTest.cxx
 		../engine/test/FIRVulkanShaderSpeedTest.cxx
 		../engine/test/OmegaVulkanTest.cxx
+		../engine/test/SDMTrellisVulkanTest.cxx
 	)
 endif (OMEGA_USE_VULKAN)
 

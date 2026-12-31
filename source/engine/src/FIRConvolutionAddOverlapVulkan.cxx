@@ -729,6 +729,11 @@ static const FIRConvVulkanBuffer *firVulkanRun(const float *hostIn, const FIRCon
 	filter->handle.noOutSamples = static_cast<size_t>(noBlocks) * data->L;
 	filter->handle.number = number;
 	filter->handle.owner = data;
+	if(deviceIn != NULL)
+	{
+		// The filter that made the input must not be freed before this run has read it.
+		static_cast<FIRVulkanFilter *>(deviceIn->owner->impl)->lastNumber = number;
+	}
 	return &filter->handle;
 }
 
@@ -988,6 +993,26 @@ bool FIRConvAddOverlapVulkan_CopyToHost(const FIRConvVulkanBuffer *buffer, float
 	}
 	memcpy(out, filter->copy.host, noBytes);
 	return true;
+}
+
+//-------------------------------------------------------------------------------------------
+
+uint64_t omega::engine::omegaVulkanCopyFIROutput(const FIRConvVulkanBuffer *in, VkBuffer to, size_t offset, size_t noSamples)
+{
+	if(in == NULL || !in->noOutSamples || !noSamples || noSamples > in->noOutSamples)
+	{
+		return 0;
+	}
+	// In a command buffer of the filter, so that freeing the filter waits for it.
+	FIRVulkanFilter *filter = static_cast<FIRVulkanFilter *>(in->owner->impl);
+	VkCommandBuffer commands = firVulkanBegin(filter);
+	if(commands == VK_NULL_HANDLE)
+	{
+		return 0;
+	}
+	const VkBufferCopy copy{ 0, offset * sizeof(float), noSamples * sizeof(float) };
+	vkCmdCopyBuffer(commands, in->output, to, 1, &copy);
+	return firVulkanSubmit(filter, commands);
 }
 
 //-------------------------------------------------------------------------------------------

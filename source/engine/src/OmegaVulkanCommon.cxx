@@ -7,6 +7,7 @@
 
 #include "engine/inc/OmegaVulkanCommon.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -125,6 +126,51 @@ static const char *omegaVulkanMisses(VkPhysicalDevice device)
 }
 
 //-------------------------------------------------------------------------------------------
+// How many subgroups of 32 the GPU runs at a time. NVIDIA tells it, and AMD tells the number of compute
+// units, each good for about 32.
+
+static int omegaVulkanNoSubgroups(VkPhysicalDevice device)
+{
+	VkPhysicalDeviceProperties2 p{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+	uint32_t number = 0;
+	if(omegaVulkanHasExtension(device, VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME))
+	{
+		VkPhysicalDeviceShaderSMBuiltinsPropertiesNV sm{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV };
+		p.pNext = &sm;
+		vkGetPhysicalDeviceProperties2(device, &p);
+		number = sm.shaderSMCount * sm.shaderWarpsPerSM;
+	}
+	else if(omegaVulkanHasExtension(device, VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME))
+	{
+		VkPhysicalDeviceShaderCorePropertiesAMD core{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CORE_PROPERTIES_AMD };
+		p.pNext = &core;
+		vkGetPhysicalDeviceProperties2(device, &p);
+		number = core.shaderEngineCount * core.shaderArraysPerEngineCount * core.computeUnitsPerShaderArray * 32;
+	}
+	return (number > 0) ? static_cast<int>(number) : 256;
+}
+
+//-------------------------------------------------------------------------------------------
+// What not every GPU has: hasSmallInts and hasTimestamps, and the features for vkCreateDevice.
+
+static void omegaVulkanOptional(VkPhysicalDeviceVulkan12Features *f12, VkPhysicalDeviceFeatures2 *f2)
+{
+	VkPhysicalDeviceVulkan12Features has12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+	VkPhysicalDeviceFeatures2 has{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &has12 };
+	vkGetPhysicalDeviceFeatures2(g_vulkan.physicalDevice, &has);
+	g_vulkan.hasSmallInts = has12.shaderInt8 && has.features.shaderInt16;
+	f12->shaderInt8 = (g_vulkan.hasSmallInts) ? VK_TRUE : VK_FALSE;
+	f2->features.shaderInt16 = f12->shaderInt8;
+
+	uint32_t count = 0;
+	vkGetPhysicalDeviceQueueFamilyProperties(g_vulkan.physicalDevice, &count, nullptr);
+	std::vector<VkQueueFamilyProperties> list(count);
+	vkGetPhysicalDeviceQueueFamilyProperties(g_vulkan.physicalDevice, &count, list.data());
+	g_vulkan.hasTimestamps = list[g_vulkan.family].timestampValidBits > 0;
+	g_vulkan.noSubgroups = omegaVulkanNoSubgroups(g_vulkan.physicalDevice);
+}
+
+//-------------------------------------------------------------------------------------------
 
 static bool omegaVulkanBuild()
 {
@@ -226,6 +272,7 @@ static bool omegaVulkanBuild()
 	f12.timelineSemaphore = VK_TRUE;
 	VkPhysicalDeviceFeatures2 f2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12 };
 	f2.features.shaderInt64 = VK_TRUE;
+	omegaVulkanOptional(&f12, &f2);
 	VkDeviceCreateInfo di{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f2 };
 	di.queueCreateInfoCount = 1;
 	di.pQueueCreateInfos = &qi;
@@ -461,6 +508,26 @@ void omegaVulkanFree(OmegaVulkanBuffer *buffer)
 
 //-------------------------------------------------------------------------------------------
 
+size_t omegaVulkanMemoryBudget()
+{
+	VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT };
+	VkPhysicalDeviceMemoryProperties2 p{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 };
+	const bool isKnown = omegaVulkanHasExtension(g_vulkan.physicalDevice, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+	p.pNext = (isKnown) ? &budget : nullptr;
+	vkGetPhysicalDeviceMemoryProperties2(g_vulkan.physicalDevice, &p);
+	VkDeviceSize most = 0;
+	for(uint32_t i = 0; i < p.memoryProperties.memoryHeapCount; i++)
+	{
+		if(p.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+		{
+			most = (std::max)(most, (isKnown) ? budget.heapBudget[i] : ((p.memoryProperties.memoryHeaps[i].size / 4) * 3));
+		}
+	}
+	return static_cast<size_t>(most);
+}
+
+//-------------------------------------------------------------------------------------------
+
 size_t omegaVulkanMemoryUsed()
 {
 	size_t used = 0;
@@ -481,7 +548,8 @@ size_t omegaVulkanMemoryUsed()
 // Pipelines
 //-------------------------------------------------------------------------------------------
 
-bool omegaVulkanMakePipeline(const char *name, int noBuffers, uint32_t noConstantBytes, uint32_t subgroupSize, OmegaVulkanPipeline *pipeline)
+bool omegaVulkanMakePipeline(const char *name, int noBuffers, uint32_t noConstantBytes, uint32_t subgroupSize, OmegaVulkanPipeline *pipeline,
+	const std::vector<int32_t>& constants)
 {
 	const QByteArray code = omegaVulkanCompile(name);
 	if(code.isEmpty())
@@ -514,6 +582,12 @@ bool omegaVulkanMakePipeline(const char *name, int noBuffers, uint32_t noConstan
 	mi.pCode = reinterpret_cast<const uint32_t *>(code.constData());
 	VkPipelineShaderStageRequiredSubgroupSizeCreateInfo ri{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO };
 	ri.requiredSubgroupSize = subgroupSize;
+	std::vector<VkSpecializationMapEntry> entries(constants.size());
+	for(size_t i = 0; i < constants.size(); i++)
+	{
+		entries[i] = VkSpecializationMapEntry{ static_cast<uint32_t>(i), static_cast<uint32_t>(i * sizeof(int32_t)), sizeof(int32_t) };
+	}
+	const VkSpecializationInfo special{ static_cast<uint32_t>(entries.size()), entries.data(), constants.size() * sizeof(int32_t), constants.data() };
 	VkShaderModule module = VK_NULL_HANDLE;
 	bool res = false;
 
@@ -528,6 +602,7 @@ bool omegaVulkanMakePipeline(const char *name, int noBuffers, uint32_t noConstan
 		pi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
 		pi.stage.module = module;
 		pi.stage.pName = "main";
+		pi.stage.pSpecializationInfo = (constants.empty()) ? nullptr : &special;
 		pi.layout = pipeline->layout;
 		res = (vkCreateComputePipelines(device, g_vulkan.pipelineCache, 1, &pi, nullptr, &pipeline->pipeline) == VK_SUCCESS);
 	}

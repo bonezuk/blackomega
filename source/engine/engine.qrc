@@ -25,5 +25,16 @@
         <file>resource/vulkan/firOctaveMultiply.comp</file>
         <file>resource/vulkan/firOverlapAdd.comp</file>
         <file>resource/vulkan/firOverlapAddComplex.comp</file>
+        <file>resource/vulkan/sdmCommon.glsl</file>
+        <file>resource/vulkan/sdmStep.glsl</file>
+        <file>resource/vulkan/sdmIntegrator.glsl</file>
+        <file>resource/vulkan/sdmSplice.glsl</file>
+        <file>resource/vulkan/sdmPartialSums.comp</file>
+        <file>resource/vulkan/sdmRun.comp</file>
+        <file>resource/vulkan/sdmFindSplices.comp</file>
+        <file>resource/vulkan/sdmPack.comp</file>
+        <file>resource/vulkan/sdmTestStep.comp</file>
+        <file>resource/vulkan/sdmTestFirstIntegrator.comp</file>
+        <file>resource/vulkan/sdmTestSpliceFilter.comp</file>
     </qresource>
 </RCC>

@@ -10,6 +10,7 @@
 #include "engine/inc/FIRConvolutionAddOverlapVulkan.h"
 #include "engine/inc/OmegaVulkanCommon.h"
 #include "engine/inc/OmegaVulkanStore.h"
+#include "engine/inc/SDMTrellisVulkan.h"
 #if defined(OMEGA_CUDA)
 #include "engine/inc/OmegaCUDACommon.h"
 #endif
@@ -258,6 +259,7 @@ static void omegaVulkanPrepare(bool isForced)
 	}
 	// Our own shaders: made with the pipelines of each part of the engine.
 	FIRConvAddOverlapVulkan_IsAvailable();
+	isSDMTrellisVulkanAvailable();
 
 	const QList<QByteArray> keys = g_shaderStore->takeRemake();
 	for(const QByteArray& key : keys)
