@@ -264,6 +264,13 @@ static void firVulkanRebindFFT(FIRVulkanFFT *fft, VkBuffer real, VkBuffer bins)
 	fft->real = real;
 	fft->bins = bins;
 	VkFFTApplication &app = fft->app;
+	// A run of the filter that held this plan last may have left the configuration's input
+	// pointing at one of that filter's launch buffers, in its plan set, which is gone now:
+	// VkFFTAppend re-points app.configuration.inputBuffer at launchParams->inputBuffer and
+	// keeps it. Point it back at this plan's own handles, so the rebind above is the one the
+	// next append reads through.
+	app.configuration.inputBuffer = &fft->real;
+	app.configuration.buffer = &fft->bins;
 	if(!app.configuration.makeInversePlanOnly && app.localFFTPlan != nullptr)
 	{
 		for(pfUINT i = 0; i < app.configuration.FFTdim; i++)
