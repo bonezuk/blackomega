@@ -2,7 +2,7 @@
 
 ## STATE
 
-- Step 3 done (gate C 43/43 with the validation layer and nothing for SYNC-HAZARD or VUID; the check proven on by taking out the toDevice barrier: 221 SYNC-HAZARD-READ-AFTER-WRITE and 85 WRITE-AFTER-WRITE, tests failing; restored, rebuilt, clean again), 2026-12-31. Next: step 4 — the kept shaders, speed_start with the driver shader cache off, three runs.
+- Step 4 done (the kept shaders: cold 712 ms, kept 268 and 230 ms, 0.38 and 0.32 of the cold, under the half the spec asks; the keep files written by OmegaVulkanShaders.prepare as the spec says), 2026-12-31. Next: step 5 — the optimised-build check, the speed_* tables as version A, and the copy in build/vksdm/best.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the two FIR tasks.
 - Gate counts: B 22/22 at step 0 and step 2; A1 40/40 and A2 21/21 and D 20 of 20 at step 2; C 43/43 clean at step 3, proven on by the barrier removal.
@@ -46,3 +46,10 @@
 - build/vksdm/set/vk_layer_settings.txt as the spec gives it. Gate C on the step-2 build: 43 tests passed (the A1 filter minus the exclusions plus the findSplice tests), and nothing for SYNC-HAZARD or VUID — no message to fix, so nothing to commit before the proof.
 - The proof: the omegaVulkanBarrier(commands) at the end of SDMVulkanBlockData::toDevice commented out, rebuilt, gate C again: 221 SYNC-HAZARD-READ-AFTER-WRITE and 85 SYNC-HAZARD-WRITE-AFTER-WRITE, and five tests failing with it (calcFirstIntegratorDSD128, packBytesLSB, packBytesMSB, packByBlock, inputFromFreedFilter among them) — the race is real, not only reported. Far more than the Mac's 8: this driver's syncval sees more of the same hazard.
 - git restore of the file, rebuilt, gate C again: 43/43, nothing printed. The settings file is read.
+
+### Step 4 - the kept shaders (2026-12-31)
+
+- The keep folder is ~/.config/Tiger-Eye-Test/vulkan (printed by OmegaVulkanShaders.speed_start), warm from the FIR tasks when this step began.
+- Run 1 with shaders-*.bin and driver-*.bin deleted and __GL_SHADER_DISK_CACHE=0: BENCH start trellis_ms=712. Runs 2 and 3 with nothing deleted: 706 and 655 — no better, because nothing had written the files: with the driver disk cache off the trellis start alone saves nothing, as the spec says.
+- OmegaVulkanShaders.prepare once after: it wrote driver-10de-1e81.bin (287015 B) and shaders-10de-1e81.bin (268719 B).
+- With everything kept, twice: 268 and 230 ms — 0.38 and 0.32 of the first 712, less than the half the spec asks. The Mac's figures: 0.127 s, then 0.021 s twice; this machine's CPU is older, so both ends are slower, the ratio is what counts.
