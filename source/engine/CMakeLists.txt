@@ -162,6 +162,10 @@ function(omega_fetch_fftwf)
     set(ENABLE_LONG_DOUBLE    OFF)
     set(ENABLE_QUAD_PRECISION OFF)
     set(ENABLE_THREADS        OFF)   # the engine never calls fftwf_init_threads
+    # FFTW builds its threads library whenever Threads_FOUND is set, whatever
+    # ENABLE_THREADS says, and OmegaEnviroment.cmake finds Threads project wide.
+    # Shadow it here, or fftw3f_threads is built (and fails to link with MSVC).
+    set(Threads_FOUND         FALSE)
     set(BUILD_TESTS           OFF)
     set(DISABLE_FORTRAN       ON)
     # x86 single precision SIMD codelets (ENABLE_SSE is the single precision

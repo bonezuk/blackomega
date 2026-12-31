@@ -123,7 +123,7 @@ struct FIRVulkanFFT
 static std::unique_ptr<FIRVulkanFFT> firVulkanMakeFFT(int n, int noBatch, bool isInverse, VkBuffer real, VkBuffer bins, int noIn = 0, bool isKept = true, bool split = false)
 {
 	OmegaVulkan *v = omegaVulkan();
-	const QByteArray key = "fft " + QByteArray::number(n) + " " + QByteArray::number(noBatch) + ((isInverse) ? " inverse " : " forward ") + QByteArray::number(noIn) + ((split) ? " split" : QByteArray());
+	const QByteArray key = "fft " + QByteArray::number(n) + " " + QByteArray::number(noBatch) + ((isInverse) ? " inverse " : " forward ") + QByteArray::number(noIn) + ((split) ? QByteArray(" split") : QByteArray());
 	QByteArray code = (isKept) ? omegaVulkanFindShader(key) : QByteArray();
 	std::unique_ptr<FIRVulkanFFT> fft(new FIRVulkanFFT());
 	const uint64_t noBins = (static_cast<uint64_t>(n) / 2) + 1;

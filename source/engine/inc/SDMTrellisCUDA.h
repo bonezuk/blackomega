@@ -125,6 +125,7 @@ ENGINE_EXPORT int sdmTrellisCUDAQueryBlockDimensions_V2(int noChannels, bool is3
 
 ENGINE_EXPORT int sdmTrellisCUDACalcBlockSize(SDMTrellisBlockDataCUDA *pBTrellis, int noSamples);
 ENGINE_EXPORT int sdmTrellisCUDABlockOutputSize(SDMTrellisBlockDataCUDA *pBTrellis, int idx);
+ENGINE_EXPORT int sdmTrellisCUDABlockOuputSize(SDMTrellisBlockDataCUDA *pBTrellis);
 
 ENGINE_EXPORT void freeSDMTrellisCUDABlockOutput(SDMTrellisBlockOutputCUDA *pOutput);
 ENGINE_EXPORT SDMTrellisBlockOutputCUDA *allocateSDMTrellisCUDABlockOuput(SDMTrellisBlockDataCUDA *pBTrellis, bool isDevice);

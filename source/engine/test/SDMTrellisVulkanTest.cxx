@@ -1994,12 +1994,12 @@ TEST_F(SDMTrellisVulkanTest, invalidArguments)
 	block->trellis.order = 9;
 
 	// Input and output that are too small.
-	SDMVulkanInputPtr small(allocateSDMTrellisVulkanInput((1 << 16) - 1));
-	ASSERT_TRUE(small != nullptr);
-	EXPECT_FALSE(runSDMTrellisVulkan(block, small.get(), vulkan.output.get(), 2, c_low));
-	EXPECT_FALSE(sdmTrellisVulkanCopyToInput(small.get(), pcm.data(), 0, pcm.size()));
-	EXPECT_FALSE(sdmTrellisVulkanCopyToInput(small.get(), pcm.data(), 1 << 16, 1));
-	EXPECT_FALSE(sdmTrellisVulkanCopyFIRToInput(small.get(), nullptr, 0, 1));
+	SDMVulkanInputPtr tooSmall(allocateSDMTrellisVulkanInput((1 << 16) - 1));
+	ASSERT_TRUE(tooSmall != nullptr);
+	EXPECT_FALSE(runSDMTrellisVulkan(block, tooSmall.get(), vulkan.output.get(), 2, c_low));
+	EXPECT_FALSE(sdmTrellisVulkanCopyToInput(tooSmall.get(), pcm.data(), 0, pcm.size()));
+	EXPECT_FALSE(sdmTrellisVulkanCopyToInput(tooSmall.get(), pcm.data(), 1 << 16, 1));
+	EXPECT_FALSE(sdmTrellisVulkanCopyFIRToInput(tooSmall.get(), nullptr, 0, 1));
 	EXPECT_TRUE(allocateSDMTrellisVulkanInput(0) == nullptr);
 	SDMVulkanRun other;
 	ASSERT_TRUE(other.init(64, std::vector<float>(1 << 14, 0.0f), 1 << 13));

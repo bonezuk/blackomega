@@ -1,5 +1,13 @@
 #include "remote/inc/KeyCodesContainer.h"
+#include <QtGlobal>
+// QMetaSequence::Iterable replaces QSequentialIterable (deprecated) from Qt 6.11.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
 #include <QMetaSequence>
+typedef QMetaSequence::Iterable KeyCodesIterable;
+#else
+#include <QSequentialIterable>
+typedef QSequentialIterable KeyCodesIterable;
+#endif
 
 //-------------------------------------------------------------------------------------------
 namespace omega
@@ -339,8 +347,8 @@ void KeyCodesContainer::copy(const QVariant& v)
 	if(!v.isNull() && v.isValid() && v.canConvert<QVariantList>())
 	{
 #if QT_VERSION >= 0x050000
-		QMetaSequence::Iterable iter = v.value<QMetaSequence::Iterable>();
-		for(QMetaSequence::Iterable::const_iterator ppI=iter.begin();ppI!=iter.end();ppI++)
+		KeyCodesIterable iter = v.value<KeyCodesIterable>();
+		for(KeyCodesIterable::const_iterator ppI=iter.begin();ppI!=iter.end();ppI++)
 		{
 			KeyCode k(*ppI);
 			if(!k.isEmpty())

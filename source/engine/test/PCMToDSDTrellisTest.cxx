@@ -33,18 +33,6 @@ using namespace omega;
 #if defined(OMEGA_CUDA)
 //-------------------------------------------------------------------------------------------
 
-// Defined in SDMTrellisCUDA.cu but not declared in its header: the guarded output
-// allocation of testPCMToDSDTrellisCodecRun needs its exact size.
-namespace omega
-{
-namespace engine
-{
-int sdmTrellisCUDABlockOuputSize(SDMTrellisBlockDataCUDA *pBTrellis);
-}
-}
-
-//-------------------------------------------------------------------------------------------
-
 void testPCMToDSDTrellisCodecRun(const int dsdTimes, engine::PCMToDSD::ComputeMethod computeMethod)
 {
 	const int c_trellisOrder = engine::PCMToDSDTrellis::c_defaultTrellisOrder;

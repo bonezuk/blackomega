@@ -158,12 +158,6 @@ int PCMToDSDTrellis::blocksPerInput() const
 #if defined(OMEGA_CUDA)
 //-------------------------------------------------------------------------------------------
 
-// Defined in SDMTrellisCUDA.cu but not declared in its header. The output allocator of
-// initSDMCUDA needs its exact value for the memory guard below.
-int sdmTrellisCUDABlockOuputSize(SDMTrellisBlockDataCUDA *pBTrellis);
-
-//-------------------------------------------------------------------------------------------
-
 bool PCMToDSDTrellis::initSDMCUDA()
 {
     SDMTrellisBlockDataCUDA trellisCPU;
