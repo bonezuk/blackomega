@@ -2,11 +2,11 @@
 
 ## STATE
 
-- Step 6 in progress: iteration 2 (double-buffered sample prefetch in sdmRun, spec idea 3) measured and reverted, no improvement, 2 iterations in a row without improvement, 2026-12-31. Next: iteration 3, the last one before step 7 — sample-load latency is not a lever (barrier-locked or already hidden), the next idea must cut work inside the step.
+- Step 6 done: iteration 3 (subgroupAny removal in sdmSelect, spec idea 4) measured and reverted, no improvement — 3 in a row, 2026-12-31. On to step 7. The search loop's votes are load-bearing: removing them for NP32 cost 8 %, an equivalent !subgroupAll form cost 3 %.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the two FIR tasks.
 - Gate counts: B 22/22 at step 0 and step 2; A1 40/40 and A2 21/21 and D 20 of 20 at step 2; C 43/43 clean at step 3, proven on by the barrier removal.
-- L: 1.02 (step 5's self-comparison, the two deciding lines deviated at most 0.0026). Best version: A, the start design, in build/vksdm/best; version B (the CUDA trellis shape) measured 2 to 4 times slower and undone. Iterations in a row without improvement: 2.
+- L: 1.02 (step 5's self-comparison, the two deciding lines deviated at most 0.0026). Best version: A, the start design, in build/vksdm/best; version B (the CUDA trellis shape) measured 2 to 4 times slower and undone. Iterations in a row without improvement: 3, so step 6 ends and step 7 is next.
 - Not run: MSVC, AMD, Intel.
 
 ## Iterations
@@ -15,6 +15,7 @@
 |---|------|----------------|----------------|--------|--------|
 | 1 | the search constants: a temporary counter, then tuned TRIES and steps | 0.9820, 0.9812 | 0.9775, 0.9758 | no improvement | "SDM trellis Vulkan iteration 1: search constants, no improvement" |
 | 2 | double-buffered sample prefetch in sdmRun, one barrier per batch | 0.9929, 0.9923 | 0.9872, 0.9872 | no improvement | "SDM trellis Vulkan iteration 2: sample prefetch, no improvement" |
+| 3 | subgroupAny removal in sdmSelect: NP32 drops the vote, missing is uniform there | 0.9718, 0.9695 | 0.9742, 0.9736 | no improvement | "SDM trellis Vulkan iteration 3: subgroupAny removal, no improvement" |
 
 ## Entries
 
@@ -81,3 +82,12 @@
 - Gates: A1 40/40. The change is in sdmRun.comp's loop, which A1 does not cover, so A2 ran too: 21/21, the CPU comparisons unchanged. A single speed_Trellis run before the protocol showed the deciding lines at about 1.00 (1226.1 and 640.9 against A's medians 1231 and 642); the 190.5 on paths=16 blocks=128 was a short-run artifact, the protocol put it at 0.9986.
 - compare.sh run 1, deciding lines: paths=16 blocks=1024 at 0.9929, 1 of 7 wins; paths=32 blocks=512 at 0.9872, 0 of 7. Run 2: 0.9923 and 0.9872, 0 and 0 of 7. Every line 0.9872 to 0.9995. No improvement: git diff into build/vksdm/v2.diff, git restore, rebuilt, git status --short prints nothing.
 - Learned: the sample-load latency is not a lever. Either the controlBarrier waits for the in-flight load that feeds the shared store — then the stall only moves from the batch barrier to the first barrier inside the steps — or the latency was already hidden by the other warps; both readings fit the flat result, and the extra branch, index and buffer flip cost the uniform 1 %. Software pipelining through shared memory plus controlBarrier cannot hide a load here. The next idea must cut work inside the step itself — instructions, votes or barriers the steps execute — not memory traffic around them.
+
+### Step 6, iteration 3 - the subgroupAny removal (2026-12-31)
+
+- Idea, spec idea 4: "subgroupAny in sdmSelect: each lane has the ballots of both trellises, so it can work out itself if the other one is done." With 32 paths the one trellis is the whole subgroup: missing comes only from ballots and uniform arithmetic, so it is the same in every lane and the vote only repeats what each lane knows. The change was NP-specialised, as step 6.4 allows: NP32 runs "while(search.missing != 0)", NP16 keeps the vote — with sixteen paths the two trellises can sit at different thresholds, the vote is their rendezvous, and working the other trellis's missing out from the raw ballots would replace one vote with an and, popcount and compare chain that could put the NP16 deciding line below 0.99.
+- Gates: A1 40/40, A2 21/21 — the loops are semantically identical, the trip counts agree, only the generated code differs. The probe then showed the NP32 lines uniformly 7 to 8 % slower (225.3, 696.5, 724.9, 871.6 against A's 207.7, 644.4, 672.5, 814.1; ratios 0.92 to 0.93) while the NP16 lines stayed put. Removing the vote did not remove a cost, it added one.
+- The mechanism: subgroupAny's result is known uniform, so the driver can emit a uniform branch; a per-lane condition — even one that is semantically uniform — forces divergence-tracking codegen around the loop's subgroupBallots. The vote is not a cheap instruction that happens to be there, it is load-bearing.
+- A diagnostic with the equivalent single-loop condition !subgroupAll(missing == 0) (De Morgan, no duplicated body) probed 1.5 to 3 % faster than A's medians, but compare.sh interleaves A and B and cancels machine drift: run 1 measured 0.9669 to 0.9773 on every line, run 2 0.9668 to 0.9789, both 0 of 7 wins. The probe against historical medians had caught a fast machine-state window; only the interleaved protocol measures.
+- No improvement: git diff into build/vksdm/v3.diff, git restore, rebuilt, git status --short prints nothing.
+- Learned: the vote's form decides the loop's codegen: subgroupAny (version A) beats !subgroupAll by 3 %, which beats no vote by 8 %. Idea 4 is dead in every form — the NP16 derivation would carry the same per-lane-condition penalty. The search loop's ~14.5 votes per step are not a lever; they are what keeps the loop uniform. Step 6 ends here, three iterations in a row without improvement, and step 7 follows.
