@@ -4,12 +4,12 @@
 
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (sm_75), driver 620.85.02, nvcc 12.4.131, CUDA build OMEGA_USE_CUDA=ON, arch list holds 75.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists; the spec commit ef25efb is in this branch's history, aae5216 is an ancestor). Tree was clean at start.
-- Steps done: 0 (baseline), 1 (sm_75 functions in), 2 (tests in; the stop was lifted by the user's direction: harness fixed in a6154c0, gates adjusted for the 8 GB card, A 53/53, B 37/37 + 4 alone, all pass), 3 (benchmark: version 1 measured, harness validated), 4 iteration 2 (half a row per lane: improved, 1.0710/1.0711, wins 7/7 both). Next: step 4, iteration 3.
+- Steps done: 0 (baseline), 1 (sm_75 functions in), 2 (tests in; the stop was lifted by the user's direction: harness fixed in a6154c0, gates adjusted for the 8 GB card, A 53/53, B 37/37 + 4 alone, all pass), 3 (benchmark: version 1 measured, harness validated), 4 iteration 2 (half a row per lane: improved, 1.0710/1.0711, wins 7/7 both), 4 iteration 3 (s[3] from cState instead of shuffle: no improvement, 0.9744/0.9774). Next: step 4, iteration 4.
 - Gate baseline from here on: adjusted gate A 'SDMTrellisCUDATest.*:-*ComputeSpeed*:*runBlockTrellisDSD512*:*runBlockTrellisDSD1024*' (53 tests) and adjusted gate B 'OmegaCUDACommonTest.*:FIRConvolutionAddOverlapCUDA.*:PCMToDSD.*CUDA*:PCMToDSDTrellis.*CUDA*:-*profile*:*speed_*:*sineResidual*DSD1024*:*runCodecOnTrellis_DSD512*' (37 tests) plus the four sineResidual DSD1024 tests each alone. All must pass.
 - Baseline gate A: with the official filter, 30 OK, 3 FAILED, then segfault in runBlockTrellisDSD64_32Lane (run stops). Diagnostic minus ComputeSpeed and runBlockTrellis: 40 tests, 35 pass, 4 fail (calculateStateAndCostUsingTensorCoreFP32_32Lane/_64Lane, compareProcessRun, findSplice).
 - Baseline gate B: 42 tests, 17 pass, 25 fail: runCodecOnTrellis DSD64/128/256/512, all 20 sineResidual (the four DSD1024 ones fail in initInterleaved, memory-related, watch in step 2), failure_CUDA. No SKIPPED.
 - sm_86 machine code before: build/sm75/sm86_before.txt, 45 Function lines.
-- Best version: 2 (tree at the iteration 2 commit), Low 368.9M and High 167.4M DSD/sec (DSD256 V2, 32/64 lanes). Iterations run: 2, in a row without improvement: 0.
+- Best version: 2 (tree at the iteration 2 commit), Low 368.9M and High 167.4M DSD/sec (DSD256 V2, 32/64 lanes). Iterations run: 3, in a row without improvement: 1.
 - Not run: sm_80 and up, MSVC.
 
 ## Iterations
@@ -18,8 +18,17 @@
 |---|------|-----------|------------|--------|--------|
 | 1 | version 1: scalar state and cost, one row per lane (6 loads, 4 stores, 5 shuffles) | 1.0014 (self-check) | 1.0008 (self-check) | baseline, harness validated | CUDA sm_75 step 3: speed of version 1 |
 | 2 | half a row per lane: scalar FMA from the nonzero filterG terms, one float4 load and store per lane, one shuffle (the spec's given code) | 1.0710 (wins 7/7) | 1.0711 (wins 7/7) | improved | CUDA sm_75 iteration 2: half a row per lane, improved |
+| 3 | idea 3: odd lane reads s[3] from cState[idxA[0]-1] instead of __shfl_xor_sync (#else CalcStateWarp) | 0.9744 (wins 0/7) | 0.9774 (wins 0/7) | no improvement | CUDA sm_75 iteration 3: s[3] from cState instead of shuffle, no improvement |
 
 ## Entries
+
+### Iteration 3 - s[3] from cState instead of the shuffle (2026-12-31)
+
+- Idea (spec idea 3): in the #else kSDMTrellisCalcStateWarp, replace __shfl_xor_sync(0xffffffff, s.w, 1) with the direct shared read cState[idxA[0]-1] (bit-identical: odd lane tIdx reads cState[4*tIdx-1], the neighbour's s[3]; even lane keeps xSample). Reason, measured: the hot k-loop of kSDMTrellisRun_V2_32Lane has 34 SHFLs of 1368 instrs (cuobjdump -sass), and the CUDA docs footnote says Turing SHFL throughput is only 16/cycle/SM, so one shuffle looked like the scarce resource to remove.
+- SASS confirms the change landed: 1368→1344 instrs, SHFL 44→43; the shuffle became MOV R3, R16 (xSample default) plus @P0 LDS.U R3, [R30-0x4], predicated to odd lanes. No out-of-bounds read: cState[-1] at tIdx=0 reads harmless discarded shared bytes (cPath sits before cState).
+- Gate A: 53/53 pass. Pre-timing checks pass: TIGER_DEBUG_BUILD=OFF, engine FLAGS -O3/-O2, no -O0, no -DOMEGA_DEBUG, nvidia-smi 0 %.
+- compare.sh, A = version 2 (build/sm75/best), B = iteration 3: 32 lanes A=369813725.19 B=359640214.38 ratio=0.9744 wins=0/7; 64 lanes A=167660386.40 B=163866671.01 ratio=0.9774 wins=0/7. Both ~2.5 % slower: no improvement. Diff saved to build/sm75/v3.diff, source restored.
+- Learned: the state/cost region is NOT SHFL-throughput-bound - the bitonic sort's 30 SHFLs are a dependency chain (latency-bound), so the SHFL unit has spare throughput. Trading one shuffle for a second shared load per lane added MIO pressure to a shared-memory-bound kernel. Corollary: the promising direction is ideas that REMOVE shared-memory ops (idea 1: keep dMatrix[row<<3] in a register instead of store+readback) or cut the sort's work.
 
 ### Iteration 2 - half a row per lane (2026-12-31)
 
