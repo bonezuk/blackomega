@@ -392,7 +392,8 @@ struct FIRVulkanFilter
 					// are used in turn, so the inverse output of the call before is
 					// still there for the overlap-add of this one to read its tail.
 	OmegaVulkanBuffer Xh;	// maxBatch * (N / 2 + 2) floats: octave upscale, its spectrum
-	OmegaVulkanBuffer X;	// maxBatch * (N + 2) floats: with real transforms, the spectrum
+	OmegaVulkanBuffer X;	// maxBatch * (N + 2) floats: with real transforms, the spectrum;
+				// made on the first use of the real path, the complex ones never need it
 	int packedIdx = 0;	// the half of the y pair this call writes, flipped after each one
 	int prevNoBlocks = 0;	// blocks of the call before, 0 before the first: its tail is at
 				// (prevNoBlocks - 1) * N, or nowhere, the buffer then zeroed
@@ -460,6 +461,18 @@ static uint64_t firVulkanSubmit(FIRVulkanFilter *filter, VkCommandBuffer command
 // The FFTs of one batch size, made on first use. Like the cuFFT plan sets: at most 8, and when
 // full the newest is given up, after the GPU has finished with it.
 
+// X, the spectrum of the real transforms, is made on the first use of the real path: the complex
+// transforms, which is all the player runs, never touch it, and a filter of the player then does
+// not carry it. BytesPerBlock does not count it.
+static bool firVulkanEnsureX(FIRVulkanFilter *filter, FIRConvAddOverlapVulkan_Data *data)
+{
+	if(filter->X.buffer != VK_NULL_HANDLE)
+	{
+		return true;
+	}
+	return omegaVulkanAllocate(static_cast<size_t>(data->maxBatch) * (data->N + 2) * sizeof(float), e_vulkanDevice, &filter->X);
+}
+
 static FIRVulkanPlanSet *firVulkanPlanSet(FIRConvAddOverlapVulkan_Data *data, int noBatch, bool isOctave, VkBuffer source)
 {
 	FIRVulkanFilter *filter = static_cast<FIRVulkanFilter *>(data->impl);
@@ -510,6 +523,11 @@ static FIRVulkanPlanSet *firVulkanPlanSet(FIRConvAddOverlapVulkan_Data *data, in
 			set->inverseSplit = split;
 		}
 		return (set->forward && set->inverse[0] && set->inverse[1]) ? set : nullptr;
+	}
+	// The real path's plans bind X: make it here, on the first use of the real path.
+	if(!firVulkanEnsureX(filter, data))
+	{
+		return nullptr;
 	}
 	for(int h = 0; h < 2; h++)
 	{
@@ -819,7 +837,6 @@ static bool firVulkanSetUp(const double *firCoeff, FIRConvAddOverlapVulkan_Data 
 		&& omegaVulkanAllocate(noBatch * N * size, e_vulkanDevice, &filter->packed[0])
 		&& omegaVulkanAllocate(noBatch * N * size, e_vulkanDevice, &filter->packed[1])
 		&& omegaVulkanAllocate(noBatch * ((N / 2) + 2) * size, e_vulkanDevice, &filter->Xh)
-		&& omegaVulkanAllocate(noBatch * (N + 2) * size, e_vulkanDevice, &filter->X)
 		&& omegaVulkanAllocate((N + 2 + noG) * size, e_vulkanUpload, &upload)
 		&& vkCreateCommandPool(v->device, &ci, nullptr, &filter->pool) == VK_SUCCESS;
 	if(res)
@@ -977,11 +994,12 @@ bool FIRConvAddOverlapVulkan_CopyToHost(const FIRConvVulkanBuffer *buffer, float
 
 size_t FIRConvAddOverlapVulkan_BytesPerBlock(int firSize, int outputSize)
 {
-	// in, out and copy L each, the two halves of the y pair N each, X N, Xh N / 2, and VkFFT's
-	// own buffers 1.5 N.
+	// in, out and copy L each, the two halves of the y pair N each, Xh N / 2, and VkFFT's
+	// own buffers 1.5 N. X, the spectrum of the real transforms, is not counted: the complex
+	// transforms, all the player runs, never make it, and it is made on their first plain use.
 	const size_t L = (outputSize > 0) ? static_cast<size_t>(outputSize) : 0;
 	const size_t N = (L > 0) ? (static_cast<size_t>(firSize) + L - 1) : 0;
-	return sizeof(float) * ((3 * L) + (5 * N));
+	return sizeof(float) * ((3 * L) + (4 * N));
 }
 
 //-------------------------------------------------------------------------------------------

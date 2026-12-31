@@ -2,11 +2,11 @@
 
 ## STATE
 
-- Iteration 5 done (no tail copy, the inverse outputs of two calls kept in turn in the y pair, improved), 2026-12-31. Next: step 2 continues, iteration 6: pick the idea with the largest expected gain from the ideas list (spec lines 162 to 190); of the list, "G interleaved so each lane reads one vec4" (line 181) is untried, the first-step-of-the-inverse idea (line 165) is done by iteration 3's A/B split, and the tail-copy idea (line 177) is done by iteration 5.
+- Iteration 6 done (lazy X, the real path's spectrum buffer made on its first use, BytesPerBlock 3 L + 5 N to 3 L + 4 N, improved), 2026-12-31. Next: step 2 continues, iteration 7: pick the idea with the largest expected gain from the ideas list (spec lines 162 to 190), re-ordered by the measurements as line 164 allows. Of the list, the memory idea (lines 185 to 188) is done by iteration 6; "G interleaved so each lane reads one vec4" (line 181) was ruled out by analysis before implementing, the multiply shader reads each G element exactly once, already coalesced, at about 86 % of peak bandwidth, so a vec4 G cannot move fewer bytes (the iteration-4 lesson); what is left untried is groups of 64 or 128 per shader on its own (line 174) and specialization constants for N, L and M (lines 179 and 180), and new ideas may be added from the per-part times.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the FIRVulkanConv task.
-- Gate counts: A 22/22 and D 20 of 20 after iteration 5; C 22/22 with the validation layer, nothing printed for SYNC-HAZARD or VUID; B not run in this task yet, it comes with step 4.
-- Best version: iteration 5, no tail copy via two inverse-output buffers, copied to build/vkshader/best. Its two "all" times (the two compare.sh runs): 0.0558 and 0.0559 ms at 6 stages batch 8, 1.0001 and 1.0006 ms at 10 stages batch 2. Iterations in a row without improvement: 0 (iteration 4 broke the streak of 1, iteration 5 improved).
+- Gate counts: A 22/22 and D 20 of 20 after iteration 6; C 22/22 with the validation layer, nothing printed for SYNC-HAZARD or VUID; B not run in this task yet, it comes with step 4.
+- Best version: iteration 6, lazy X, copied to build/vkshader/best. Its two "all" times (the two compare.sh runs): 0.0559 and 0.0559 ms at 6 stages batch 8, 0.9967 and 0.9971 ms at 10 stages batch 2. Iterations in a row without improvement: 0 (iteration 6 improved).
 - Not run: MSVC, AMD, Intel.
 
 ## Iterations
@@ -18,6 +18,7 @@
 | 3 | the complex inverse split by N: one Q-point plan run twice over the A and B halves from N = 524288 up, the N/2-point in-place plan below | 0.9965, 0.9965 | 1.0853, 1.0850 | improved | "FIR Vulkan shaders iteration 3: the inverse split by N, improved" |
 | 4 | firOverlapAddComplex.comp as vec4: four samples per lane, one contiguous vec4 store, dispatch width L / 4 | 1.0000, 1.0000 | 1.0012, 1.0014 | no improvement | "FIR Vulkan shaders iteration 4: vec4 overlap, no improvement" |
 | 5 | no tail copy: the two inverse-output buffers taken in turn, the tail of the call before read from the other half, the overlap dispatch one row shorter | 1.0054, 1.0054 | 1.0600, 1.0607 | improved | "FIR Vulkan shaders iteration 5: no tail copy via two inverse-output buffers, improved" |
+| 6 | lazy X: the real path's spectrum buffer made on its first use of the real path, BytesPerBlock 3 L + 5 N to 3 L + 4 N | 1.0000, 1.0000 | 1.0036, 1.0037 | improved | "FIR Vulkan shaders iteration 6: lazy X, improved" |
 
 ## Entries
 
@@ -86,3 +87,13 @@
 - Gate C: 22/22, no line with SYNC-HAZARD or VUID. The build copied to build/vkshader/best, ldd shows its own libengine.so there.
 - Dead code removed in the same change: the tail buffers, tailIdx, the noTail allocation and the tail row of the dispatch are gone; nothing else became unused, both inverse paths and both overlap shaders are still used.
 - Learned: the tail copy was one extra row of a bandwidth-bound kernel plus two buffers of M - 1 floats and their zero fills; removing it is worth about 6 % at 10 stages and about 0.5 % at 6 stages, and it also removes the last per-call state that could disagree with the GPU (the copy ran in the same dispatch, so it never did, but the design is simpler without it). The in-order single queue is what makes two halves enough even with c_noRuns = 3: the overlap-add of the call before has drained before the pack of this one begins.
+
+### Iteration 6 - lazy X, the real path's spectrum buffer (2026-12-31)
+
+- Idea from the spec's list, lines 185 to 188, re-read after iteration 5: the idea names packed and H, but packed is now the y pair, which the complex path needs (the product, then its in-place inverse), and H is per filter, N + 2 floats, not per batch, so it never entered BytesPerBlock. What is left is X, maxBatch * (N + 2) floats, the spectrum of the real transforms: the complex transforms, which is all the player runs, never touch it, and it was allocated eagerly at init for every filter.
+- Design: X is made on the first use of the real path, in firVulkanEnsureX at the top of the real branch of firVulkanPlanSet, where the plans that bind it are made; the eager allocation came out of firVulkanSetUp. omegaVulkanFree is a no-op on an unallocated buffer and the field defaults to VK_NULL_HANDLE, so Free and the budget test needed no change; the budget test derives B from BytesPerBlock itself. The complex branch never calls it. No VkFFT configuration or key text changed and no shader text changed, so c_vulkanShaderVersion stayed at 3.
+- BytesPerBlock: 3 L + 5 N to 3 L + 4 N, minus 15.4 % at the player's sizes, past the 10 % the idea asks for. The comment says why X is not counted.
+- Gates: optimised-build check passed (O2/O3, no O0, no OMEGA_DEBUG), A 22/22, D 20 of 20. compare.sh twice against build/vkshader/best: all ratios 1.0000 and 1.0000 (6st b8, wins 1 of 9) and 1.0036 and 1.0037 (10st b2, wins 9 of 9 each); ours 1.0000 and 1.0046. The idea's own criterion, not the 1.01 rule: both "all" ratios at least 0.995 and BytesPerBlock lowered by 10 %. Met, so an improvement.
+- nvidia-smi check, lines 187 and 188, with a small program at L = 2097152 against both builds, batch 1 and 4: the init delta fell by exactly one X per batch (145 to 129 MiB at batch 1, 409 to 345 at batch 4, the 16 MiB slope difference); a complex call allocates nothing (+0 MiB); a plain call now makes X itself (+210 MiB where the iteration-5 build, X already there, added +194 MiB of plan scratch alone); BytesPerBlock printed 104 to 88 MiB.
+- Gate C: 22/22, no line with SYNC-HAZARD or VUID. The build copied to build/vkshader/best, ldd shows its own libengine.so there, 0 not found.
+- Learned: a buffer only one path uses must be made by that path, not by the init every filter pays for; the per-batch slope of the init delta between two builds is the direct measurement of what the formula claims. The complex path is what the player runs, so the formula should count only what it touches.
