@@ -2,11 +2,11 @@
 
 ## STATE
 
-- Iteration 1 done (complex transforms, improved), 2026-12-31. Next: step 2 continues, iteration 2: pick the idea with the largest expected gain from the ideas list (spec lines 162 to 190).
+- Iteration 2 done (barriers after VkFFTAppend, no improvement), 2026-12-31. Next: step 2 continues, iteration 3: pick the idea with the largest expected gain from the ideas list (spec lines 162 to 190).
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the FIRVulkanConv task.
 - Gate counts: A 22/22 and D 20 of 20 after iteration 1; C 22/22 with the validation layer, nothing printed for SYNC-HAZARD or VUID; B not run in this task yet, it comes with step 3.
-- Best version: iteration 1, the complex transforms, copied to build/vkshader/best. Its two "all" times (the two compare.sh runs): 0.0562 and 0.0564 ms at 6 stages batch 8, 1.1374 and 1.1378 ms at 10 stages batch 2. Iterations in a row without improvement: 0.
+- Best version: iteration 1, the complex transforms, copied to build/vkshader/best. Its two "all" times (the two compare.sh runs): 0.0562 and 0.0564 ms at 6 stages batch 8, 1.1374 and 1.1378 ms at 10 stages batch 2. Iterations in a row without improvement: 1.
 - Not run: MSVC, AMD, Intel.
 
 ## Iterations
@@ -14,6 +14,7 @@
 | n | idea | all ratio 6st b8 | all ratio 10st b2 | result | commit |
 |---|------|------------------|-------------------|--------|--------|
 | 1 | complex transforms: N/4-point complex forward with zero padding, firOctaveMultiply, N/2-point in-place inverse | 1.308, 1.309 | 1.338, 1.338 | improved | "FIR Vulkan shaders iteration 1: complex transforms, improved" |
+| 2 | the barrier after each VkFFTAppend removed, VkFFT ends with one of its own | 1.000, 1.000 | 1.000, 1.000 | no improvement | "FIR Vulkan shaders iteration 2: barriers after VkFFTAppend, no improvement" |
 
 ## Entries
 
@@ -42,3 +43,10 @@
 - Gate C: 22/22, no line with SYNC-HAZARD or VUID. The build copied to build/vkshader/best, ldd shows its own libengine.so there.
 - The real path stays for plain mode and N not a power of 2, so no shader or plan was deleted; firVulkanIsComplex was not widened.
 - Learned: a pooled plan's key must hold every configuration input the sizes depend on, noIn here; the exactly-2-MiB signature means plan churn, so look at who makes and destroys plans before looking at buffers.
+
+### Iteration 2 - the barriers after VkFFTAppend (2026-12-31)
+
+- Idea from the spec's list: VkFFT seems to end with a barrier of its own, so the omegaVulkanBarrier after each VkFFTAppend may be one too many. Read the VkFFT source (build/.../_deps/vkfft-src/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_RunApp.h): every dispatch of VkFFTAppend is followed by VkFFTSync, which is a COMPUTE to COMPUTE barrier with SHADER_WRITE to SHADER_READ|WRITE, the last dispatch included; ours is COMPUTE|TRANSFER and a superset of it. So both barriers were indeed redundant; the run has no transfer commands of its own.
+- Removed both, gates A 22/22 and D 20 of 20 passed. compare.sh twice: all ratios 1.0000 and 1.0000 (6st b8) and 1.0004 and 1.0004 (10st b2), wins 3 to 7 of 9. No improvement: the barrier after an append costs nothing, because VkFFT's own last barrier has already drained the pipeline.
+- Diff kept as build/vkshader/v2.diff, the cxx restored, git status clean but the log.
+- Learned: a barrier that only repeats what the previous library already did is free to remove but also free to keep; it is not a source of time here. The times are in the dispatches, not in the ordering.
