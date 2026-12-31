@@ -2857,3 +2857,88 @@ TEST_F(SDMTrellisCUDATest, virbertiComputeSpeedScalingDSD64_V2_32Lane)
 }
 
 //-------------------------------------------------------------------------------------------
+
+/* The state and cost step on its own, on many random states and with the filter of every DSD rate,
+   against the matrix products worked out in double precision. */
+
+void testStateAndCostRandom(bool is32Lane)
+{
+    constexpr int c_noTrials = 50;
+    constexpr double c_tolerance = 0.00001;
+    const int noRows = (is32Lane) ? 16 : 32;
+    double worst = 0.0;
+
+    SDMTrellisDataCUDA *pTrellisGPU = sdmTrellisAllocateCUDA();
+    ASSERT_TRUE(pTrellisGPU != nullptr);
+    common::Random *random = common::Random::instance();
+    random->seed(1234u);
+
+    for(int rate = 64; rate <= 1024; rate <<= 1)
+    {
+        for(int trial = 0; trial < c_noTrials; trial++)
+        {
+            SDMTrellisDataCUDA in, out;
+            memset(&out, 0, sizeof(SDMTrellisDataCUDA));
+            ASSERT_TRUE(initSDMTrellisCUDA(rate, 9, false, &in));
+            for(int r = 0; r < noRows; r++)
+            {
+                in.cost[r] = static_cast<float>(random->randomReal1());
+                for(int c = 0; c < 8; c++)
+                {
+                    in.states[0][r][c] = static_cast<float>((random->randomReal1() * 2.0) - 1.0);
+                }
+            }
+            in.noCandidates = noRows;
+            const float x = static_cast<float>(random->randomReal1() - 0.5);
+
+            ASSERT_TRUE(sdmTrellisCopyDataCUDA(&in, pTrellisGPU));
+            testSDMTrellisCalcStateAndCostCUDAFP32(pTrellisGPU, x, is32Lane);
+            ASSERT_TRUE(sdmTrellisCopyDataCUDA(pTrellisGPU, &out));
+
+            for(int r = 0; r < noRows; r++)
+            {
+                double d[8];
+                double v = static_cast<double>(x);
+                for(int c = 0; c < 8; c++)
+                {
+                    d[c] = (c == 0) ? static_cast<double>(x) : 0.0;
+                    for(int k = 0; k < 8; k++)
+                    {
+                        d[c] += static_cast<double>(in.states[0][r][k]) * static_cast<double>(in.filterG[k][c]);
+                    }
+                    v += d[c] * static_cast<double>(in.filterA[c][0]);
+                }
+                for(int j = 0; j < 2; j++)
+                {
+                    const int candidate = (r << 1) + j;
+                    const double y = (j == 0) ? 1.0 : -1.0;
+                    const double cost = static_cast<double>(in.cost[r]) + ((v + y) * (v + y));
+                    double diff = fabs(static_cast<double>(out.cost[candidate]) - cost);
+                    for(int c = 0; c < 8; c++)
+                    {
+                        const double state = d[c] + ((c == 0) ? y : 0.0);
+                        diff = fmax(diff, fabs(static_cast<double>(out.states[1][candidate][c]) - state));
+                    }
+                    ASSERT_LT(diff, c_tolerance) << "rate " << rate << " trial " << trial << " candidate " << candidate;
+                    worst = fmax(worst, diff);
+                }
+            }
+        }
+    }
+    fprintf(stdout, "State and cost, %d lanes: worst difference %.3e\n", (is32Lane) ? 32 : 64, worst);
+    sdmTrellisFreeStatesCUDA(pTrellisGPU);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, stateAndCostRandom_32Lane)
+{
+    testStateAndCostRandom(true);
+}
+
+//-------------------------------------------------------------------------------------------
+
+TEST_F(SDMTrellisCUDATest, stateAndCostRandom_64Lane)
+{
+    testStateAndCostRandom(false);
+}

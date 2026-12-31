@@ -269,19 +269,6 @@ __device__ __forceinline__ void kSDMTrellisMatrixCalcFP32_16x8x8(const float* __
 }
 
 //-------------------------------------------------------------------------------------------
-/* Column 0 of filterA, picked out per lane for the two columns this lane's C fragment
-   covers. With V = D * filterA, column 0 of V is the only part the cost needs, so each
-   lane only needs filterA[col][0] for its own fragment columns. Called once per block. */
-//-------------------------------------------------------------------------------------------
-
-__device__ __forceinline__ void kSDMTrellisFilterAColumn0(const float* __restrict__ filterA, const int* __restrict__ idxC,
-                                                          float& aC0, float& aC1)
-{
-    aC0 = filterA[(idxC[0] & 0x7) << 3];
-    aC1 = filterA[(idxC[1] & 0x7) << 3];
-}
-
-//-------------------------------------------------------------------------------------------
 
 __device__ void kSDMTrellisMMALayout_16x8x8(int* __restrict__ idxA, int* __restrict__ idxB, int* __restrict__ idxC)
 {
@@ -306,6 +293,103 @@ __device__ void kSDMTrellisMMALayout_16x8x8(int* __restrict__ idxA, int* __restr
     {
         idxB[i] = tvB(tIdx, i);
     }
+}
+
+//-------------------------------------------------------------------------------------------
+#else
+//-------------------------------------------------------------------------------------------
+
+/* Compute capability 7.5 (Turing). Its tensor cores do not take TF32, so D = cState * filterG
+   is worked out with ordinary arithmetic, from the few terms of filterG that are not zero (see
+   initSDMTrellisFilterG_CUDA). For columns 2q and 2q + 1 of a row s:
+
+     D[2q]     = s[2q - 1] + s[2q] + filterG[2q + 1][2q] * s[2q + 1]    (x in place of s[-1])
+     D[2q + 1] = s[2q] + s[2q + 1]
+
+   The lanes share the work exactly as in the m16n8k8 C-fragment, lane = 4g + q (see
+   kSDMTrellisCalcStateWarp), so everything above these functions is the same for both. */
+//-------------------------------------------------------------------------------------------
+
+// bHi[0] is the one coefficient of filterG that this lane needs, as the bits of a float.
+
+__device__ __forceinline__ void kSDMTrellisLoadBFragments(const float* __restrict__ filterB, const int* __restrict__ idxB,
+                                                          uint32_t* __restrict__ bHi, uint32_t* __restrict__ bLo)
+{
+    bHi[0] = __float_as_uint(filterB[idxB[0]]);
+    bHi[1] = 0;
+    bLo[0] = 0;
+    bLo[1] = 0;
+}
+
+//-------------------------------------------------------------------------------------------
+
+// The same arguments and the same D and dFrag as the tensor core version.
+
+__device__ __forceinline__ void kSDMTrellisMatrixCalcFP32_16x8x8(const float* __restrict__ A,
+                                                 const uint32_t* __restrict__ bHi, const uint32_t* __restrict__ bLo,
+                                                 float* __restrict__ D,
+                                                 const int* __restrict__ idxA, const int* __restrict__ idxC,
+                                                 const float xSample,
+                                                 float* __restrict__ dFrag)
+{
+    const float g = __uint_as_float(bHi[0]);
+    const bool isFirst = !(idxC[0] & 0x7);
+
+    // Row g of the warp's 16 rows, then row g + 8.
+    #pragma unroll
+    for(int i = 0; i < 2; i++)
+    {
+        const int c = i << 1;
+        const float before = (isFirst) ? xSample : A[idxA[c]];
+        const float s0 = A[idxA[c + 1]];
+        const float s1 = A[idxA[c + 1] + 1];
+
+        dFrag[c] = fmaf(g, s1, before + s0);
+        dFrag[c + 1] = s0 + s1;
+        D[idxC[c]] = dFrag[c];
+        D[idxC[c + 1]] = dFrag[c + 1];
+    }
+}
+
+//-------------------------------------------------------------------------------------------
+
+/* idxC: where this lane's four results go in D, as in the tensor core version.
+   idxA: for each of its two rows the state before column 2q (not read for q = 0) and that of
+   column 2q. idxB[0]: the coefficient filterG[2q + 1][2q]. */
+//-------------------------------------------------------------------------------------------
+
+__device__ void kSDMTrellisMMALayout_16x8x8(int* __restrict__ idxA, int* __restrict__ idxB, int* __restrict__ idxC)
+{
+    const int tIdx = threadIdx.x & 0x1f;
+    const int col = (tIdx & 0x3) << 1;
+
+    for(int i = 0; i < 2; i++)
+    {
+        const int c = i << 1;
+        const int first = (((tIdx >> 2) + (i << 3)) << 3) + col;
+        idxA[c] = (col) ? (first - 1) : first;
+        idxA[c + 1] = first;
+        idxC[c] = first;
+        idxC[c + 1] = first + 1;
+    }
+    idxB[0] = ((col + 1) << 3) + col;
+    idxB[1] = 0;
+}
+
+//-------------------------------------------------------------------------------------------
+#endif
+
+//-------------------------------------------------------------------------------------------
+/* Column 0 of filterA, picked out per lane for the two columns this lane's C fragment
+   covers. With V = D * filterA, column 0 of V is the only part the cost needs, so each
+   lane only needs filterA[col][0] for its own fragment columns. Called once per block. */
+//-------------------------------------------------------------------------------------------
+
+__device__ __forceinline__ void kSDMTrellisFilterAColumn0(const float* __restrict__ filterA, const int* __restrict__ idxC,
+                                                          float& aC0, float& aC1)
+{
+    aC0 = filterA[(idxC[0] & 0x7) << 3];
+    aC1 = filterA[(idxC[1] & 0x7) << 3];
 }
 
 //-------------------------------------------------------------------------------------------
@@ -426,59 +510,6 @@ __device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_64Lane(const flo
     __syncthreads();
 }
 
-//-------------------------------------------------------------------------------------------
-#else
-//-------------------------------------------------------------------------------------------
-
-__device__ __forceinline__ void kSDMTrellisLoadBFragments(const float *__restrict__ filterB, const int *__restrict__ idxB,
-    uint32_t *__restrict__ bHi, uint32_t *__restrict__ bLo)
-{}
-
-//-------------------------------------------------------------------------------------------
-
-__device__ void kSDMTrellisMMALayout_16x8x8(int *__restrict__ idxA, int *__restrict__ idxB, int *__restrict__ idxC)
-{}
-
-//-------------------------------------------------------------------------------------------
-
-__device__ __forceinline__ void kSDMTrellisFilterAColumn0(const float *__restrict__ filterA, const int *__restrict__ idxC,
-    float& aC0, float& aC1)
-{}
-
-//-------------------------------------------------------------------------------------------
-
-__device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_32Lane(const float *__restrict__ cState,
-    const uint32_t *__restrict__ bHiG, const uint32_t *__restrict__ bLoG,
-    const int *__restrict__ idxA, const int *__restrict__ idxC,
-    float *__restrict__ dMatrix, float *__restrict__ nStateA,
-    const float *__restrict__  cCost, float *__restrict__ nCost,
-    const float aC0, const float aC1, float xSample)
-{}
-
-//-------------------------------------------------------------------------------------------
-
-__device__ __forceinline__ float kSDMTrellisCalcStateAndCostNoSyncFP32_64Lane(const float *__restrict__ cState,
-    const uint32_t *__restrict__ bHiG, const uint32_t *__restrict__ bLoG,
-    const int *__restrict__ idxA, const int *__restrict__ idxC,
-    float *__restrict__ dMatrix,
-    const float *__restrict__  cCost, float *__restrict__ nCost,
-    const float aC0, const float aC1, float xSample)
-{
-    return 0.0f;
-}
-
-//-------------------------------------------------------------------------------------------
-
-__device__ __forceinline__ void kSDMTrellisCalcStateAndCostFP32_64Lane(const float *__restrict__ cState,
-    const uint32_t *__restrict__ bHiG, const uint32_t *__restrict__ bLoG,
-    const int *__restrict__ idxA, const int *__restrict__ idxC,
-    float *__restrict__ dMatrix, float *__restrict__ nStateA,
-    const float *__restrict__  cCost, float *__restrict__ nCost,
-    const float aC0, const float aC1, float xSample)
-{}
-
-//-------------------------------------------------------------------------------------------
-#endif
 //-------------------------------------------------------------------------------------------
 
 __device__ __forceinline__ uint32_t kOrderedIntegerFloat(float f)
@@ -2386,8 +2417,6 @@ __global__ void kSDMTrellisPack(const SDMTrellisBlockDataCUDA *pBlock, const SDM
 //-------------------------------------------------------------------------------------------
 // Supporting kernels for unit testing
 //-------------------------------------------------------------------------------------------
-#if defined(__OMEGA_CUDA_SM80)
-//-------------------------------------------------------------------------------------------
 
 __global__ void kSDMTrellisTestCalcStateAndCostFP32_32Lane(SDMTrellisDataCUDA *pTrellis, float xSample)
 {
@@ -2473,20 +2502,6 @@ __global__ void kSDMTrellisTestCalcStateAndCostFP32_64Lane(SDMTrellisDataCUDA *p
     pTrellis->cost[threadIdx.x] = nCost[threadIdx.x];
 }
 
-//-------------------------------------------------------------------------------------------
-#else
-//-------------------------------------------------------------------------------------------
-
-__global__ void kSDMTrellisTestCalcStateAndCostFP32_32Lane(SDMTrellisDataCUDA *pTrellis, float xSample)
-{}
-
-//-------------------------------------------------------------------------------------------
-
-__global__ void kSDMTrellisTestCalcStateAndCostFP32_64Lane(SDMTrellisDataCUDA *pTrellis, float xSample)
-{}
-
-//-------------------------------------------------------------------------------------------
-#endif
 //-------------------------------------------------------------------------------------------
 
 __global__ void kSDMTrellisTestRankSortPath(SDMTrellisDataCUDA *pTrellis, bool is32Lane)
