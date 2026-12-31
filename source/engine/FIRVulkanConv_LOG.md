@@ -2,10 +2,10 @@
 
 ## STATE
 
-- Step 2 done (right results on the GPU), 2026-12-31. Next: step 3, the validation layer, gate C.
+- Step 3 done (the validation layer), 2026-12-31. Next: step 4, the kept shaders and the start of the player.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341 (installed before step 0).
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the CUDA task.
-- Gate counts: B (existing FIR code) 66/66, unchanged from the baseline. A (OmegaVulkan*:FIRConvolutionAddOverlapVulkan.*:-*speed_*) 22/22, 0 skipped. Gate C not run yet: step 3.
+- Gate counts: B 66/66, A 22/22, C 22/22 with the layer and no SYNC-HAZARD or VUID messages. The barrier-out proof gave 1182 SYNC-HAZARD-READ-AFTER-WRITE, so the check is on.
 - Best speed so far: none, step 5 has not run.
 - Not run: MSVC, AMD, Intel.
 
@@ -37,3 +37,11 @@
 - Fix 2 (FIRConvolutionAddOverlapVulkan.cxx): finished VkFFT plans are pooled per (n, noBatch, isInverse), 4 per key. On take, real/bins are rebound and performBufferSetUpdate=1 is set on every axis of the plan's direction(s), so VkFFT rewrites the descriptor sets from the new handles at the next append (it clears the flag itself after; without this a pooled plan would write the OLD freed buffers - the engine's zeroed launch params never trip VkFFT's own pointer-comparison trigger). deleteVkFFT never frees user real/bins buffers, so pooling is safe. The pool is kept to the end on purpose (leaky static): its destructor would run after the Vulkan loader is gone and deleteVkFFT would segfault - the engine leaks the device the same way.
 - Result: freesItsMemory delta 0, exit 0. Gate A 22/22, gate B 66/66 unchanged. Largest ratio to the limit: 0.108 (largeSizes); others 0.040-0.082. Chain error: -121.10 dB (limit -110).
 - Learned: a static whose destructor calls into Vulkan must outlive the loader; VkFFT reads input/output handles at descriptor-update time, not append time.
+
+### Step 3 - the validation layer (2026-12-31)
+
+- Settings file written as the spec gives it: build/vkfir/set/vk_layer_settings.txt, the 4 khronos_validation lines (build/ is not in git).
+- Gate C, part 1: 22/22 pass with VK_LAYER_KHRONOS_validation, and the SYNC-HAZARD/VUID grep prints nothing - no messages to fix, no source change. The only layer output is one VALIDATION-SETTINGS warning that the spec's own "enables" line is deprecated; the spec says it is harmless, and the deprecated setting takes precedence, so sync validation is on.
+- Gate C, part 2, prove the check is on: took out the omegaVulkanBarrier(commands) at the end of firVulkanKernel and no other, built, ran gate C: 1182 SYNC-HAZARD-READ-AFTER-WRITE, every one "vkCmdDispatch(): READ_AFTER_WRITE ... reads VkBuffer ... previously written by another vkCmdDispatch" - exactly the missing barrier. The tests FAILED here rather than passing as on the Mac (1345 messages there): on this driver the race really corrupts the output, which is stronger proof. git restore + build, then gate C again: 22/22, no messages.
+- Learned: the first gate C run died with "Unknown C++ exception ... environments or event listeners" - that is the missing LD_LIBRARY_PATH (plugins dlopen()ed by bare name), not the layer; always run with it.
+- No code changed in this step, so the commit is the log only.
