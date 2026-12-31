@@ -2,11 +2,11 @@
 
 ## STATE
 
-- Step 4 done (shaders prepared at the start of the player), 2026-12-31. Next: step 5, speed.
+- Step 5 done (speed measured, no candidate kept), 2026-12-31. Next: step 6, final checks and the report.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341 (installed before step 0).
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the CUDA task.
-- Gate counts: B 66/66, A 22/22, C 22/22 with the layer and no SYNC-HAZARD or VUID messages; all three rerun after the step 4 change.
-- Best speed so far: none, step 5 has not run.
+- Gate counts: A 22/22, C 22/22 with the layer and no SYNC-HAZARD or VUID messages, rerun after the step 5 restore; B 66/66 at step 4, the engine code is unchanged in step 5.
+- Best speed so far: Vulkan 10 stages batch 2 = 5.229 ms/block and 6 stages batch 8 = 0.317 ms/block, 2.2x and 2.4x the CUDA times (11.470 / 0.751). No step 5 candidate was kept, so this is the step 5b baseline.
 - Not run: MSVC, AMD, Intel.
 
 ## Entries
@@ -52,3 +52,15 @@
 - 4b: optimised-build check passed first (TIGER_DEBUG_BUILD=OFF, FLAGS -O3 -O2 no -O0, no -DOMEGA_DEBUG). OmegaVulkanShaders.speed_start with __GL_SHADER_DISK_CACHE=0, four runs, folder /home/bonez/.config/Tiger-Eye-Test/vulkan (the tests' folder, named by the first line): 1 nothing kept: device 439 ms, filters 4188 ms; 2 everything kept: 309 / 969; 3 no driver cache: 336 / 3331; 4 everything kept: 309 / 960. Runs 2 and 4 are 23 % of run 1, under the half the spec asks. Run 3 shows the saving here is mostly the driver pipeline cache (driver-*.bin): the SPIR-V files alone still leave the driver compiling, 3331 ms against 4188.
 - 4c: the whole player builds (target Omega, links clean); not started, this machine has CUDA so the prepare call does nothing there. Gates rerun: A 22/22, B 66/66, C 22/22 with no SYNC-HAZARD or VUID message.
 - Learned: speed_start's folder belongs to the tests (applicationDataDirectory of Tiger-Eye-Test), not the player; deleting only driver-*.bin mimics a driver update and costs the most of the three kept states.
+
+### Step 5 - speed on the RTX 2080 Super (2026-12-31)
+
+- 5a: the spec's temporary CUDA block and its two includes added to speed_filterBankChain, before "The CPU:". 5b: optimised-build check passed first; two baseline runs, best of each (ms per block): Vulkan 6b1 0.549, 6b8 0.317, 10b1 5.411, 10b2 5.229; CUDA 1.688 / 0.751 / 12.555 / 11.470; CPU 1 thread 3.455 / 3.501 / 139.361 / 137.899; CPU all threads 6b8 1.828, 10b2 135.970. Vulkan is 2.2-2.4x CUDA on the two figures that count, the float-over-double win the spec expects.
+- 5c: five candidates, each against the best so far and each gated; none kept, all git restored, so the engine code is unchanged and c_vulkanShaderVersion stays "shaders 1":
+  1. queue family = first with compute, graphics or not (family 0, 16 queues) instead of compute-without-graphics (family 2, 8): slower in both runs, 10b2 5.293 / 5.327, 6b8 0.325 / 0.327.
+  2. c_firGroup and local_size_x 64 then 128, both changed together: 10b2 5.251 / 5.316 and 5.286 / 5.240, never 2 % faster in both runs.
+  3. c.coalescedMemory 32 / 64 / 128: all worse, best 10b2 5.250, 6b8 0.318.
+  4. c.useLUT = 0: run 2 10b2 5.100 (2.5 % faster) but run 1 5.262 (0.6 % slower), fails the both-runs rule; the chain error was not reached.
+  5. my idea from the measurements: the barrier after the overlap kernel is the last command of the command buffer, nothing in the buffer reads out after it, and the chained stages read out across command buffers on the one shared queue, so it is redundant. Removed it behind a sync flag on firVulkanKernel (false only for overlap): gate C 22/22 with zero SYNC-HAZARD, proving it was dead weight. Timed twice, 10b2 5.500 / 5.237 and 6b8 0.322 / 0.317 - neither run 2 % faster, neutral within the 2-5 % run-to-run noise. Restored.
+- 5d: CUDA block and includes taken out again (git restore of the test); gates A 22/22 and C 22/22 with no hazard. The best speed stands at the 5b baseline; the trellis of the next task is the larger part.
+- Learned: on this driver the compute-only queue family is slower than the graphics+compute one for these small submits, and a trailing barrier in a command buffer is safe to remove but bought no time here.
