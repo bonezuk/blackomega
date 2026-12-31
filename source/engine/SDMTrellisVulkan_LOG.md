@@ -2,7 +2,7 @@
 
 ## STATE
 
-- Step 1 done (files in place, wiring applied, qrc and CMakeLists wired, Release build clean, gate B 22/22), 2026-12-31. Next: step 2 — run gate A1 and fix what fails, then A2.
+- Step 1 done (files in place, wiring applied, qrc and CMakeLists wired, Release build clean, gate B 22/22), 2026-12-31. Two commits: ab62934 the renames and this log, 5f63184 the wiring — the wiring edits were made after the renames were staged and only git add of the log ran before the first commit; AGENTS.md forbids amend, so the wiring went in as its own commit. Next: step 2 — run gate A1 and fix what fails, then A2.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the two FIR tasks.
 - Gate counts: B 22/22 at step 0. A1 (40), A2 (21), C and D come with step 2.
