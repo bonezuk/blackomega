@@ -2,7 +2,7 @@
 
 ## STATE
 
-- Iteration 9 done (VkFFT's registerBoost raised to 8 for n >= 262144: no effect at all, the scheduler's per-size choice overrides it), 2026-12-31. The streak is now 3 (iterations 7, 8 and 9), so the stop rule of spec line 131 fired: step 2 is closed with the iteration-6 build as the best, and step 3 comes next — the four speed_start runs of FIRVulkanConv step 4b, logged next to the old times (439/4188, 309/969, 336/3331, 309/960 ms); if a kept-everything start is more than 20 % slower, say why. Then step 4.
+- Step 3 done (the four speed_start runs logged next to the FIRVulkanConv figures: a kept-everything start is 2 to 3 % slower than the old ones, under the 20 % the spec asks about), 2026-12-31. Next: step 4 — clean up to the winning implementation only, git rm -r source/engine/FIRVulkanShaders_start, Release build, gates A B C D, compare.sh against build/vkshader/best with both "all" ratios within 0.99 to 1.01, FIRConvolutionAddOverlapVulkan.speed_filterBankChain twice logged next to the FIRVulkanConv and CUDA figures, Debug build with gate A, rm -rf build/vkshader, DONE as the first line of STATE, commit "FIR Vulkan shaders step 4: final checks".
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the FIRVulkanConv task.
 - Gate counts: A 22/22 and D 20 of 20 after iteration 9 (re-run for its build, both passed); C 22/22 with the validation layer, nothing printed for SYNC-HAZARD or VUID; B not run in this task yet, it comes with step 4.
@@ -126,3 +126,13 @@
 - Gates A 22/22 and D 20 of 20. compare.sh twice: all ratios 1.0000 and 1.0000 (6st b8) and 1.0000 and 1.0001 (10st b2), wins 3 of 9 to 5 of 9 in both runs — no effect at all, identical to four decimal places. The scheduler overrides registerBoost with its own per-size choice when it compiles the plan, so the input value never reaches the generated kernels for these sizes.
 - The diff is kept at build/vkshader/v9.diff (31 lines), both files restored, git status clean, nothing added to remove.
 - Learned: the vendor-tuned VkFFT defaults are the ceiling for configuration-level tuning; every knob that changes global traffic loses on this bandwidth-bound chain, and the one knob that changes only kernel internals is overridden by the scheduler. Step 2's streak is 3, the stop rule fired, and the measurement record (per-part times, per-L breakdown, the threshold data of iteration 8) is complete enough for a later task to resume without re-measuring.
+
+### Step 3 - the start times (2026-12-31)
+
+- The four speed_start runs of FIRVulkanConv step 4b rerun on the committed build (the iteration-6 engine code, rebuilt after iteration 9's restore; optimised-build check passed first), same folder /home/bonez/.config/Tiger-Eye-Test/vulkan, same __GL_SHADER_DISK_CACHE=0. Device and filter, milliseconds, next to the FIRVulkanConv figures:
+  1. nothing kept: 495 / 4756 (old 439 / 4188)
+  2. everything kept: 315 / 982 (old 309 / 969)
+  3. no driver cache: 374 / 3776 (old 336 / 3331)
+  4. everything kept: 317 / 987 (old 309 / 960)
+- A kept-everything start is 2 to 3 % slower than the old figures, far under the 20 % the spec asks about; no explanation owed. The cold runs are 11 to 14 % slower: the shader set has grown since FIRVulkanConv step 4b (firOctaveMultiply.comp added at step 1, firCommon.glsl and the two overlap shaders edited through iterations 1 to 6), so more SPIR-V is compiled from nothing, and the run-to-run noise here is plus or minus 2 to 5 % anyway.
+- The character of the saving is unchanged: runs 2 and 4 are 21 % of run 1's filter time, as before; the device part stays around two thirds of the cold time because the VkFFT plans compile with it and the GLSL and driver caches do not cover it.
