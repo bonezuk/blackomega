@@ -3,7 +3,8 @@
 ## STATE
 
 - Step 1 done: the patch is applied, three leak faults fixed, gate B runs 81 passed and 4 known failures with runProcessorDSD512 passing, 2026-12-31. Three of those four are then settled by user decision (entry below): two skipped, one tolerance relaxed; runCodecOnTrellis_DSD64_CPU stays.
-- Step 2 done: the gate-A faults were one fault - a pooled FFT plan keeps VkFFT's configuration.inputBuffer pointing at the launch-buffer array of the filter that last ran it, which is gone when the plan goes back to the pool; firVulkanRebindFFT now points it back at the plan's own handles. Gate A 16 of 16, the fault-file gate 83 of 83, gate B 83 passed 0 failed 2 skipped (both skips are user decisions; runCodecOnTrellis_DSD64_CPU passes now), gate B2 6 passed 1 skipped with the Vulkan lines. 2026-12-31. Next: step 3, the validation layer.
+- Step 2 done: the gate-A faults were one fault - a pooled FFT plan keeps VkFFT's configuration.inputBuffer pointing at the launch-buffer array of the filter that last ran it, which is gone when the plan goes back to the pool; firVulkanRebindFFT now points it back at the plan's own handles. Gate A 16 of 16, the fault-file gate 83 of 83, gate B 83 passed 0 failed 2 skipped (both skips are user decisions; runCodecOnTrellis_DSD64_CPU passes now), gate B2 6 passed 1 skipped with the Vulkan lines. 2026-12-31.
+- Step 3 done: gate C, 8 of 8 with the validation layer, no SYNC-HAZARD or VUID messages, stopWhileRunning 0.016 to 0.118 s against its 0.5 s; gate A stands at 16 of 16 on the same tree. Next: step 4, blocks and paths measured. 2026-12-31.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the three tasks before. SDMTrellisVulkan_LOG.md STATE starts with DONE.
 - Gate B at step 0: 72 passed, 13 failed (the step-0 entry says 71, one short of its raw output), the known failures listed in the step-0 entry. Gate B at step 1: 81 passed, 4 failed, all four with their step-0 failure; the nine improved tests and the four are listed in the step-1 entry. runProcessorDSD512 passes now, as the spec needed. Gate B at step 2: 83 passed, 0 failed, 2 skipped; every test of the step-0 list passes or is a user-decision skip.
@@ -52,3 +53,12 @@
 - Gate B2: 6 passed, 1 skipped (ContinuousParts, user decision); the "Trellis: Vulkan rate=" lines are there, so Vulkan was used.
 - Gate B: 83 passed, 0 failed, 2 skipped (both user decisions). runCodecOnTrellis_DSD64_CPU passes now on its own: the sticky CUDA last error that used to fail it came from the failed cudaMalloc of runCodecOnTrellis_DSD512_CUDA, which the user decision skips before it allocates. Every test of the step-0 failure list passes or is a user-decision skip.
 - Commit: "PCMToDSDTrellis Vulkan step 2: all tests pass on the RTX 2080 Super".
+
+### Step 3 - The validation layer (2026-12-31)
+
+- build/vkpcm/set/vk_layer_settings.txt written as the spec gives it: validate_sync on, the shader-access heuristic on, no message limit, the sync-validation feature enabled.
+- Gate C: 8 of 8 passed in 180793 ms with the layer. The SYNC-HAZARD / VUID grep prints nothing: no synchronisation hazard, no validation error.
+- stopWhileRunning_Vulkan: the destroy-after-input runs took 0.016, 0.110 and 0.118 s against the 0.5 s limit, far inside it even with the layer; no timing was taken with the layer for anything else.
+- The only line the layer prints is its own deprecation note that VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT is now "validate_sync"; the feature is on either way, the spec's file asks for both.
+- Gate A stands at 16 of 16: no source changed between its run and this one, only the log.
+- Commit: "PCMToDSDTrellis Vulkan step 3: no validation messages".
