@@ -1926,15 +1926,17 @@ class PCMToDSDTrellisVulkanAccess : public engine::PCMToDSDTrellis
 TEST(PCMToDSDTrellis, choosesPathsAndBlocks_Vulkan)
 {
 	const int c_rates[5] = { 64, 128, 256, 512, 1024 };
-	const int c_samples[5] = { 131072, 131072, 262144, 262144, 262144 };
-	// For each rate: the number of blocks, and whether there are 16 paths instead of 32.
+	const int c_samples[5] = { 65536, 65536, 131072, 262144, 524288 };
+	// For each rate: the number of blocks, and whether there are 16 paths instead of 32. The
+	// blocks of 256 at DSD1024 where the upscaled input of all channels would take more than
+	// half of the memory: the guard in defaultsForVulkan halves 512 until it fits.
 	const struct { int noChannels, noSubgroups; double gigabytes; int noBlocks[5]; bool isLow[5]; } c_cases[] = {
 		// The RTX 2080 Super.
-		{ 2, 1536, 7.4, { 32, 64, 128, 512, 1024 }, { false, false, false, true, true } },
-		{ 1, 1536, 7.4, { 32, 64, 128, 512, 1024 }, { false, false, false, false, true } },
-		{ 6, 1536, 7.4, { 32, 64, 128, 512, 512 }, { false, false, true, true, true } },
-		{ 2, 1536, 3.4, { 32, 64, 128, 512, 512 }, { false, false, false, true, true } },
-		{ 2, 256, 3.4, { 32, 64, 128, 512, 512 }, { false, true, true, true, true } } };
+		{ 2, 1536, 7.4, { 64, 128, 256, 512, 512 }, { false, false, false, false, false } },
+		{ 1, 1536, 7.4, { 64, 128, 256, 512, 512 }, { false, false, false, false, false } },
+		{ 6, 1536, 7.4, { 64, 128, 256, 512, 256 }, { false, false, false, false, true } },
+		{ 2, 1536, 3.4, { 64, 128, 256, 512, 256 }, { false, false, false, false, false } },
+		{ 2, 256, 3.4, { 64, 128, 256, 512, 256 }, { false, false, true, true, true } } };
 	for(const auto& c : c_cases)
 	{
 		for(int i = 0; i < 5; i++)

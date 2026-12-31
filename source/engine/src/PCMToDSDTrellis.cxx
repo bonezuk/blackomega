@@ -1159,36 +1159,39 @@ void PCMToDSDTrellis::defaultsForVulkan(int dsdTimes, int noChannels, int blocks
     int& outSamplesPerBlock, bool& is32Lane)
 {
     // blocksHigh must be this large for 32 paths, so that converting all channels takes at most
-    // 60% of the time of the GPU. 0: always 16 paths. Not measured yet.
+    // 60% of the time of the GPU: 768 * load / 60, rounded up, with the load of the chosen shape
+    // with 32 paths, measured for stereo on an RTX 2080 Super with 7.4 GB (test speed_Shapes,
+    // the higher load of two runs); 768 is what the block query gives for two channels there.
+    // 0: always 16 paths.
     int minForHigh;
 
     switch(dsdTimes)
     {
         case 128:
-            noBlocks = 64;
-            outSamplesPerBlock = c_defaultOutSamplesPerBlock;
-            minForHigh = 256;
+            noBlocks = 128;
+            outSamplesPerBlock = c_defaultOutSamplesPerBlock / 2;
+            minForHigh = 112;
             break;
         case 256:
-            noBlocks = 128;
-            outSamplesPerBlock = 2 * c_defaultOutSamplesPerBlock;
-            minForHigh = 512;
+            noBlocks = 256;
+            outSamplesPerBlock = c_defaultOutSamplesPerBlock;
+            minForHigh = 139;
             break;
         case 512:
             noBlocks = 512;
             outSamplesPerBlock = 2 * c_defaultOutSamplesPerBlock;
-            minForHigh = 1024;
+            minForHigh = 162;
             break;
         case 1024:
-            noBlocks = 1024;
-            outSamplesPerBlock = 2 * c_defaultOutSamplesPerBlock;
-            minForHigh = 0;
+            noBlocks = 512;
+            outSamplesPerBlock = 4 * c_defaultOutSamplesPerBlock;
+            minForHigh = 328;
             break;
         case 64:
         default:
-            noBlocks = 32;
-            outSamplesPerBlock = c_defaultOutSamplesPerBlock;
-            minForHigh = 128;
+            noBlocks = 64;
+            outSamplesPerBlock = c_defaultOutSamplesPerBlock / 2;
+            minForHigh = 88;
             break;
     }
     is32Lane = (minForHigh == 0 || blocksHigh < minForHigh);

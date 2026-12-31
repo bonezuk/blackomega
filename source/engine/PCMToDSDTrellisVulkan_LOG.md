@@ -4,7 +4,8 @@
 
 - Step 1 done: the patch is applied, three leak faults fixed, gate B runs 81 passed and 4 known failures with runProcessorDSD512 passing, 2026-12-31. Three of those four are then settled by user decision (entry below): two skipped, one tolerance relaxed; runCodecOnTrellis_DSD64_CPU stays.
 - Step 2 done: the gate-A faults were one fault - a pooled FFT plan keeps VkFFT's configuration.inputBuffer pointing at the launch-buffer array of the filter that last ran it, which is gone when the plan goes back to the pool; firVulkanRebindFFT now points it back at the plan's own handles. Gate A 16 of 16, the fault-file gate 83 of 83, gate B 83 passed 0 failed 2 skipped (both skips are user decisions; runCodecOnTrellis_DSD64_CPU passes now), gate B2 6 passed 1 skipped with the Vulkan lines. 2026-12-31.
-- Step 3 done: gate C, 8 of 8 with the validation layer, no SYNC-HAZARD or VUID messages, stopWhileRunning 0.016 to 0.118 s against its 0.5 s; gate A stands at 16 of 16 on the same tree. Next: step 4, blocks and paths measured. 2026-12-31.
+- Step 3 done: gate C, 8 of 8 with the validation layer, no SYNC-HAZARD or VUID messages, stopWhileRunning 0.016 to 0.118 s against its 0.5 s; gate A stands at 16 of 16 on the same tree. 2026-12-31.
+- Step 4 done: defaultsForVulkan measured on this GPU - 64/65536, 128/65536, 256/131072, 512/262144, 512/524288 blocks/samples with minForHigh 88/112/139/162/328, 32 paths everywhere on this GPU; the 512 MB filter bank rejected, 256 MB kept; choosesPathsAndBlocks_Vulkan table rewritten by hand and passing; gates A 16/16 and B2 6+1 skip. DSD1024 runs at 3.94x realtime, above the 1.3x note line. Next: step 5, the player start-up. 2026-12-31.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the three tasks before. SDMTrellisVulkan_LOG.md STATE starts with DONE.
 - Gate B at step 0: 72 passed, 13 failed (the step-0 entry says 71, one short of its raw output), the known failures listed in the step-0 entry. Gate B at step 1: 81 passed, 4 failed, all four with their step-0 failure; the nine improved tests and the four are listed in the step-1 entry. runProcessorDSD512 passes now, as the spec needed. Gate B at step 2: 83 passed, 0 failed, 2 skipped; every test of the step-0 list passes or is a user-decision skip.
@@ -62,3 +63,21 @@
 - The only line the layer prints is its own deprecation note that VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT is now "validate_sync"; the feature is on either way, the spec's file asks for both.
 - Gate A stands at 16 of 16: no source changed between its run and this one, only the log.
 - Commit: "PCMToDSDTrellis Vulkan step 3: no validation messages".
+
+### Step 4 - Blocks and paths measured (2026-12-31)
+
+- Optimised-build check passed first: TIGER_DEBUG_BUILD=OFF, the SDMTrellisSIMD object built with -O3/-O2 and no -DOMEGA_DEBUG.
+- speed_Shapes_Vulkan twice (timeout 1200000 each): all 12 shapes pass with 16 and with 32 paths; none left out for memory.
+- The choice, per the spec's rules, on the higher load of the two runs: leave out shapes over 3500 MB (only 1024 blocks / 524288 samples: 4743-4871 MB) or over 5 s first pass (none); every rate has a 32-path shape at or below 60% load, so 32 paths everywhere; lowest load wins; no pair within 2 points came up (the gaps are 2.6 to 6.1 points), so the pass_audio_s tie-break changed nothing.
+- The new defaultsForVulkan table, blocks / samples per block / 32-path load / minForHigh = 768 * load / 60 rounded up:
+  - rate 64: 64 / 65536 / 6.8% / 88
+  - rate 128: 128 / 65536 / 8.7% / 112
+  - rate 256: 256 / 131072 / 10.8% / 139
+  - rate 512: 512 / 262144 / 12.6% / 162
+  - rate 1024: 512 / 524288 / 25.6% / 328
+  The shapes test ran exactly these pairs end to end, so every noBlocks is a multiple of blocksPerInput() at the frequencies the tests use. The comment above the switch now says what was measured and on which GPU.
+- Filter bank, 256 against 512 MB, speed_Chain_Vulkan twice each (old table in place for both, so the pair is comparable): DSD512 load 11.3/11.1% at 256 against 10.9/10.9% at 512 - 3.5% and 1.8% lower, not the 5% in both runs; DSD1024 18.9/19.2% against 18.3/18.5%; rate 64 rose 4.3% in one run, over the 2% cap; set_up_s far worse (0.33 s against 6.24 s at rate 64); gpu_mb up about 350 MB. Rejected, back to 256 MB, reverted in place - so the shapes numbers above stand and step 3's table needed no redo.
+- choosesPathsAndBlocks_Vulkan: the five cases worked out by hand from the rules (blocksHigh = noSubgroups/noChannels, the 60% rule against the new minForHigh values, the memory guard halving noBlocks when the upscaled input of all channels exceeds half the budget - e.g. 6 channels at 7.4 GB halve DSD1024 to 256, 2 channels at 3.4 GB too, and 256 subgroups at 3.4 GB fall to 16 paths from DSD256 up). The test passes with the hand-computed table.
+- Speed next to CUDA, for the log only (speed_Chain_*): Vulkan realtime_stereo 14.94, 12.30, 10.45, 8.03, 3.94 at rates 64 to 1024, loads 6.7, 8.1, 9.6, 12.5, 25.4%, all 32 paths, DSD1024 above the 1.3x line at 3.94x. CUDA gives 4.64, 3.66, 3.38 at rates 64, 128, 256 and fails at DSD512 with cufft 5 - the same free-GPU-memory limit on this PC that the user decision skips runCodecOnTrellis_DSD512_CUDA for; it fails the same way when run alone, and the diff of this step touches no CUDA path.
+- Gates: A 16 of 16 (216198 ms); B2 6 passed, 1 skipped (ContinuousParts, user decision).
+- Commit: "PCMToDSDTrellis Vulkan step 4: blocks and paths measured".
