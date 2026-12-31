@@ -2,11 +2,11 @@
 
 ## STATE
 
-- Iteration 3 done (the split inverse, chosen by N, improved), 2026-12-31. Next: step 2 continues, iteration 4: pick the idea with the largest expected gain from the ideas list (spec lines 162 to 190).
+- Iteration 4 done (the vec4 overlap shader, no improvement: the kernel is bandwidth-bound), 2026-12-31. Next: step 2 continues, iteration 5: pick the idea with the largest expected gain from the ideas list (spec lines 162 to 190); of the list, "G interleaved so each lane reads one vec4" (line 181) and the first-step-of-the-inverse idea (line 165) are untried.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the FIRVulkanConv task.
 - Gate counts: A 22/22 and D 20 of 20 after iteration 3; C 22/22 with the validation layer, nothing printed for SYNC-HAZARD or VUID; B not run in this task yet, it comes with step 4.
-- Best version: iteration 3, the split inverse chosen by N, copied to build/vkshader/best. Its two "all" times (the two compare.sh runs): 0.0564 and 0.0564 ms at 6 stages batch 8, 1.0477 and 1.0483 ms at 10 stages batch 2. Iterations in a row without improvement: 0.
+- Best version: iteration 3, the split inverse chosen by N, copied to build/vkshader/best. Its two "all" times (the two compare.sh runs): 0.0564 and 0.0564 ms at 6 stages batch 8, 1.0477 and 1.0483 ms at 10 stages batch 2. Iterations in a row without improvement: 1.
 - Not run: MSVC, AMD, Intel.
 
 ## Iterations
@@ -16,6 +16,7 @@
 | 1 | complex transforms: N/4-point complex forward with zero padding, firOctaveMultiply, N/2-point in-place inverse | 1.308, 1.309 | 1.338, 1.338 | improved | "FIR Vulkan shaders iteration 1: complex transforms, improved" |
 | 2 | the barrier after each VkFFTAppend removed, VkFFT ends with one of its own | 1.000, 1.000 | 1.000, 1.000 | no improvement | "FIR Vulkan shaders iteration 2: barriers after VkFFTAppend, no improvement" |
 | 3 | the complex inverse split by N: one Q-point plan run twice over the A and B halves from N = 524288 up, the N/2-point in-place plan below | 0.9965, 0.9965 | 1.0853, 1.0850 | improved | "FIR Vulkan shaders iteration 3: the inverse split by N, improved" |
+| 4 | firOverlapAddComplex.comp as vec4: four samples per lane, one contiguous vec4 store, dispatch width L / 4 | 1.0000, 1.0000 | 1.0012, 1.0014 | no improvement | "FIR Vulkan shaders iteration 4: vec4 overlap, no improvement" |
 
 ## Entries
 
@@ -61,3 +62,13 @@
 - Gates: optimised-build check passed, A 22/22, D 20 of 20. compare.sh twice against build/vkshader/best: all ratios 0.9965 and 0.9965 (6st b8, wins 0 of 9) and 1.0853 and 1.0850 (10st b2, 9 of 9 each); ours 0.9877 and 0.9981. An improvement by the rule: one ratio at least 1.01 with 8 of 9 wins, the other not below 0.995.
 - Gate C: 22/22, no line with SYNC-HAZARD or VUID. The build copied to build/vkshader/best, ldd shows its own libengine.so there. Nothing became unused: both inverse paths and both overlap shaders are used, so nothing was deleted.
 - Learned: the split inverse is worth its extra dispatch only where the transform is large; at the small sizes the uniform branch in the multiply shader costs about 0.3 % (6st b8 all 0.9965, above the floor but the one number to watch).
+
+### Iteration 4 - the vec4 overlap shader (2026-12-31)
+
+- Ruled out before implementing, by inspection: disableReorderFourStep (the spec conditions it on the FFTs of the largest L taking most of the time; the largest stage's forward + inverse is only about 31 % of the 10b2 chain and about 33 % at 6b8, not "most", and it would need VkFFT's four-step permutation reproduced in GLSL), and the VkFFT configuration knobs (it already sets coalescedMemory 32, useLUT 1 and useLUT_4step 1 for NVIDIA, and swapTo2/3Stage4Step never trigger for our sizes).
+- Idea implemented: firOverlapAddComplex.comp makes four samples per lane, 4j .. 4j + 3 = A[j].x, A[j].y, B[j].x and B[j].y, with one contiguous vec4 store and the dispatch width L / 256 groups of 256 lanes over L / 4 lanes; no per-sample choice between the A and B halves and no lane on a different path from its neighbours. L is a multiple of 4 on the complex path. Chosen over the G-interleave idea because the overlap is 13 to 14 % of the 10b2 chain; an expected about 4 % was the basis.
+- Bug found on the way, and it is the one to remember: gate A failed 21 of 22, largeSizes with maxErr 1.52, about the size of the signal. A standalone program against libengine (L = 524288, M = 524289, three single-block calls) reproduced it: call 0 exact, calls 1 and 2 wrong by exactly tailIn. The tail is written to tailOut with the gain already applied, as in the shader before, but the rewritten shader added tailIn to the block too after multiplying by p.gain, so the octave upscale's gain of 2 landed twice on every carried sample. The shader before added tailIn as it was. Fixed by adding tailIn without the gain; the standalone program then gave 0 bad samples on all three calls.
+- Gates after the fix: optimised-build check passed, A 22/22, D 20 of 20.
+- compare.sh twice against build/vkshader/best: all ratios 1.0000 and 1.0000 (6st b8, wins 1 of 9 and 0 of 9; 6b8 never splits, so it is untouched, as expected) and 1.0012 and 1.0014 (10st b2, 9 of 9 and 8 of 9). Not an improvement by the rule: the 10st b2 ratio is far below 1.01, the win count only shows the 0.1 % is real and not noise.
+- Learned: the overlap kernel is bandwidth-bound, not instruction-bound. vec4 moves the same bytes, N floats read and L floats written, with fewer memory instructions, and the time does not move (about 0.1 %). The expected 4 % assumed the per-sample A/B choice and the scalar store were the cost; they are not. vec4 only pays when it moves fewer bytes, which this shader cannot do: the y layout is fixed by the inverse transform's output. The same reasoning applies to any further vec4 idea on the overlap; what is left there is removing work or bytes, not widening the access.
+- The diff is kept as build/vkshader/v4.diff; both files were restored, the committed build is unchanged (still iteration 3, 5c3f3e8).
