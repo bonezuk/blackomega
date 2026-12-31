@@ -4,20 +4,33 @@
 
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (sm_75), driver 620.85.02, nvcc 12.4.131, CUDA build OMEGA_USE_CUDA=ON, arch list holds 75.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists; the spec commit ef25efb is in this branch's history, aae5216 is an ancestor). Tree was clean at start.
-- Steps done: 0 (baseline), 1 (sm_75 functions in), 2 (tests in). The step 2 STOP was lifted by the user's direction to continue on this machine's limits: the runBlockTrellis harness bug was fixed (commit a6154c0, user-approved test-infra change) and the gates were adjusted for the 8 GB card (DSD512/1024 runBlockTrellis and runCodecOnTrellis_DSD512 cannot run here; the four sineResidual DSD1024 tests pass when run alone). Adjusted gates: A 53/53, B 37/37 + 4 alone, all pass. Next: step 3, the benchmark.
+- Steps done: 0 (baseline), 1 (sm_75 functions in), 2 (tests in; the stop was lifted by the user's direction: harness fixed in a6154c0, gates adjusted for the 8 GB card, A 53/53, B 37/37 + 4 alone, all pass), 3 (benchmark: version 1 measured, harness validated). Next: step 4, iteration 2 (half a row per lane, the code the spec gives).
 - Gate baseline from here on: adjusted gate A 'SDMTrellisCUDATest.*:-*ComputeSpeed*:*runBlockTrellisDSD512*:*runBlockTrellisDSD1024*' (53 tests) and adjusted gate B 'OmegaCUDACommonTest.*:FIRConvolutionAddOverlapCUDA.*:PCMToDSD.*CUDA*:PCMToDSDTrellis.*CUDA*:-*profile*:*speed_*:*sineResidual*DSD1024*:*runCodecOnTrellis_DSD512*' (37 tests) plus the four sineResidual DSD1024 tests each alone. All must pass.
 - Baseline gate A: with the official filter, 30 OK, 3 FAILED, then segfault in runBlockTrellisDSD64_32Lane (run stops). Diagnostic minus ComputeSpeed and runBlockTrellis: 40 tests, 35 pass, 4 fail (calculateStateAndCostUsingTensorCoreFP32_32Lane/_64Lane, compareProcessRun, findSplice).
 - Baseline gate B: 42 tests, 17 pass, 25 fail: runCodecOnTrellis DSD64/128/256/512, all 20 sineResidual (the four DSD1024 ones fail in initInterleaved, memory-related, watch in step 2), failure_CUDA. No SKIPPED.
 - sm_86 machine code before: build/sm75/sm86_before.txt, 45 Function lines.
-- Best version: none yet. Iterations run: 0, in a row without improvement: 0.
+- Best version: 1 (tree at commits 2e51b18 + a6154c0), Low 344.4M and High 156.1M DSD/sec (DSD256 V2, 32/64 lanes). Iterations run: 1, in a row without improvement: 0.
 - Not run: sm_80 and up, MSVC.
 
 ## Iterations
 
 | n | idea | Low ratio | High ratio | result | commit |
 |---|------|-----------|------------|--------|--------|
+| 1 | version 1: scalar state and cost, one row per lane (6 loads, 4 stores, 5 shuffles) | 1.0014 (self-check) | 1.0008 (self-check) | baseline, harness validated | CUDA sm_75 step 3: speed of version 1 |
 
 ## Entries
+
+### Step 3 - the benchmark, version 1 (2026-12-31)
+
+- Optimised-build check before any timing: TIGER_DEBUG_BUILD=OFF in the release cache; engine FLAGS "-fPIC -O3 -DNDEBUG -O2 ..." (no -O0), DEFINES without -DOMEGA_DEBUG. nvidia-smi: 0 % load, 259 MiB used, 7541 MiB free, no compute apps.
+- build/sm75/compare.sh written verbatim from the spec. Version 1 kept: cp -r Build/Omega/Release build/sm75/best. ldd with LD_LIBRARY_PATH=build/sm75/best shows the copy's own libengine.so (the binary has a RUNPATH, which comes after LD_LIBRARY_PATH), so no LD_PRELOAD needed.
+- One run of virbertiComputeSpeedDSD256_V2_32Lane takes 5.6 s and prints "Full throttle, 1 channel: noBlocks=768" (the block count to compare against for the register-pressure idea).
+- Self-comparison, version 1 against itself, medians of 7 pairs (validates the harness):
+  - 32 lanes (Low): A=344383496.41 B=344973598.35 ratio=1.0014 wins=5/7 - within 0.99 to 1.01.
+  - 64 lanes (High): A=156139748.72 B=156698779.57 ratio=1.0008 wins=4/7 - within 0.99 to 1.01.
+- Version 1 figures, logged as iteration 1: Low 344.4M DSD/sec, High 156.1M DSD/sec (DSD256, V2, 10 runs each).
+- No code changed in this step, so no gate run; the adjusted gates of the previous entry still stand for the tree.
+- Learned: the harness is sound (ratios 1.0014 and 1.0008); the spread of the median speed is under 0.2 %, so the 2 % improvement threshold is meaningful.
 
 ### Continuing after the stop: harness fix, adjusted gates (2026-12-31)
 
