@@ -559,6 +559,9 @@ TEST(PCM2DSDProcessor, partHandlingGapsDSD256)
 
 TEST(PCM2DSDProcessor, runProcessorDSD64_192kHz_ContinuousParts)
 {
+    // The user decided 2026-12-31 to skip it; the source file is missing on this machine and
+    // the user will fix the test after this task.
+    GTEST_SKIP() << "Music file missing on this machine; the user will fix this test";
     // Under half an output frame at 48000 frames a second.
     const double c_tolerance = 0.00001;
     QString sourceFileName = "D:\\Development\\Temp\\dsd\\chopin1.wav";

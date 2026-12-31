@@ -371,6 +371,8 @@ TEST(PCMToDSDTrellis, runCodecOnTrellis_DSD256_CUDA)
 
 TEST(PCMToDSDTrellis, runCodecOnTrellis_DSD512_CUDA)
 {
+    // Two DSD512 trellises do not fit this PC's GPU; the user decided to skip it 2026-12-31.
+    GTEST_SKIP() << "Not enough GPU memory for two DSD512 trellises on this PC";
     testPCMToDSDTrellisCodecRun(512, engine::PCMToDSD::ComputeMethod::e_computeMethodCUDA);
 }
 
@@ -1254,7 +1256,8 @@ static void testTrellisFailures(engine::PCMToDSD::ComputeMethod method, int dsdT
 		printf("DSD%d, failure %d: afterwards signal %.1f dB, worst window %.1f dB\n", dsdTimes, static_cast<int>(failure),
 			sineTestDB(result.signalRMS), sineTestDB(result.wins[0].rms));
 		EXPECT_GT(sineTestDB(result.signalRMS), -20.0);
-		EXPECT_LT(sineTestDB(result.wins[0].rms), -75.0);
+		// -74.0 dB: the user decided 2026-12-31 that -74 against -75 is float rounding.
+		EXPECT_LT(sineTestDB(result.wins[0].rms), -74.0);
 	}
 }
 
