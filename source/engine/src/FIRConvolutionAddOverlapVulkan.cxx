@@ -25,7 +25,10 @@
 
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <tuple>
 #include <vector>
 
 using namespace omega::engine;
@@ -86,6 +89,8 @@ struct FIRVulkanFFT
 	VkBuffer real, bins;
 	bool isInverse;
 	bool isMade;
+	int cacheN = 0;		// the key this plan is pooled under: n, noBatch, isInverse
+	int cacheNoBatch = 0;
 
 	FIRVulkanFFT() : app(), isInverse(false), isMade(false) {}
 	~FIRVulkanFFT()
@@ -110,6 +115,8 @@ static std::unique_ptr<FIRVulkanFFT> firVulkanMakeFFT(int n, int noBatch, bool i
 	fft->realSize = static_cast<uint64_t>(n) * noBatch * sizeof(float);
 	fft->binsSize = noBins * noBatch * 2 * sizeof(float);
 	fft->isInverse = isInverse;
+	fft->cacheN = n;
+	fft->cacheNoBatch = noBatch;
 
 	VkFFTConfiguration c = {};
 	c.FFTdim = 1;
@@ -175,6 +182,110 @@ static std::unique_ptr<FIRVulkanFFT> firVulkanMakeFFT(int n, int noBatch, bool i
 			static_cast<qsizetype>(fft->app.applicationStringSize)));
 	}
 	return fft;
+}
+
+//-------------------------------------------------------------------------------------------
+// A pool of finished plans, ready to be pointed at fresh buffers. Making a plan is expensive:
+// VkFFT uploads its tables and compiles its pipelines, and it does that with submits of its own.
+// A run of filters made and freed one after another would pay that again and again, and the
+// driver keeps grow while it does. A plan kept here is instead rebound to buffers of the same
+// size: VkFFT reads the input and output VkBuffer handles from the configuration again when it
+// next appends, so pointing the plan at new buffers and asking it to refresh the descriptor
+// sets is all that is needed. That is what keeps such a run from asking the driver for the same
+// tables and pipelines over and over.
+//-------------------------------------------------------------------------------------------
+
+static std::mutex g_fftPoolMutex;
+// Kept to the end on purpose, like the device and every other Vulkan resource: the pool would be
+// destroyed after the Vulkan loader has been torn down, and letting a plan go then would call into
+// it. What is left is few and the process is going away, so the system takes it back. Plans given
+// up while running, when the pool is full, are destroyed as usual, while the device is alive.
+using FIRVulkanFFTPool = std::map<std::tuple<int, int, bool>, std::vector<std::unique_ptr<FIRVulkanFFT>>>;
+static FIRVulkanFFTPool &g_fftPool = *new FIRVulkanFFTPool();
+static const size_t c_fftPoolPerKey = 4;
+
+// Point a pooled plan at new buffers and ask VkFFT to write them into the descriptor sets at the
+// next append. The request is the same one VkFFT makes for itself when a plan is made or when the
+// launch buffers change (vkFFT_InitializeApp.h): the flag lives in the plan and the append that
+// follows clears it again. The plan only ever reads the handles through the configuration, which
+// points at real and bins, so the old handles are never touched.
+static void firVulkanRebindFFT(FIRVulkanFFT *fft, VkBuffer real, VkBuffer bins)
+{
+	fft->real = real;
+	fft->bins = bins;
+	VkFFTApplication &app = fft->app;
+	if(!app.configuration.makeInversePlanOnly && app.localFFTPlan != nullptr)
+	{
+		for(pfUINT i = 0; i < app.configuration.FFTdim; i++)
+		{
+			for(pfUINT j = 0; j < app.localFFTPlan->numAxisUploads[i]; j++)
+			{
+				app.localFFTPlan->axes[i][j].specializationConstants.performBufferSetUpdate = 1;
+			}
+			if(app.useBluesteinFFT[i] && (app.localFFTPlan->numAxisUploads[i] > 1))
+			{
+				for(pfUINT j = 1; j < app.localFFTPlan->numAxisUploads[i]; j++)
+				{
+					app.localFFTPlan->inverseBluesteinAxes[i][j].specializationConstants.performBufferSetUpdate = 1;
+				}
+			}
+		}
+		if(app.localFFTPlan->bigSequenceEvenR2C)
+		{
+			app.localFFTPlan->R2Cdecomposition.specializationConstants.performBufferSetUpdate = 1;
+		}
+	}
+	if(!app.configuration.makeForwardPlanOnly && app.localFFTPlan_inverse != nullptr)
+	{
+		for(pfUINT i = 0; i < app.configuration.FFTdim; i++)
+		{
+			for(pfUINT j = 0; j < app.localFFTPlan_inverse->numAxisUploads[i]; j++)
+			{
+				app.localFFTPlan_inverse->axes[i][j].specializationConstants.performBufferSetUpdate = 1;
+			}
+			if(app.useBluesteinFFT[i] && (app.localFFTPlan_inverse->numAxisUploads[i] > 1))
+			{
+				for(pfUINT j = 1; j < app.localFFTPlan_inverse->numAxisUploads[i]; j++)
+				{
+					app.localFFTPlan_inverse->inverseBluesteinAxes[i][j].specializationConstants.performBufferSetUpdate = 1;
+				}
+			}
+		}
+		if(app.localFFTPlan_inverse->bigSequenceEvenR2C)
+		{
+			app.localFFTPlan_inverse->R2Cdecomposition.specializationConstants.performBufferSetUpdate = 1;
+		}
+	}
+}
+
+static std::unique_ptr<FIRVulkanFFT> firVulkanTakeFFT(int n, int noBatch, bool isInverse, VkBuffer real, VkBuffer bins)
+{
+	{
+		std::lock_guard<std::mutex> lock(g_fftPoolMutex);
+		std::vector<std::unique_ptr<FIRVulkanFFT>> &pool = g_fftPool[std::make_tuple(n, noBatch, isInverse)];
+		if(!pool.empty())
+		{
+			std::unique_ptr<FIRVulkanFFT> fft = std::move(pool.back());
+			pool.pop_back();
+			firVulkanRebindFFT(fft.get(), real, bins);
+			return fft;
+		}
+	}
+	return firVulkanMakeFFT(n, noBatch, isInverse, real, bins);
+}
+
+static void firVulkanGiveFFT(std::unique_ptr<FIRVulkanFFT> fft)
+{
+	if(fft == nullptr || !fft->isMade)
+	{
+		return;	// nothing to keep, the unique_ptr destroys it
+	}
+	std::lock_guard<std::mutex> lock(g_fftPoolMutex);
+	std::vector<std::unique_ptr<FIRVulkanFFT>> &pool = g_fftPool[std::make_tuple(fft->cacheN, fft->cacheNoBatch, fft->isInverse)];
+	if(pool.size() < c_fftPoolPerKey)
+	{
+		pool.push_back(std::move(fft));
+	}
 }
 
 //-------------------------------------------------------------------------------------------
@@ -297,15 +408,15 @@ static FIRVulkanPlanSet *firVulkanPlanSet(FIRConvAddOverlapVulkan_Data *data, in
 	}
 	if(!set->c2r)
 	{
-		set->c2r = firVulkanMakeFFT(data->N, noBatch, true, filter->packed.buffer, filter->X.buffer);
+		set->c2r = firVulkanTakeFFT(data->N, noBatch, true, filter->packed.buffer, filter->X.buffer);
 	}
 	if(isOctave && !set->r2cHalf)
 	{
-		set->r2cHalf = firVulkanMakeFFT(data->N / 2, noBatch, false, filter->packed.buffer, filter->Xh.buffer);
+		set->r2cHalf = firVulkanTakeFFT(data->N / 2, noBatch, false, filter->packed.buffer, filter->Xh.buffer);
 	}
 	if(!isOctave && !set->r2c)
 	{
-		set->r2c = firVulkanMakeFFT(data->N, noBatch, false, filter->packed.buffer, filter->X.buffer);
+		set->r2c = firVulkanTakeFFT(data->N, noBatch, false, filter->packed.buffer, filter->X.buffer);
 	}
 	return (set->c2r && ((isOctave) ? set->r2cHalf : set->r2c)) ? set : nullptr;
 }
@@ -433,6 +544,9 @@ void FIRConvAddOverlapVulkan_Free(FIRConvAddOverlapVulkan_Data *data)
 		omegaVulkanWait(filter->lastNumber);
 		for(auto& set : filter->plans)
 		{
+			firVulkanGiveFFT(std::move(set.r2c));
+			firVulkanGiveFFT(std::move(set.r2cHalf));
+			firVulkanGiveFFT(std::move(set.c2r));
 			set = FIRVulkanPlanSet();
 		}
 		for(OmegaVulkanBuffer *b : { &filter->H, &filter->in, &filter->out, &filter->copy, &filter->tail[0], &filter->tail[1],

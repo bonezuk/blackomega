@@ -2,10 +2,10 @@
 
 ## STATE
 
-- Step 1 done (files in place, libraries, build), 2026-12-31. Next: step 2, gate A, right results on the GPU.
+- Step 2 done (right results on the GPU), 2026-12-31. Next: step 3, the validation layer, gate C.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341 (installed before step 0).
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the CUDA task.
-- Gate counts: B (existing FIR code) 66/66, unchanged from the baseline. OmegaVulkanStore.* 6/6. Gate A not run yet: step 2. Gate C not run yet.
+- Gate counts: B (existing FIR code) 66/66, unchanged from the baseline. A (OmegaVulkan*:FIRConvolutionAddOverlapVulkan.*:-*speed_*) 22/22, 0 skipped. Gate C not run yet: step 3.
 - Best speed so far: none, step 5 has not run.
 - Not run: MSVC, AMD, Intel.
 
@@ -28,3 +28,12 @@
 - nm check (spec :257) printed nothing after two fixes. (1) omegaVulkanBind matched only via the VkB of its demangled VkBuffer_T* parameter; it is engine-internal (header says other code must not include it, no test or player caller), so it gets a portable OMEGA_VULKAN_HIDDEN macro (__GNUC__ -> visibility("hidden"), empty on MSVC) on declaration and definition. (2) A weak DEFAULT-visibility glslang template symbol (_Map_base<...TBlockStorageClass>::operator[]) leaked from libglslang.a despite -fvisibility=hidden (GCC 15 system-header quirk, minimal-reproduced). Hidden with target_link_options --exclude-libs, one option per archive (a comma list excludes only the first name; repeated options accumulate; matched by basename, not full path). NOT ALL: libhwy.a is linked by the same rule and its symbols must stay. Linux only (GNU ld); MSVC exports nothing of a static lib by default, macOS ld has no such option.
 - Tests: OmegaVulkanStore.* 6/6 (no GPU needed). Gate B 66/66, unchanged from the baseline.
 - Learned: --exclude-libs matches by basename; CMake's LINKER: prefix passes it through verbatim; a comma-separated list in one --exclude-libs excludes only the first archive, so repeat the option per archive.
+
+### Step 2 - right results on the GPU (2026-12-31)
+
+- Gate A failed on freesItsMemory: early=60227584 B, late=62324736 B, delta exactly 2 MiB, the limit is early + 2 MiB exclusive - off by 1 byte.
+- Traced with a temporary volk wrapper (env OMEGA_VULKAN_MEM_TRACE, removed before commit): the growth is driver-internal system memory (heap1), a step of +2 MiB at cumulative vkQueueSubmit ~256, ~9 submits per iteration (1 engine + ~8 VkFFT plan-creation transfers), independent of LUTs and host allocs. Each iteration made and destroyed 3 VkFFT plans, churning host-visible buffers and driver memory.
+- Fix 1 (OmegaVulkanCommon.cxx): host-visible buffers are recycled by size (g_hostBufferCache, max 256); omegaVulkanFree hands them back still mapped instead of freeing; a real drop unmaps first (freeing mapped memory was also wrong before). Device buffers unchanged.
+- Fix 2 (FIRConvolutionAddOverlapVulkan.cxx): finished VkFFT plans are pooled per (n, noBatch, isInverse), 4 per key. On take, real/bins are rebound and performBufferSetUpdate=1 is set on every axis of the plan's direction(s), so VkFFT rewrites the descriptor sets from the new handles at the next append (it clears the flag itself after; without this a pooled plan would write the OLD freed buffers - the engine's zeroed launch params never trip VkFFT's own pointer-comparison trigger). deleteVkFFT never frees user real/bins buffers, so pooling is safe. The pool is kept to the end on purpose (leaky static): its destructor would run after the Vulkan loader is gone and deleteVkFFT would segfault - the engine leaks the device the same way.
+- Result: freesItsMemory delta 0, exit 0. Gate A 22/22, gate B 66/66 unchanged. Largest ratio to the limit: 0.108 (largeSizes); others 0.040-0.082. Chain error: -121.10 dB (limit -110).
+- Learned: a static whose destructor calls into Vulkan must outlive the loader; VkFFT reads input/output handles at descriptor-update time, not append time.

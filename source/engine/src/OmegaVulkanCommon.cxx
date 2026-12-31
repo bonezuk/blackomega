@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <mutex>
 
 //-------------------------------------------------------------------------------------------
 namespace omega
@@ -335,6 +336,36 @@ static int omegaVulkanMemoryType(uint32_t allowed, VkMemoryPropertyFlags flags)
 
 //-------------------------------------------------------------------------------------------
 
+//-------------------------------------------------------------------------------------------
+// Host-visible buffers are recycled. The driver keeps a little system memory of every
+// host-visible allocation it is handed back, so asking for and freeing the same sizes over
+// and over makes that retention grow (FIRConvolutionAddOverlapVulkan.freesItsMemory). Handing
+// the buffers out again removes the churn. Keyed on size; only buffers the CPU has mapped.
+//-------------------------------------------------------------------------------------------
+
+static std::mutex g_hostBufferMutex;
+static std::vector<OmegaVulkanBuffer> g_hostBufferCache;
+static const size_t c_hostBufferCacheMax = 256;
+
+// Give a cached buffer back to the driver for real: it is mapped, so unmap it first.
+static void omegaVulkanHostCacheDrop(OmegaVulkanBuffer *buffer)
+{
+	if(buffer->host != nullptr)
+	{
+		vkUnmapMemory(g_vulkan.device, buffer->memory);
+	}
+	if(buffer->buffer != VK_NULL_HANDLE)
+	{
+		vkDestroyBuffer(g_vulkan.device, buffer->buffer, nullptr);
+	}
+	if(buffer->memory != VK_NULL_HANDLE)
+	{
+		vkFreeMemory(g_vulkan.device, buffer->memory, nullptr);
+	}
+}
+
+//-------------------------------------------------------------------------------------------
+
 bool omegaVulkanAllocate(size_t noBytes, OmegaVulkanMemory type, OmegaVulkanBuffer *buffer)
 {
 	const VkMemoryPropertyFlags c_host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -345,6 +376,19 @@ bool omegaVulkanAllocate(size_t noBytes, OmegaVulkanMemory type, OmegaVulkanBuff
 	{
 		fprintf(stderr, "OmegaVulkan: a buffer of %.0f MB is not possible\n", static_cast<double>(noBytes) / 1048576.0);
 		return false;
+	}
+	if(type != e_vulkanDevice)
+	{
+		std::lock_guard<std::mutex> lock(g_hostBufferMutex);
+		for(size_t i = 0; i < g_hostBufferCache.size(); i++)
+		{
+			if(g_hostBufferCache[i].size == noBytes)
+			{
+				*buffer = g_hostBufferCache[i];
+				g_hostBufferCache.erase(g_hostBufferCache.begin() + i);
+				return true;
+			}
+		}
 	}
 	VkBufferCreateInfo bi{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 	bi.size = noBytes;
@@ -388,13 +432,29 @@ bool omegaVulkanAllocate(size_t noBytes, OmegaVulkanMemory type, OmegaVulkanBuff
 
 void omegaVulkanFree(OmegaVulkanBuffer *buffer)
 {
-	if(buffer->buffer != VK_NULL_HANDLE)
+	if(buffer->host != nullptr)
 	{
-		vkDestroyBuffer(g_vulkan.device, buffer->buffer, nullptr);
+		// Host-visible: hand it back to the recycle cache, still mapped. The driver keeps
+		// system memory of freed host-visible allocations anyway, so re-using them is both
+		// cheaper and keeps the driver's retention from growing.
+		std::lock_guard<std::mutex> lock(g_hostBufferMutex);
+		if(g_hostBufferCache.size() >= c_hostBufferCacheMax)
+		{
+			omegaVulkanHostCacheDrop(&g_hostBufferCache.front());
+			g_hostBufferCache.erase(g_hostBufferCache.begin());
+		}
+		g_hostBufferCache.push_back(*buffer);
 	}
-	if(buffer->memory != VK_NULL_HANDLE)
+	else
 	{
-		vkFreeMemory(g_vulkan.device, buffer->memory, nullptr);
+		if(buffer->buffer != VK_NULL_HANDLE)
+		{
+			vkDestroyBuffer(g_vulkan.device, buffer->buffer, nullptr);
+		}
+		if(buffer->memory != VK_NULL_HANDLE)
+		{
+			vkFreeMemory(g_vulkan.device, buffer->memory, nullptr);
+		}
 	}
 	*buffer = OmegaVulkanBuffer();
 }
