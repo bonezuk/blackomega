@@ -247,6 +247,13 @@ if (OMEGA_USE_CUDA)
 	target_sources(OmegaUnitTests PRIVATE ${TEST_CUDA_SOURCE})
 endif (OMEGA_USE_CUDA)
 
+if (OMEGA_USE_VULKAN)
+	target_sources(OmegaUnitTests PRIVATE
+		../engine/test/FIRConvolutionAddOverlapVulkanTest.cxx
+		../engine/test/OmegaVulkanTest.cxx
+	)
+endif (OMEGA_USE_VULKAN)
+
 if(OMEGA_MSVC16)
 	target_compile_options(OmegaUnitTests PRIVATE "/MP")
 endif (OMEGA_MSVC16)

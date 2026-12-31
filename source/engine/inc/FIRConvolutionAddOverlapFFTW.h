@@ -41,6 +41,10 @@ ENGINE_EXPORT FFTLibrary defaultFFTLibrary();
 ENGINE_EXPORT bool setDefaultFFTLibrary(FFTLibrary library);
 ENGINE_EXPORT const char *fftLibraryName(FFTLibrary library);
 
+/* The FFT of a filter, computed in double with FFTW: firCoeff padded with zeros to N, unscaled.
+   spectrum gets N / 2 + 1 complex values. For the GPU code that has no double FFT. */
+ENGINE_EXPORT bool firFilterSpectrumFFTW(const double *firCoeff, int firSize, int N, double *spectrum);
+
 //-------------------------------------------------------------------------------------------
 
 //-------------------------------------------------------------------------------------------

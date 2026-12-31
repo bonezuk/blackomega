@@ -1,7 +1,9 @@
 #include "engine/inc/FIRConvolutionAddOverlapFFTW.h"
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
+#include <vector>
 
 //-------------------------------------------------------------------------------------------
 namespace omega
@@ -844,6 +846,31 @@ template class ENGINE_EXPORT FIRConvolutionAddOverlapFFTWT<tfloat64>;
 template class ENGINE_EXPORT FIRConvolutionAddOverlapFFTWT<tfloat32>;
 template class ENGINE_EXPORT FIRConvolutionAddOverlapFFTWOctaveUpscaleT<tfloat64>;
 template class ENGINE_EXPORT FIRConvolutionAddOverlapFFTWOctaveUpscaleT<tfloat32>;
+
+//-------------------------------------------------------------------------------------------
+
+bool firFilterSpectrumFFTW(const double *firCoeff, int firSize, int N, double *spectrum)
+{
+	std::vector<double> in(static_cast<size_t>(N), 0.0);
+	std::vector<double> out(static_cast<size_t>(N) + 2, 0.0);
+	fftw_plan plan;
+	{
+		std::lock_guard<std::mutex> lock(s_plannerMutex);
+		plan = fftw_plan_dft_r2c_1d(N, in.data(), reinterpret_cast<fftw_complex *>(out.data()), FFTW_ESTIMATE);
+	}
+	if(plan == NULL)
+	{
+		return false;
+	}
+	std::copy(firCoeff, firCoeff + firSize, in.begin());
+	fftw_execute(plan);
+	std::copy(out.begin(), out.begin() + (static_cast<size_t>(N / 2) + 1) * 2, spectrum);
+	{
+		std::lock_guard<std::mutex> lock(s_plannerMutex);
+		fftw_destroy_plan(plan);
+	}
+	return true;
+}
 
 //-------------------------------------------------------------------------------------------
 } // namespace engine

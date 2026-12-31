@@ -484,7 +484,7 @@ bool omegaVulkanMakePipeline(const char *name, int noBuffers, uint32_t noConstan
 
 //-------------------------------------------------------------------------------------------
 
-void omegaVulkanBind(VkCommandBuffer commands, const OmegaVulkanPipeline& pipeline, const VkBuffer *buffers, int noBuffers, const void *constants, uint32_t noConstantBytes)
+OMEGA_VULKAN_HIDDEN void omegaVulkanBind(VkCommandBuffer commands, const OmegaVulkanPipeline& pipeline, const VkBuffer *buffers, int noBuffers, const void *constants, uint32_t noConstantBytes)
 {
 	const int c_maxBuffers = 16;
 	VkDescriptorBufferInfo info[c_maxBuffers];

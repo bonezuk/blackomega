@@ -194,3 +194,13 @@ endif (OMEGA_WIN32)
 if (OMEGA_USE_CUDA)
 	add_compile_definitions(OMEGA_CUDA)
 endif()
+
+# The Vulkan GPU code: built by default where there is no Metal. Needs no Vulkan SDK.
+if (OMEGA_MACOSX)
+	set(OMEGA_USE_VULKAN OFF CACHE BOOL "Build in Vulkan functionality")
+else ()
+	set(OMEGA_USE_VULKAN ON CACHE BOOL "Build in Vulkan functionality")
+endif ()
+if (OMEGA_USE_VULKAN)
+	add_compile_definitions(OMEGA_VULKAN)
+endif ()

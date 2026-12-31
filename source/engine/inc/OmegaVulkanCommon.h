@@ -20,6 +20,16 @@
 
 #include <QByteArray>
 
+// The engine builds with default visibility, so every function would end up in the dynamic
+// symbol table. The Vulkan glue below is for the engine's own files only: hide it there, so
+// that nothing of the Vulkan libraries leaks into the symbol table either. GCC and Clang need
+// the attribute; MSVC exports only what it is told to, and there the macro is empty.
+#if defined(__GNUC__)
+#define OMEGA_VULKAN_HIDDEN __attribute__((visibility("hidden")))
+#else
+#define OMEGA_VULKAN_HIDDEN
+#endif
+
 //-------------------------------------------------------------------------------------------
 namespace omega
 {
@@ -91,7 +101,8 @@ struct OmegaVulkanPipeline
 bool omegaVulkanMakePipeline(const char *name, int noBuffers, uint32_t noConstantBytes, uint32_t subgroupSize, OmegaVulkanPipeline *pipeline);
 
 // Binds the pipeline, its buffers (as many as it was made with) and its constants.
-void omegaVulkanBind(VkCommandBuffer commands, const OmegaVulkanPipeline& pipeline, const VkBuffer *buffers, int noBuffers, const void *constants, uint32_t noConstantBytes);
+// Hidden: its VkBuffer parameter would otherwise put the name in the dynamic symbol table.
+OMEGA_VULKAN_HIDDEN void omegaVulkanBind(VkCommandBuffer commands, const OmegaVulkanPipeline& pipeline, const VkBuffer *buffers, int noBuffers, const void *constants, uint32_t noConstantBytes);
 
 //-------------------------------------------------------------------------------------------
 // The compiled shaders. Keys are readable text, they are used to make the shaders again.

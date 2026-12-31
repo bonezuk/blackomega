@@ -31,7 +31,8 @@ function(omega_fetch_vulkan)
 
     FetchContent_Declare(vulkan_headers
         GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
-        GIT_TAG ${OMEGA_VULKAN_TAG} GIT_SHALLOW TRUE)
+        GIT_TAG ${OMEGA_VULKAN_TAG} GIT_SHALLOW TRUE
+        PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/vulkanheaders-fixes.cmake)
     FetchContent_Declare(volk
         GIT_REPOSITORY https://github.com/zeux/volk.git
         GIT_TAG ${OMEGA_VULKAN_TAG} GIT_SHALLOW TRUE)
@@ -53,6 +54,6 @@ function(omega_fetch_vulkan)
         ${vkfft_SOURCE_DIR}/vkFFT
         ${glslang_SOURCE_DIR}
         ${glslang_SOURCE_DIR}/glslang/Include)	# VkFFT includes "glslang_c_interface.h"
-    target_link_libraries(omega_vulkan INTERFACE volk Vulkan::Headers glslang glslang-default-resource-limits)
+    target_link_libraries(omega_vulkan INTERFACE volk Vulkan-Headers glslang glslang-default-resource-limits)
 endfunction()
 omega_fetch_vulkan()

@@ -316,6 +316,24 @@ endif()
 # link fftw3_threads.
 target_link_libraries(engine PUBLIC FFTW::fftw3 FFTW::fftw3f)
 
+# PRIVATE: no public header of the engine includes a Vulkan header.
+if (OMEGA_USE_VULKAN)
+    include(omegaVulkan)
+    target_link_libraries(engine PRIVATE omega_vulkan)
+    # glslang and volk are compiled with hidden visibility, yet GCC lets one weak
+    # template symbol of glslang's ShaderLang.cpp stay exported: --exclude-libs
+    # hides every symbol that comes from these archives. NOT ALL: libhwy.a is
+    # linked by the same rule and its symbols must stay. One option per archive:
+    # a comma list excludes only the first name. GNU ld only; MSVC exports
+    # nothing of a static library by default, macOS ld has no such option.
+    if (OMEGA_LINUX)
+        target_link_options(engine PRIVATE
+            "LINKER:--exclude-libs,libvolk.a"
+            "LINKER:--exclude-libs,libglslang.a"
+            "LINKER:--exclude-libs,libglslang-default-resource-limits.a")
+    endif ()
+endif ()
+
 # engine's public headers include <cuda_runtime.h>, so anything that includes
 # them (audioio, player, tests...) needs the CUDA include path: link it PUBLIC.
 if (OMEGA_USE_CUDA)

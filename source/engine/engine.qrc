@@ -17,4 +17,11 @@
         <file>resource/fir/lpQuarter_DSD512.bin</file>
         <file>resource/fir/lpQuarter_DSD1024.bin</file>
     </qresource>
+    <qresource prefix="/vulkan">
+        <file>resource/vulkan/firCommon.glsl</file>
+        <file>resource/vulkan/firPackInput.comp</file>
+        <file>resource/vulkan/firMultiply.comp</file>
+        <file>resource/vulkan/firExpandAndMultiply.comp</file>
+        <file>resource/vulkan/firOverlapAdd.comp</file>
+    </qresource>
 </RCC>
