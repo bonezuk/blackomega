@@ -36,7 +36,7 @@ namespace engine
 //-------------------------------------------------------------------------------------------
 
 // Raise this when the format of the files, or the way VkFFT is set up, changes.
-static const char c_vulkanShaderVersion[] = "BlackOmega Vulkan shaders 1, VkFFT 1.3.4";
+static const char c_vulkanShaderVersion[] = "BlackOmega Vulkan shaders 2, VkFFT 1.3.4";
 
 static OmegaVulkan *g_shaderVulkan = nullptr;
 static std::unique_ptr<OmegaVulkanStore> g_shaderStore;

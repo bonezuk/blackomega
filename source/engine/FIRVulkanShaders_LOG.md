@@ -2,17 +2,18 @@
 
 ## STATE
 
-- Step 1 done (the measuring), 2026-12-31. Next: step 2, the iterations; iteration 1 is given with its code (complex transforms).
+- Iteration 1 done (complex transforms, improved), 2026-12-31. Next: step 2 continues, iteration 2: pick the idea with the largest expected gain from the ideas list (spec lines 162 to 190).
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the FIRVulkanConv task.
-- Gate counts: A 22/22 and D 20 of 20 after the step 1 change; B and C not run yet, they come with the changes.
-- Best version: the step 1 measuring build, copied to build/vkshader/best. Its two "all" times (medians of the self-comparison): 0.0736 ms at 6 stages batch 8 and 1.5211 ms at 10 stages batch 2. Iterations in a row without improvement: 0.
+- Gate counts: A 22/22 and D 20 of 20 after iteration 1; C 22/22 with the validation layer, nothing printed for SYNC-HAZARD or VUID; B not run in this task yet, it comes with step 3.
+- Best version: iteration 1, the complex transforms, copied to build/vkshader/best. Its two "all" times (the two compare.sh runs): 0.0562 and 0.0564 ms at 6 stages batch 8, 1.1374 and 1.1378 ms at 10 stages batch 2. Iterations in a row without improvement: 0.
 - Not run: MSVC, AMD, Intel.
 
 ## Iterations
 
 | n | idea | all ratio 6st b8 | all ratio 10st b2 | result | commit |
 |---|------|------------------|-------------------|--------|--------|
+| 1 | complex transforms: N/4-point complex forward with zero padding, firOctaveMultiply, N/2-point in-place inverse | 1.308, 1.309 | 1.338, 1.338 | improved | "FIR Vulkan shaders iteration 1: complex transforms, improved" |
 
 ## Entries
 
@@ -31,3 +32,13 @@
 - 4: self-comparison on the first try: all ratios 1.0000 (6st b8) and 1.0001 (10st b2), within 0.995 to 1.005. The pair medians are the baseline: 0.0736 and 1.5211 ms.
 - 5: gates A 22/22 and D 20 of 20 pass on the new build; the timestamps cost nothing unless a test calls GPUTimes.
 - Learned: the 10-stage chain is dominated by its largest stages, so an iteration must be judged by the medians over all 9 pairs, not by one run.
+
+### Iteration 1 - complex transforms (2026-12-31)
+
+- redesign.patch applied with --3way, cleanly; firOctaveMultiply.comp git mv'd to resource/vulkan and added to engine.qrc; c_vulkanShaderVersion raised to "BlackOmega Vulkan shaders 2, VkFFT 1.3.4". Built, 32 targets.
+- Gate A failed at first: freesItsMemory, late == early + exactly 2 MiB, the step 2 FIRVulkanConv signature. Cause: the complex forward and inverse plans were made with firVulkanMakeFFT directly, past the plan pool, and Free gave back only r2c, r2cHalf and c2r, so the test's 40 filters made and destroyed 80 plans and the driver kept growing.
+- Fix 1 of 1: the pool key took noIn (tuple<int, int, bool, int>), FIRVulkanFFT got cacheNoIn, firVulkanTakeFFT takes noIn, the complex plans go through TakeFFT, and Free gives forward and inverse back. Gate A then 22/22 with late == early exactly (65.70 MB), gate D 20 of 20.
+- compare.sh twice against build/vkshader/best: all ratios 1.3078 and 1.3085 (6st b8, 9 of 9 wins each) and 1.3378 and 1.3377 (10st b2, 9 of 9 each); ours 1.41 and 1.21. An improvement by the rule: both ratios at least 1.01 with 8 of 9 wins, the other never below 0.995. On the Mac the same design gave 1.35 and 1.29.
+- Gate C: 22/22, no line with SYNC-HAZARD or VUID. The build copied to build/vkshader/best, ldd shows its own libengine.so there.
+- The real path stays for plain mode and N not a power of 2, so no shader or plan was deleted; firVulkanIsComplex was not widened.
+- Learned: a pooled plan's key must hold every configuration input the sizes depend on, noIn here; the exactly-2-MiB signature means plan churn, so look at who makes and destroys plans before looking at buffers.

@@ -22,6 +22,7 @@
         <file>resource/vulkan/firPackInput.comp</file>
         <file>resource/vulkan/firMultiply.comp</file>
         <file>resource/vulkan/firExpandAndMultiply.comp</file>
+        <file>resource/vulkan/firOctaveMultiply.comp</file>
         <file>resource/vulkan/firOverlapAdd.comp</file>
     </qresource>
 </RCC>
