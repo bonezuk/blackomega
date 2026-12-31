@@ -1,14 +1,15 @@
 #version 460
 #include "firCommon.glsl"
-// Adds the tail of the block before to each block, reading the split inverse's output: block b's
+// Adds the tail of the call before to each block, reading the split inverse's output: block b's
 // region holds Q complex A halves then Q complex B halves, A[m] = y[4m] + i y[4m + 1] and
-// B[m] = y[4m + 2] + i y[4m + 3] of the block's N samples. The tail of the last one goes to
-// tailOut, for the next call. Needs M - 1 <= L.
-// groups: ceil(L / 256) x (noBlocks + 1); the extra row writes the tail
+// B[m] = y[4m + 2] + i y[4m + 3] of the block's N samples. The tail is that call's own inverse
+// output, raw, still in the other half of the y pair, so no copy of it is made: it is read here at
+// tailOffset, the float base of the last block of the call before, and times the gain of the call
+// that wrote it, prevGain, in the layout that call wrote, prevSplit. Needs M - 1 <= L.
+// groups: ceil(L / 256) x noBlocks
 layout(set = 0, binding = 0, std430) readonly buffer Y { float data[]; } y;
 layout(set = 0, binding = 1, std430) readonly buffer TailIn { float data[]; } tailIn;
-layout(set = 0, binding = 2, std430) writeonly buffer TailOut { float data[]; } tailOut;
-layout(set = 0, binding = 3, std430) writeonly buffer Out { float data[]; } dst;
+layout(set = 0, binding = 2, std430) writeonly buffer Out { float data[]; } dst;
 
 // Sample s of the block at float base, as a float of its region: the A halves hold samples
 // 4m and 4m + 1 of each pair m, the B halves the samples 4m + 2 and 4m + 3.
@@ -19,24 +20,34 @@ float firSplitSample(int base, int s)
 	return (r < 2) ? y.data[base + 2 * m + r] : y.data[base + (p.N >> 1) + 2 * m + r - 2];
 }
 
+// The same, of the tail of the call before, which is raw and in the layout it chose itself.
+float firSplitSampleTail(int base, int s)
+{
+	const int m = s >> 2;
+	const int r = s & 3;
+	return (r < 2) ? tailIn.data[base + 2 * m + r] : tailIn.data[base + (p.N >> 1) + 2 * m + r - 2];
+}
+
 void main()
 {
 	const int i = int(gl_GlobalInvocationID.x);
 	const int b = int(gl_WorkGroupID.y);
-	if(b < p.noBlocks)
+	if(i < p.L)
 	{
-		if(i < p.L)
+		float v = firSplitSample(b * p.N, i) * p.gain;
+		if(i < p.M - 1)
 		{
-			float v = firSplitSample(b * p.N, i) * p.gain;
-			if(i < p.M - 1)
+			if(b == 0)
 			{
-				v += (b == 0) ? tailIn.data[i] : (firSplitSample((b - 1) * p.N, p.L + i) * p.gain);
+				const int s = p.L + i;
+				const float t = (p.prevSplit != 0) ? firSplitSampleTail(p.tailOffset, s) : tailIn.data[p.tailOffset + s];
+				v += t * p.prevGain;
 			}
-			dst.data[(b * p.L) + i] = v;
+			else
+			{
+				v += firSplitSample((b - 1) * p.N, p.L + i) * p.gain;
+			}
 		}
-	}
-	else if(i < p.M - 1)
-	{
-		tailOut.data[i] = firSplitSample((p.noBlocks - 1) * p.N, p.L + i) * p.gain;
+		dst.data[(b * p.L) + i] = v;
 	}
 }
