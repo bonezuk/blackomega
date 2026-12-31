@@ -2,12 +2,15 @@
 
 ## STATE
 
+DONE
+
+- Step 7 done: start folder removed, full Release build with no new warnings, gates A 16/16, B 83/0/2, B2 6+1 skip, C 8/8 with no hazard or VUID messages, the step-2 fault filter 83/83; the no-Vulkan build of engine and OmegaUnitTests compiles and links, then the normal Release was rebuilt in full after deleting the overwritten artifacts; the Debug build runs filterBank_Vulkan, stereo_Vulkan and choosesPaths* 3 of 3; build/vkpcm removed. The task is finished. 2026-12-31.
 - Step 1 done: the patch is applied, three leak faults fixed, gate B runs 81 passed and 4 known failures with runProcessorDSD512 passing, 2026-12-31. Three of those four are then settled by user decision (entry below): two skipped, one tolerance relaxed; runCodecOnTrellis_DSD64_CPU stays.
 - Step 2 done: the gate-A faults were one fault - a pooled FFT plan keeps VkFFT's configuration.inputBuffer pointing at the launch-buffer array of the filter that last ran it, which is gone when the plan goes back to the pool; firVulkanRebindFFT now points it back at the plan's own handles. Gate A 16 of 16, the fault-file gate 83 of 83, gate B 83 passed 0 failed 2 skipped (both skips are user decisions; runCodecOnTrellis_DSD64_CPU passes now), gate B2 6 passed 1 skipped with the Vulkan lines. 2026-12-31.
 - Step 3 done: gate C, 8 of 8 with the validation layer, no SYNC-HAZARD or VUID messages, stopWhileRunning 0.016 to 0.118 s against its 0.5 s; gate A stands at 16 of 16 on the same tree. 2026-12-31.
 - Step 4 done: defaultsForVulkan measured on this GPU - 64/65536, 128/65536, 256/131072, 512/262144, 512/524288 blocks/samples with minForHigh 88/112/139/162/328, 32 paths everywhere on this GPU; the 512 MB filter bank rejected, 256 MB kept; choosesPathsAndBlocks_Vulkan table rewritten by hand and passing; gates A 16/16 and B2 6+1 skip. DSD1024 runs at 3.94x realtime, above the 1.3x note line. 2026-12-31.
 - Step 5 done: four start times - cold 22017 ms with 91 shaders made, kept 474/475 ms with shaders_made=0 (2.2% of cold), driver-cache-only 12216 ms; set_up_ms of DSD1024 855 to 1347 across the four. 2026-12-31.
-- Step 6 done: the long run passes - 50 passes at DSD512 and DSD1024, no silent pass, growth 5 MB host / 2 MB GPU and 5 / 0, set-up growth 0, no leak. Next: step 7, final checks. 2026-12-31.
+- Step 6 done: the long run passes - 50 passes at DSD512 and DSD1024, no silent pass, growth 5 MB host / 2 MB GPU and 5 / 0, set-up growth 0, no leak. 2026-12-31.
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the three tasks before. SDMTrellisVulkan_LOG.md STATE starts with DONE.
 - Gate B at step 0: 72 passed, 13 failed (the step-0 entry says 71, one short of its raw output), the known failures listed in the step-0 entry. Gate B at step 1: 81 passed, 4 failed, all four with their step-0 failure; the nine improved tests and the four are listed in the step-1 entry. runProcessorDSD512 passes now, as the spec needed. Gate B at step 2: 83 passed, 0 failed, 2 skipped; every test of the step-0 list passes or is a user-decision skip.
@@ -100,3 +103,13 @@
 - speed_LongRun_Vulkan, timeout 1800000: passed in 140214 ms. Five minutes of stereo at DSD512 and at DSD1024, 50 passes each, 50 converters: BENCH long rate=512 passes=50 silent=0 growth_mb=5 growth_gpu_mb=2; rate=1024 passes=50 silent=0 growth_mb=5 growth_gpu_mb=0; BENCH set-ups growth_mb=0 growth_gpu_mb=0.
 - No silent pass, no growth beyond the test's limits. The growth does not go on with the number of passes (50 passes at both rates, the same 5 MB host; the GPU 2 and 0 MB), and the set-up growth is 0: no leak found.
 - Commit: "PCMToDSDTrellis Vulkan step 6: long run".
+
+### Step 7 - Final checks and the report (2026-12-31)
+
+1. source/engine/PCMToDSDTrellisVulkan_start removed with git rm -r (wiring.patch only).
+2. Full Release build: exit 0, no warnings in the built code of this task. Gates: A 16 of 16 (219282 ms); B2 6 passed, 1 skipped (user decisions); the step-2 filter SDMTrellisVulkanTest.*:OmegaVulkan*:FIRConvolutionAddOverlapVulkan.*:-*speed_* 83 of 83; B 83 passed, 0 failed, 2 skipped (both user decisions); C 8 of 8 with the validation layer, no SYNC-HAZARD or VUID message.
+3. Without Vulkan: build/vkpcm/off configured with -DOMEGA_USE_VULKAN=OFF and the other options as in the Release folder; engine and OmegaUnitTests build and link there (the 15 warnings are the pre-existing ones - libxml2, Log.cxx, nvlink, sqlite3 - none in this task's files). It writes to the same Build/Omega/Release, so libengine and OmegaUnitTests were deleted there and the normal Release rebuilt in full: exit 0, the same pre-existing warnings only, both artifacts back.
+4. Full Debug build, then filterBank_Vulkan, stereo_Vulkan and choosesPaths* there, timeout 1800000: 3 of 3 passed (correctness checks only, no timing taken on Debug).
+5. build/vkpcm removed.
+6. DONE is the first line of STATE.
+- Commit: "PCMToDSDTrellis Vulkan step 7: final checks".
