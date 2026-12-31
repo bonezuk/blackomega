@@ -2,11 +2,11 @@
 
 ## STATE
 
-- Step 6 done: iteration 3 (subgroupAny removal in sdmSelect, spec idea 4) measured and reverted, no improvement — 3 in a row, 2026-12-31. On to step 7. The search loop's votes are load-bearing: removing them for NP32 cost 8 %, an equivalent !subgroupAll form cost 3 %.
+- DONE: step 7 done, the task is complete, 2026-12-31. Steps 0 to 7 all done; the last commit is "SDM trellis Vulkan step 7: final checks".
 - Machine linux-i7-2600K, GPU RTX 2080 SUPER (8 GB), driver 620.85.02, Vulkan 1.4.357 via the NVIDIA ICD, GCC 15.2.0, CMake 4.2.3, validation layers 1.4.341.
 - Branch here is origin/vulkan_fft_sdmtrellis_1: the sandbox name for the task branch (no branch named vulkan_fft_sdmtrellis_1 exists), as in the two FIR tasks.
-- Gate counts: B 22/22 at step 0 and step 2; A1 40/40 and A2 21/21 and D 20 of 20 at step 2; C 43/43 clean at step 3, proven on by the barrier removal.
-- L: 1.02 (step 5's self-comparison, the two deciding lines deviated at most 0.0026). Best version: A, the start design, in build/vksdm/best; version B (the CUDA trellis shape) measured 2 to 4 times slower and undone. Iterations in a row without improvement: 3, so step 6 ends and step 7 is next.
+- Gate counts at step 7: A1 40/40, A2 21/21, B 22/22, C 43/43 clean, D 20 of 20 runs; A1 also 40/40 in Debug; the engine builds with -DOMEGA_USE_VULKAN=OFF.
+- L was 1.02. Best version: A, the start design, kept — 1211.2 Msteps/s (16 paths, 1024 blocks) and 634.3 (32 paths, 512), 1.98 to 3.92 times the CUDA trellis. Version B, the CUDA shape, was 2 to 4 times slower and undone. Three iterations, none improved: search constants, sample prefetch, subgroupAny removal; the search loop's votes are load-bearing.
 - Not run: MSVC, AMD, Intel.
 
 ## Iterations
@@ -91,3 +91,15 @@
 - A diagnostic with the equivalent single-loop condition !subgroupAll(missing == 0) (De Morgan, no duplicated body) probed 1.5 to 3 % faster than A's medians, but compare.sh interleaves A and B and cancels machine drift: run 1 measured 0.9669 to 0.9773 on every line, run 2 0.9668 to 0.9789, both 0 of 7 wins. The probe against historical medians had caught a fast machine-state window; only the interleaved protocol measures.
 - No improvement: git diff into build/vksdm/v3.diff, git restore, rebuilt, git status --short prints nothing.
 - Learned: the vote's form decides the loop's codegen: subgroupAny (version A) beats !subgroupAll by 3 %, which beats no vote by 8 %. Idea 4 is dead in every form — the NP16 derivation would carry the same per-lane-condition penalty. The search loop's ~14.5 votes per step are not a lever; they are what keeps the loop uniform. Step 6 ends here, three iterations in a row without improvement, and step 7 follows.
+### Step 7 - the final checks (2026-12-31)
+
+- Item 1, cleanup: the 11 sdm files in resource/vulkan and engine.qrc match in both directions; all 7 .comp files are used by SDMTrellisVulkan.cxx; no version letters or numbers in any name or symbol. The comment at the top of sdmStep.glsl now says what was measured on this GPU: the votes are load-bearing (removing them cost 8 %, !subgroupAll 3 %), the sample prefetch was flat, the try counts and thresholds are not levers, this design is the fastest measured.
+- Item 2: queryBlockDimensions prints 3072 with 16 paths and 1536 with 32, the expected figures; nothing to correct.
+- Item 3: a temporary fprintf in SDMVulkanCommands::wait timed what the wait adds, over runInSegments and speed_Trellis: the longest segment wait is 18.15 ms, under the 50 ms. The fprintf and the <chrono> include are removed again.
+- Item 4: Release rebuilt, optimised-build check passes (OFF, -O3/-O2, no -O0, no OMEGA_DEBUG). Gates: A1 40/40, A2 21/21 (the largest CPU-vs-Vulkan difference of the whole pipeline is -85.8 dB in the audio band, DSD64 32 paths), B 22/22, C 43/43 with no SYNC-HAZARD or VUID message, D 20 of 20 runs at 16 passed. compare.sh against build/vksdm/best: the deciding lines 1.0001 (16 paths, 1024 blocks) and 1.0015 (32 paths, 512), every line 1.0000 to 1.0020 — the clean-up costs nothing.
+- Item 5, the tables once more. BENCH trellis, million steps per second: 16 paths 206.6 (128), 722.5 (512), 1211.2 (1024), 1485.0 (3072); 32 paths 204.8, 634.3, 662.6, 800.4 — within 1.7 % of the first ones (209.9, 734.0, 1229.3, 1519.0; 207.9, 644.0, 672.6, 814.5). Next to the CUDA trellis (364.59M Low, 169.07M High DSD/sec): at the block counts closest to NumBlks=768, 16 paths are 1.98 and 3.32 times CUDA Low, 32 paths 3.75 and 3.92 times CUDA High. BENCH rate, wall_ms realtime stereo: DSD64 8.32 and 8.28, DSD128 7.65 and 7.60, DSD256 7.63 and 7.58, DSD512 11.21 and 9.90, DSD1024 9.07 and 5.06 — the first ones were 8.07/8.46, 7.82/7.78, 7.81/7.75, 11.38/10.05, 9.21/5.13.
+- Item 5, the start times: after the comment edit the kept shaders no longer matched the hash, so the first runs were 546 and 533 ms, the cold figure. The kept files had grown to 22.9 MB and 6.4 MB — every shader hash compiled during the task stayed in them — and OmegaVulkanStore::read reads the whole file and hashes it, so even kept they cost 534 ms. With the files deleted and prepare run anew (287015 B and 268719 B, the step-4 sizes), the warm start is 273 ms, 0.38 of the cold 712, as in step 4. The store keeps what every run compiled; a task that edits shaders leaves the kept files far above the working set.
+- Item 6: build/vksdm/off configured with -DOMEGA_USE_VULKAN=OFF and the Release options, the engine target builds clean without Vulkan. libengine.so deleted first, then the whole Release rebuilt; A1 40/40 again on it.
+- Item 7: everything built in Debug, gate A1 there 40/40.
+- Item 8: build/vksdm removed — compare.sh, best, v1 to v3.diff, validation.txt, set and off all gone; what was learned is in this log.
+- Item 9: DONE is the first line of STATE. Not run: MSVC, AMD, Intel.

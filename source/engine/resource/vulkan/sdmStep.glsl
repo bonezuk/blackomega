@@ -14,6 +14,13 @@
 //
 // With 16 paths a subgroup holds two trellises. Both always take the same way through the code:
 // Vulkan does not promise what a ballot in a branch sees when only some lanes enter it.
+//
+// Measured on this GPU (RTX 2080 SUPER, the compare.sh medians of the step-6 iterations): the
+// votes that ask the subgroup are load-bearing, not overhead; leaving them out for 32 paths
+// cost 8 %, and an equivalent !subgroupAll form cost 3 %. A double-buffered prefetch of the
+// samples was flat: the latency is already hidden, or the barrier waits for it. The counts of
+// tries per step (2 or 3) and of thresholds are not levers either: the search loop is not
+// tunable through them. This design is the fastest of everything measured.
 //-------------------------------------------------------------------------------------------
 
 // Paths per trellis: 16 (two trellises in a subgroup) or 32 (one), and the order of the trellis.
